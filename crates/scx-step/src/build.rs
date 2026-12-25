@@ -317,6 +317,7 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
 fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
     ImportedBody {
         entity: body.entity,
+        number: body.number,
         name: body.name.clone(),
         kind: SolidOrSheet::Sheet,
         representation: body.representation,
@@ -636,6 +637,7 @@ fn finished(
     parts.raised.sort_by_key(|r| r.entity);
     Ok(Built {
         entity: body.entity,
+        number: body.number,
         name: body.name.clone(),
         kind: built_kind(body.kind, &body_out),
         body: body_out,
@@ -996,7 +998,8 @@ pub fn build_body(
     })
 }
 
-/// Reads `ex` and builds each body it lists, once. A body that cannot be built is
+/// Reads `ex` and builds each body it lists, once, those of the layers of composite parts
+/// ([`Import::layers`]) among them. A body that cannot be built is
 /// [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is set: every body
 /// after that is [`BuildError::Cancelled`] without being started. The report's
 /// [`raised`](crate::ImportReport::raised) holds every built body's raises in entity order.
@@ -1010,34 +1013,39 @@ pub fn import(
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
     let mut read = read(ex, opts)?;
-    let mut built = Vec::new();
-    let mut unbuilt = Vec::new();
-    for body in &read.bodies {
-        // Once the stop is set no further body is built: each is cancelled.
-        if cx.stop.is_set() {
-            unbuilt.push(Unbuilt {
-                entity: body.entity,
-                why: BuildError::Cancelled,
-            });
-            continue;
-        }
-        let made = build_body(ex, body, opts, cx);
-        match made {
-            Ok(b) => {
-                read.report.raised.extend(b.raised.iter().copied());
-                built.push(b);
+    let mut raised = Vec::new();
+    let mut all = |bodies: &[ImportedBody]| {
+        let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
+        for body in bodies {
+            // Once the stop is set no further body is built: each is cancelled.
+            let made = if cx.stop.is_set() {
+                Err(BuildError::Cancelled)
+            } else {
+                build_body(ex, body, opts, cx)
+            };
+            match made {
+                Ok(b) => {
+                    raised.extend(b.raised.iter().copied());
+                    built.push(b);
+                }
+                Err(why) => unbuilt.push(Unbuilt {
+                    entity: body.entity,
+                    why,
+                }),
             }
-            Err(why) => unbuilt.push(Unbuilt {
-                entity: body.entity,
-                why,
-            }),
         }
-    }
-    read.report.raised.sort_by_key(|r| r.entity);
+        (built, unbuilt)
+    };
+    let (built, unbuilt) = all(&read.bodies);
+    let (layers, layers_unbuilt) = all(&read.layers);
+    raised.sort_by_key(|r: &Raise| r.entity);
+    read.report.raised = raised;
     Ok(Import {
         read,
         built,
         unbuilt,
+        layers,
+        layers_unbuilt,
     })
 }
 
