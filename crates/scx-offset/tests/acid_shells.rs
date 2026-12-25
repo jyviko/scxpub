@@ -440,6 +440,29 @@ fn a_cone_of_nets_is_shelled_as_its_own_faces_are() {
     assert!((v - want).abs() <= 1e-3, "{v:.9}, want {want:.9}");
 }
 
+/// A block's bore, and two neighbouring ones that run into each other once grown, every face a
+/// net, shelled closed (row PF7739): the bore's filling carries the block's own seams, whose
+/// vertices stand on no other face, and is grown as the plain bore's is.
+#[test]
+fn bores_of_nets_are_shelled_as_their_own_faces_are() {
+    let bore = |x: f64| cylinder([x, 20.0, 22.0], [0.0, 0.0, 1.0], 3.0, 19.0);
+    let one = cut(&block([0.0; 3], [40.0; 3]), &bore(16.0));
+    // the bores r 3, 18 deep; the void a block 36 less the bores r 5 from its top down to 20
+    let shell_of = |n: f64, shared: f64| {
+        40.0_f64.powi(3) - n * PI * 9.0 * 18.0 - 36.0_f64.powi(3) + (n * PI * 25.0 - shared) * 18.0
+    };
+    let v = vol(&nets_shelled("one bore", &one, 2.0));
+    let want = shell_of(1.0, 0.0);
+    assert!((v - want).abs() <= 1e-4, "one bore: {v:.9}, want {want:.9}");
+    let two = cut(&one, &bore(24.0));
+    let v = vol(&nets_shelled("two bores", &two, 2.0));
+    let want = shell_of(2.0, common_area(5.0, 5.0, 8.0));
+    assert!(
+        (v - want).abs() <= 1e-4,
+        "two bores: {v:.9}, want {want:.9}"
+    );
+}
+
 /// A five-sided notch through the same rim: its ceiling's cycle runs over four walls and the
 /// skin, whose ring is then its band below the rim, a whole period down the tube from where
 /// the face maker writes it. The ceiling's deletion is an answer (built or refused), not a
