@@ -148,7 +148,18 @@ fn outside(outline: &[Bezier], p: [f64; 2]) -> f64 {
         ([x - p[0], y - p[1]], [dx, dy])
     };
     let mut best = (f64::INFINITY, 0.0);
+    let mut foot = |b: &Bezier, t: f64| {
+        let (q, d) = at(b, t);
+        let far = hypot(q[0], q[1]);
+        if far < best.0 {
+            // the outline runs counter-clockwise: outside is on its right
+            let right = -(q[0] * d[1] - q[1] * d[0]);
+            best = (far, far.copysign(right));
+        }
+    };
     for b in outline {
+        // the foot may be a joint of two cubics, where neither's slope need change sign
+        foot(b, 0.0);
         // the slope of the squared distance changes sign once between two places
         let slope = |t: f64| {
             let (q, d) = at(b, t);
@@ -163,13 +174,7 @@ fn outside(outline: &[Bezier], p: [f64; 2]) -> f64 {
                 let m = 0.5 * (lo + hi);
                 if slope(m) < 0.0 { lo = m } else { hi = m }
             }
-            let (q, d) = at(b, lo);
-            let far = hypot(q[0], q[1]);
-            if far < best.0 {
-                // the outline runs counter-clockwise: outside is on its right
-                let right = -(q[0] * d[1] - q[1] * d[0]);
-                best = (far, far.copysign(right));
-            }
+            foot(b, lo);
         }
     }
     best.1
