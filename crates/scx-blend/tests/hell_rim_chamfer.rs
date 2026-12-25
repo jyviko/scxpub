@@ -293,7 +293,7 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
     let tol = Length::from_mm(5e-6);
     let res = 1e-5;
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
     let mut errs = Vec::new();
     let mut found = None;
     for c in 0..p.chains().len() {
@@ -486,7 +486,7 @@ fn f20s_wall_link_is_traced_whole_under_prove() {
         Length::from_mm(5e-6),
         &mut Budget::unlimited(),
         &Stop::new(),
-        Proofs::Prove,
+        Proofs::Prove.into(),
     )
     .unwrap();
     let runs: Vec<_> = (plan.chains().iter())
@@ -602,7 +602,7 @@ fn e134_s_pieces_end_on_their_own_feet_both_ways_up_the_spine() {
     };
     let tol = Length::from_mm(5e-6);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
     let mut seen = Vec::new();
     for c in 0..p.chains().len() {
         let faces = faces_under(

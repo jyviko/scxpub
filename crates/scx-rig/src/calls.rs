@@ -184,6 +184,8 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", wall_foot: Stop"),
     ("opts", ", voids: Open"),
     ("opts", ", mixed_patch: Current"),
+    // a round saved without the choice follows (`SurfaceExtension::saved`), not the default
+    ("opts", ", surface_extension: Follow"),
     (
         "spec",
         ", faces: FaceModes { planar: Shaped, curved: Shaped }",
@@ -606,7 +608,11 @@ impl Loaded {
             });
         }
         let p = get(o, "opts");
-        let mut opts = BlendOptions::default();
+        let mut opts = BlendOptions {
+            surface_extension: scx_blend::SurfaceExtension::saved(None),
+            ..BlendOptions::default()
+        };
+        // a record names no surface extension: it reads as a round saved without one
         for s in get(p, "setbacks")
             .as_array()
             .ok_or("setbacks: not a list")?

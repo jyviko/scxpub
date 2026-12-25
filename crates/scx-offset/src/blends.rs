@@ -2151,6 +2151,7 @@ fn rebuild<K>(
             voids: scx_blend::Voids::Keep,
             edge_turns: carried_mitres(body, &moved, &rounds, bridges),
             mixed_patch,
+            surface_extension: scx_blend::SurfaceExtension::Follow,
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(

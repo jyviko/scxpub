@@ -328,7 +328,7 @@ fn a_folded_top_s_cap_side_piece_keeps_one_rail_to_the_cap_s_cut() {
             section: Section::Circle,
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+        let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
         let sample = Proofs::Sample;
         let got = faces_under(&b, &p, 0, tol, NetFit::Exact, sample, &mut budget, &stop).unwrap();
         // one face, the far piece, its valley end at the cap's side carrying the piece
@@ -405,7 +405,7 @@ fn the_folded_top_s_round_is_split_at_the_change_over_one_face_per_piece() {
     let tol = Length::from_mm(5e-6);
     let within = 2.0 * tol.mm();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample).unwrap();
+    let p = plan_under(&b, &[ask], tol, &mut budget, &stop, Proofs::Sample.into()).unwrap();
     let sample = Proofs::Sample;
     let got = faces_under(&b, &p, 0, tol, NetFit::Exact, sample, &mut budget, &stop).unwrap();
     assert_eq!(got.len(), 2, "{got:?}");

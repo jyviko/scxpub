@@ -639,6 +639,10 @@ pub struct BlendOptions {
     /// opposite ways and one edge left sharp (row `PF8439`): today's, but to read a recorded
     /// body.
     pub mixed_patch: MixedPatch,
+    /// Where a convex round ends at a wall that stands on a curved face, and that face stops at
+    /// the wall: what closes the round's end behind it (row `PF6136`, Brett D120 12-23). One
+    /// value per blend call, for its rounds alone: a chamfer's body is the same under either.
+    pub surface_extension: SurfaceExtension,
 }
 
 /// The constructions of the patch between two rounds that bend opposite ways and one sharp
@@ -655,6 +659,51 @@ pub enum MixedPatch {
     /// known for the kernel's own, not one shaped by hand (scx-offset's check before an edit). The
     /// option lets any caller ask for it; a new body has no reason to.
     PlaneRib,
+}
+
+/// What closes a convex round's end where its edge ends on a curved face that stops at the
+/// wall the round runs into, so that no face of the body lies under the round behind the wall
+/// (row `PF6136`, Brett D120 12-23: "'Tangent' as the default, since it's generally solvable.
+/// With a 'Follow' option available that would attempt to follow the curvature of the surface,
+/// but fail if it cannot").
+///
+/// The caller's pick is the construction used. Nothing tests whether the face comes out again
+/// behind the part, and a pick that cannot be built is refused, never swapped for the other
+/// (but for the one case [`SurfaceExtension::Tangent`] names, with a warning).
+/// A face that is there under the whole round is the round's end under either.
+///
+/// **Rounds only.** A chamfer does not read this: its end is the face carried on, as solidcore's, or
+/// the flat ledge of a level nose (row `PF6133`), under either value. So a chamfer and a round of one
+/// edge can end differently on the same nose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SurfaceExtension {
+    /// The face's tangent plane at the wall, straight on from it (new designs). Where the
+    /// face's slope changes along the wall (a cone under a flat wall) no one plane does, and
+    /// where that plane leans to a curved edge no end on it is built yet: the
+    /// round still follows the face there for now, as under [`SurfaceExtension::Follow`]. A
+    /// warning on its edge says so
+    /// ([`NotHonoured::EndFollowsFace`](scx_brep::op::NotHonoured::EndFollowsFace)), or that it
+    /// could not be told ([`NotHonoured::EndNotVerified`](scx_brep::op::NotHonoured::EndNotVerified)).
+    #[default]
+    Tangent,
+    /// The face's own surface carried on under the round (solidcore's end). Refused where the
+    /// surface ends or turns upright before the round is covered. A saved round with no
+    /// value reads as this ([`SurfaceExtension::saved`]).
+    Follow,
+}
+
+impl SurfaceExtension {
+    /// The choice of a saved round: what was written with it, and for a round saved before the
+    /// choice existed [`SurfaceExtension::Follow`], solidcore's only end, never the default of
+    /// new rounds. Write the value with every round, the default too.
+    #[must_use]
+    pub const fn saved(written: Option<Self>) -> Self {
+        match written {
+            Some(x) => x,
+            None => Self::Follow,
+        }
+    }
 }
 
 /// What a convex blend does where its band, from the edge to its contact or setback line on a
@@ -831,6 +880,14 @@ pub enum Order2Fill {
 }
 
 impl BlendOptions {
+    /// What a plan of this blend is read under.
+    pub(crate) const fn reads(&self, proofs: Proofs) -> crate::plan::Reads {
+        crate::plan::Reads {
+            proofs,
+            extension: self.surface_extension,
+        }
+    }
+
     /// The corner style at `v` (row `PF5508`): the [`BlendOptions::corner_at`] there, else
     /// [`BlendOptions::corner`].
     #[must_use]
@@ -7072,7 +7129,7 @@ pub fn vertex_least_setback(
         tolerance,
         &mut budget,
         cx.stop,
-        cx.settings.proofs,
+        cx.settings.proofs.into(),
         cx.promotes(),
     )
     .map_err(LeastSetbackError::Plan)?;

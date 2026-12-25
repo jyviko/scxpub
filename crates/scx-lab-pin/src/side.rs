@@ -892,6 +892,8 @@ fn build(
             overflow,
             // scx's choice alone: the pin's rounds stop at a wall's foot, its chamfers cut under
             wall_foot: _,
+            // the pin has one law: the face carried on
+            extension: _,
             law,
             setback,
         }) => {

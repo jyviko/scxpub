@@ -31,7 +31,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, SurfaceExtension, blend, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -277,6 +277,86 @@ fn an_upright_on_a_curved_contact_line_ends_on_the_flat() {
             );
         }
     }
+}
+
+/// What an upright's round of `r` takes under the flat where it runs on down to the lower round's
+/// ring carried on: over the corner, the ring's depth `2 - sqrt(4 - s²)` at `s` inside its contact
+/// line, by Simpson's rule in the angle about the arc's centre and along the radius.
+fn under_the_flat(r: f64) -> f64 {
+    let (big, reach) = (25.0 - R, 15.0);
+    let centre = [reach - r, ((big - r).powi(2) - (reach - r).powi(2)).sqrt()];
+    let turn = centre[1].atan2(centre[0]);
+    let depth = |q: f64| R - (R * R - (big - q).powi(2)).max(0.0).sqrt();
+    let simpson = |a: f64, b: f64, n: u32, f: &dyn Fn(f64) -> f64| {
+        let h = (b - a) / f64::from(n);
+        let sum: f64 = (0..=n)
+            .map(|i| {
+                let k = match i {
+                    0 => 1.0,
+                    i if i == n => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                k * f(a + h * f64::from(i))
+            })
+            .sum();
+        sum * h / 3.0
+    };
+    // along the ray at an angle from the arc's centre: in from the arc or the end, to the round
+    let ray = |angle: f64| {
+        let (s, c) = angle.sin_cos();
+        let mid = centre[0] * c + centre[1] * s;
+        let off = centre[0] * s - centre[1] * c;
+        let far = mid + (r * r - off * off).max(0.0).sqrt();
+        let out = big.min(reach / c);
+        simpson(far.min(out), out, 200, &|q| q * depth(q))
+    };
+    // the foot on the end, the corner, the foot on the arc
+    let foot = centre[1].atan2(reach);
+    let corner = (big * big - reach * reach).sqrt().atan2(reach);
+    simpson(foot, corner, 2000, &ray) + simpson(corner, turn, 2000, &ray)
+}
+
+/// The same upright under either choice of what closes a round past its wall: the flat the contact
+/// line lies in, or the lower round carried on. The default is the first.
+#[test]
+fn an_upright_on_a_curved_contact_line_ends_as_picked() {
+    let mut wrong = Vec::new();
+    for proofs in MODES {
+        let b = two_part(proofs);
+        let e = edge_at(&b, [38.0, 304.0_f64.sqrt(), 5.0]);
+        for r in [0.5, 1.0] {
+            for law in [SurfaceExtension::Tangent, SurfaceExtension::Follow] {
+                let what = format!("{proofs:?}, r {r}, {law:?}");
+                let ask = BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(Length::from_mm(r)),
+                    section: Section::Circle,
+                };
+                let options = BlendOptions {
+                    surface_extension: law,
+                    ..BlendOptions::default()
+                };
+                let out = match with_cx(proofs, |cx| blend_with(&b, &[ask], &options, cx)) {
+                    Ok(m) => m.done.body,
+                    Err(e) => {
+                        wrong.push(format!("{what}: {e}"));
+                        continue;
+                    }
+                };
+                assert_solid(&out, &what);
+                let mut want = 10.0 * corner_area(r);
+                if law == SurfaceExtension::Follow {
+                    want += under_the_flat(r);
+                }
+                let took = vol(&b) - vol(&out);
+                if (took - want).abs() > 1e-6 {
+                    wrong.push(format!("{what}: {took:.9} against {want:.9}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A blind bore from below that opens on the round's end, in the lens between the contact line and

@@ -1188,11 +1188,12 @@ impl Imprint {
 pub(crate) fn sheet_trim(
     body: &Brep,
     asks: &[BlendAsk],
+    extension: crate::SurfaceExtension,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
-    match crease_sheet(body, asks, tolerance, budget, cx)? {
+    match crease_sheet(body, asks, extension, tolerance, budget, cx)? {
         Some(sheet) => trimmed_in(body, &sheet, cx),
         None => Ok(None),
     }
@@ -1232,7 +1233,7 @@ pub(crate) fn wall_taken_whole(
         return Ok(None);
     };
     let tolerance = cx.doc.resolution().approx();
-    let Some(sheet) = crease_sheet(body, asks, tolerance, budget, cx)? else {
+    let Some(sheet) = crease_sheet(body, asks, plan.extension(), tolerance, budget, cx)? else {
         return Ok(None);
     };
     if sheet.spent.is_none() {
@@ -1468,6 +1469,7 @@ pub(crate) fn record_sampled(
 pub fn crease_sheet(
     body: &Brep,
     asks: &[BlendAsk],
+    extension: crate::SurfaceExtension,
     tolerance: Length,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -1478,7 +1480,10 @@ pub fn crease_sheet(
         tolerance,
         budget,
         cx.stop,
-        cx.settings.proofs,
+        crate::Reads {
+            proofs: cx.settings.proofs,
+            extension,
+        },
         cx.promotes(),
     ) {
         Ok(p) => p,

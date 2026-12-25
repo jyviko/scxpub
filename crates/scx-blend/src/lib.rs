@@ -110,6 +110,7 @@ mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_notes;
 mod end_read;
 mod end_sheet;
 mod end_tight;
@@ -231,8 +232,8 @@ pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
     MixedChamfers, MixedPatch, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy,
-    SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
-    patch_sphere, setbacks, vertex_least_setback,
+    SetbackWhy, SurfaceExtension, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot,
+    classify, least_setback, patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};
@@ -265,7 +266,7 @@ pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause,
 pub use past_voids::Voids;
 pub use pieces::EdgePieces;
 pub use plan::{
-    Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
+    Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, Reads, plan,
     plan_across_seams, plan_under,
 };
 pub use planar_fill::PlanarFillRefusal;

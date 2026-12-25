@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, MixedChamfers, SetBack,
-    Size, edge_faces_along,
+    Size, SurfaceExtension, edge_faces_along,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -424,6 +424,15 @@ fn scx_volume(b: &Brep) -> Result<f64, String> {
     }
 }
 
+/// The defaults under which a recorded solidcore blend is replayed: a round's end on the end
+/// face carried on, its only end (row `PF6136`).
+fn the_pins() -> BlendOptions {
+    BlendOptions {
+        surface_extension: SurfaceExtension::Follow,
+        ..BlendOptions::default()
+    }
+}
+
 /// The blend of `body`, judged against `want`. A refusal or an unsupported blend carries what
 /// the pin's test expects (` pin=refused` where it asks for the refusal, else ` pin=built`), so
 /// the parity table tells a refusal both share from one where the pin builds.
@@ -552,12 +561,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
                         ),
                         _ => (curvature(&[e], 2.0), ABC - spandrel(2.0) * 30.0),
                     };
-                    Ok(blend(
-                        &b,
-                        &[ask],
-                        &BlendOptions::default(),
-                        &Want::Volume(truth, tol),
-                    ))
+                    Ok(blend(&b, &[ask], &the_pins(), &Want::Volume(truth, tol)))
                 })
             },
         );
@@ -574,7 +578,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[round(&[e], r)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(ABC - spandrel(r) * 30.0, 1e-9),
             ))
         })
@@ -603,7 +607,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[round(&es, r)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(want, 1e-9),
             ))
         })
@@ -618,7 +622,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
             Ok(blend(
                 &ell,
                 &[round(&[e], r)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(18000.0 + spandrel(r) * 20.0, 1e-9),
             ))
         })
@@ -636,7 +640,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[round(&es, 2.0)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(ball_vol, 1e-9),
             ))
         })
@@ -648,7 +652,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
             let v = vertex_at(&b, [30.0, 20.0, 10.0])?;
             let opts = BlendOptions {
                 setbacks: set_back(&b, &es, v, 3.0),
-                ..BlendOptions::default()
+                ..the_pins()
             };
             Ok(blend(
                 &b,
@@ -700,7 +704,7 @@ fn blend_rs(cs: &mut Vec<Case>) {
                         Ok(blend(
                             &b,
                             &[round(&es, r)],
-                            &BlendOptions::default(),
+                            &the_pins(),
                             &Want::Volume(want, 1e-9),
                         ))
                     })
@@ -757,7 +761,7 @@ fn neighbouring(
         (&angle_ask, &dist_ask)
     };
     let ask1 = first(&b0)?;
-    let b1 = match blend_body(&b0, &[ask1], &BlendOptions::default()) {
+    let b1 = match blend_body(&b0, &[ask1], &the_pins()) {
         Ok(b) => b,
         Err(Ok(e)) => return Ok(landed(&e)),
         Err(Err(o)) => return Err(o),
@@ -775,12 +779,7 @@ fn neighbouring(
         (scale, 3.0 * scale)
     };
     let want = neighbouring_volume(10.0 * scale, a, front, c, right);
-    Ok(blend(
-        &b1,
-        &[ask2],
-        &BlendOptions::default(),
-        &Want::Volume(want, 1e-9),
-    ))
+    Ok(blend(&b1, &[ask2], &the_pins(), &Want::Volume(want, 1e-9)))
 }
 
 /// The ball-corner and chamfer-corner cases of `wr697_ball_corner.rs`.
@@ -800,7 +799,7 @@ fn ball_corner(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -825,7 +824,7 @@ fn ball_corner(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -843,7 +842,7 @@ fn ball_corner(cs: &mut Vec<Case>) {
         let asks: Vec<BlendAsk> = es.iter().zip(d).map(|(e, d)| chamfer(&[*e], *d)).collect();
         let opts = BlendOptions {
             chamfer_corner: corner,
-            ..BlendOptions::default()
+            ..the_pins()
         };
         Ok(blend(b, &asks, &opts, &Want::Volume(want, 1e-9)))
     }
@@ -866,7 +865,7 @@ fn ball_corner(cs: &mut Vec<Case>) {
                 let es: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
                 let opts = BlendOptions {
                     chamfer_corner: corner,
-                    ..BlendOptions::default()
+                    ..the_pins()
                 };
                 Ok(blend(
                     &b,
@@ -936,7 +935,7 @@ fn ball_corner(cs: &mut Vec<Case>) {
                         .collect();
                     let opts = BlendOptions {
                         chamfer_corner: corner,
-                        ..BlendOptions::default()
+                        ..the_pins()
                     };
                     Ok(blend(&b, &asks, &opts, &Want::Refusal))
                 })
@@ -989,7 +988,7 @@ fn bead_chords(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &body,
                     &[chamfer(&[e], 5.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-6),
                 ))
             })
@@ -1007,9 +1006,9 @@ fn sequence(body: &Brep, steps: &[([f64; 3], f64)], want: &Want) -> Out {
         };
         let ask = [round(&[e], *r)];
         if k + 1 == steps.len() {
-            return blend(&b, &ask, &BlendOptions::default(), want);
+            return blend(&b, &ask, &the_pins(), want);
         }
-        match blend_body(&b, &ask, &BlendOptions::default()) {
+        match blend_body(&b, &ask, &the_pins()) {
             Ok(n) => b = n,
             Err(Ok(e)) => return landed(&e),
             Err(Err(o)) => return o,
@@ -1159,7 +1158,7 @@ fn onto_sharp_rims(cs: &mut Vec<Case>, step: impl Fn(f64) -> Brep + Send + Sync 
                 Ok(blend(
                     &b,
                     &[round(&[e], 10.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9 / want),
                 ))
             })
@@ -1197,7 +1196,7 @@ fn onto_sharp_rims(cs: &mut Vec<Case>, step: impl Fn(f64) -> Brep + Send + Sync 
                 Ok(blend(
                     &b,
                     &[round(&[e], r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9 / want),
                 ))
             })
@@ -1219,7 +1218,7 @@ fn onto_sharp_rims(cs: &mut Vec<Case>, step: impl Fn(f64) -> Brep + Send + Sync 
                 Ok(blend(
                     &b,
                     &[round(&[e], r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9 / want),
                 ))
             })
@@ -1296,7 +1295,7 @@ fn shallow(cs: &mut Vec<Case>) {
                             Ok(blend(
                                 &b,
                                 &[ask],
-                                &BlendOptions::default(),
+                                &the_pins(),
                                 &Want::Volume(before - off, 1e-6 * off.max(1.0) / (before - off)),
                             ))
                         })
@@ -1354,7 +1353,7 @@ fn shallow(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&es, r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(before - off, 1e-9 * off / (before - off)),
                     ))
                 })
@@ -1420,7 +1419,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
                     }),
                     section: Section::Chord,
                 };
-                Ok(blend(&b, &[ask], &BlendOptions::default(), &Want::Refusal))
+                Ok(blend(&b, &[ask], &the_pins(), &Want::Refusal))
             })
         });
     }
@@ -1441,7 +1440,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[ask],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(ABC - 45.0, 1e-9),
                     ))
                 })
@@ -1459,7 +1458,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[ask],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(ABC - 60.0, 1e-9),
                 ))
             })
@@ -1484,7 +1483,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, 1.5)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(571.876_557_235, 1e-8),
                 ))
             })
@@ -1498,7 +1497,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[chamfer(&es, 1.5)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(540.0, 1e-9),
             ))
         })
@@ -1510,7 +1509,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[chamfer(&es, 1.0 - 1e-6)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(600.0 - 30.0 * (1.0 - 1e-6) * (1.0 - 1e-6), 1e-9),
             ))
         })
@@ -1535,12 +1534,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
         go(|| {
             let b = crease();
             let e = edge_at(&b, [10.0, 0.0, 2.5])?;
-            Ok(blend(
-                &b,
-                &[round(&[e], 1e-4)],
-                &BlendOptions::default(),
-                &Want::Refusal,
-            ))
+            Ok(blend(&b, &[round(&[e], 1e-4)], &the_pins(), &Want::Refusal))
         })
     });
     case(cs, format!("{id}#0.5"), move || {
@@ -1553,7 +1547,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[round(&[e], 0.5)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(want, 1e-7),
             ))
         })
@@ -1599,12 +1593,7 @@ fn post_feet(cs: &mut Vec<Case>) {
                             (round(&es, 2.0), spandrel(2.0), 0.0)
                         };
                         let want = 50.0 * 50.0 * 4.0 + 3000.0 - 100.0 + 20.0 * section + mitre;
-                        Ok(blend(
-                            &b,
-                            &[ask],
-                            &BlendOptions::default(),
-                            &Want::Volume(want, 1e-9),
-                        ))
+                        Ok(blend(&b, &[ask], &the_pins(), &Want::Volume(want, 1e-9)))
                     })
                 },
             );
@@ -1621,7 +1610,7 @@ fn post_feet(cs: &mut Vec<Case>) {
                 } else {
                     round(&es, 6.0)
                 };
-                Ok(blend(&b, &[ask], &BlendOptions::default(), &Want::Refusal))
+                Ok(blend(&b, &[ask], &the_pins(), &Want::Refusal))
             })
         });
         case(cs, format!("{id}#{kind}_fit_5"), move || {
@@ -1637,7 +1626,7 @@ fn post_feet(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[ask],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(12_900.0 + 20.0 * section + mitre, 1e-9),
                 ))
             })
@@ -1718,7 +1707,7 @@ fn solids(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&es, r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-9),
                     ))
                 })
@@ -1763,7 +1752,7 @@ fn solids(cs: &mut Vec<Case>) {
                 &[round(&es, 1.0)],
                 &BlendOptions {
                     turn: scx_blend::TurnChoice::Mitre,
-                    ..BlendOptions::default()
+                    ..the_pins()
                 },
                 &Want::Volume(12500.0 + 40.0 * a + 8.0 * m, 1e-9),
             ))
@@ -1776,7 +1765,7 @@ fn solids(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[round(&es, 1.0)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(11000.0 + 60.0 * a - 8.0 * m, 1e-9),
             ))
         })
@@ -1791,7 +1780,7 @@ fn solids(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[chamfer(&es, 1.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(12500.0 + 40.0 * 0.5 + 8.0 / 6.0, 1e-9),
                 ))
             })
@@ -1810,7 +1799,7 @@ fn solids(cs: &mut Vec<Case>) {
                     &[round(&es, 1.0)],
                     &BlendOptions {
                         turn: scx_blend::TurnChoice::Swept,
-                        ..BlendOptions::default()
+                        ..the_pins()
                     },
                     &Want::Volume(12500.0 + 40.0 * a + 2.0 * PI * m, 1e-9),
                 ))
@@ -1876,9 +1865,9 @@ fn steps(body: &Brep, list: &[Step], want: &Want) -> Out {
             }
         };
         if k + 1 == list.len() {
-            return blend(&b, &[ask], &BlendOptions::default(), want);
+            return blend(&b, &[ask], &the_pins(), want);
         }
-        match blend_body(&b, &[ask], &BlendOptions::default()) {
+        match blend_body(&b, &[ask], &the_pins()) {
             Ok(n) => b = n,
             Err(Ok(e)) => return landed(&e),
             Err(Err(o)) => return o,
@@ -1993,7 +1982,7 @@ fn ladders(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-6 * 8800.0 / want),
                     ))
                 })
@@ -2020,7 +2009,7 @@ fn ladders(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-9),
                     ))
                 })
@@ -2035,7 +2024,7 @@ fn ladders(cs: &mut Vec<Case>) {
     let quarter = |u: f64, r: f64| (u * (r * r - u * u).sqrt() + r * r * (u / r).asin()) / 2.0;
     let rolling = || BlendOptions {
         edge_overflow: EdgeOverflow::RollPast,
-        ..BlendOptions::default()
+        ..the_pins()
     };
     for r in [20.0, 50.0, 90.0] {
         case(
@@ -2053,7 +2042,7 @@ fn ladders(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-9),
                     ))
                 })
@@ -2076,7 +2065,7 @@ fn ladders(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -2135,7 +2124,7 @@ fn ladders(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], 10.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -2175,7 +2164,7 @@ fn chamfer_corner(cs: &mut Vec<Case>) {
                 let es = edges_at(&b, &corner_edges)?;
                 let opts = BlendOptions {
                     chamfer_corner: corner,
-                    ..BlendOptions::default()
+                    ..the_pins()
                 };
                 Ok(blend(
                     &b,
@@ -2204,7 +2193,7 @@ fn chamfer_corner(cs: &mut Vec<Case>) {
                         .collect();
                     let opts = BlendOptions {
                         chamfer_corner: corner,
-                        ..BlendOptions::default()
+                        ..the_pins()
                     };
                     Ok(blend(
                         &b,
@@ -2236,7 +2225,7 @@ fn chamfer_corner(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &asks,
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(24000.0 - 258.8, 1e-9),
                 ))
             })
@@ -2262,7 +2251,7 @@ fn chamfer_corner(cs: &mut Vec<Case>) {
                         .collect();
                     let opts = BlendOptions {
                         chamfer_corner: corner,
-                        ..BlendOptions::default()
+                        ..the_pins()
                     };
                     Ok(blend(&b, &asks, &opts, &Want::Refusal))
                 })
@@ -2293,7 +2282,7 @@ fn walls(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&es, r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-9),
                     ))
                 })
@@ -2318,7 +2307,7 @@ fn walls(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-9),
                     ))
                 })
@@ -2327,7 +2316,7 @@ fn walls(cs: &mut Vec<Case>) {
     }
     let rolling = || BlendOptions {
         edge_overflow: EdgeOverflow::RollPast,
-        ..BlendOptions::default()
+        ..the_pins()
     };
     for r in [4.5, 5.0, 6.0] {
         case(
@@ -2366,7 +2355,7 @@ fn walls(cs: &mut Vec<Case>) {
                     let mut b = b0;
                     for (at, rr) in [([30.0, 40.0, 20.0], 5.0), ([60.0, 20.0, 20.0], 3.0)] {
                         let e = edge_at(&b, at)?;
-                        b = match blend_body(&b, &[round(&[e], rr)], &BlendOptions::default()) {
+                        b = match blend_body(&b, &[round(&[e], rr)], &the_pins()) {
                             Ok(n) => n,
                             Err(Ok(e)) => return Ok(landed(&e)),
                             Err(Err(o)) => return Err(o),
@@ -2409,7 +2398,7 @@ fn walls(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(v0 - sum, 1e-8),
                     ))
                 })
@@ -2442,7 +2431,7 @@ fn hollow(cs: &mut Vec<Case>) {
             &bx([3.0, -1.0, -1.0], [54.0, 22.0, 48.0]),
         );
         let es = edges_at(&b, &[[3.0, 10.0, 47.0], [57.0, 10.0, 47.0]])?;
-        blend_body(&b, &[round(&es, 15.0)], &BlendOptions::default()).map_err(|e| match e {
+        blend_body(&b, &[round(&es, 15.0)], &the_pins()).map_err(|e| match e {
             Ok(e) => landed(&e),
             Err(o) => o,
         })
@@ -2454,12 +2443,7 @@ fn hollow(cs: &mut Vec<Case>) {
         go(|| {
             let b = thin();
             let e = edge_at(&b, top)?;
-            Ok(blend(
-                &b,
-                &[round(&[e], 7.0)],
-                &BlendOptions::default(),
-                &Want::Refusal,
-            ))
+            Ok(blend(&b, &[round(&[e], 7.0)], &the_pins(), &Want::Refusal))
         })
     });
     for r in [5.0, 6.8] {
@@ -2470,7 +2454,7 @@ fn hollow(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(39552.0 - quarter * r * r * 104.0, 1e-7),
                 ))
             })
@@ -2483,7 +2467,7 @@ fn hollow(cs: &mut Vec<Case>) {
             Ok(blend(
                 &b,
                 &[round(&es, 5.0)],
-                &BlendOptions::default(),
+                &the_pins(),
                 &Want::Volume(39552.0 - quarter * 25.0 * 4.0, 1e-7),
             ))
         })
@@ -2494,12 +2478,7 @@ fn hollow(cs: &mut Vec<Case>) {
         go(|| {
             let b = u_shell()?;
             let es = edges_at(&b, &outer)?;
-            Ok(blend(
-                &b,
-                &[round(&es, 30.0)],
-                &BlendOptions::default(),
-                &Want::Refusal,
-            ))
+            Ok(blend(&b, &[round(&es, 30.0)], &the_pins(), &Want::Refusal))
         })
     });
     for r in [18.0, 25.0] {
@@ -2511,7 +2490,7 @@ fn hollow(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(base - 2.0 * quarter * r * r * 20.0, 1e-7),
                 ))
             })
@@ -2530,7 +2509,7 @@ fn hollow(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[t], sizes[0]), round(&[i], sizes[1])],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-7),
                 ))
             })
@@ -2547,7 +2526,7 @@ fn hollow(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[t], 8.0), round(&[i], 1.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Refusal,
                 ))
             })
@@ -2572,7 +2551,7 @@ fn hollow(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, 7.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(v, 1e-9),
                 ))
             })
@@ -2589,12 +2568,7 @@ fn hollow(cs: &mut Vec<Case>) {
                     if two {
                         es.push(edge_at(&b, inside)?);
                     }
-                    Ok(blend(
-                        &b,
-                        &[round(&es, 7.0)],
-                        &BlendOptions::default(),
-                        &Want::Refusal,
-                    ))
+                    Ok(blend(&b, &[round(&es, 7.0)], &the_pins(), &Want::Refusal))
                 })
             },
         );
@@ -2613,12 +2587,7 @@ fn hollow(cs: &mut Vec<Case>) {
                 go(|| {
                     let b = make();
                     let e = edge_at(&b, top)?;
-                    Ok(blend(
-                        &b,
-                        &[round(&[e], 6.5)],
-                        &BlendOptions::default(),
-                        &Want::Refusal,
-                    ))
+                    Ok(blend(&b, &[round(&[e], 6.5)], &the_pins(), &Want::Refusal))
                 })
             },
         );
@@ -2683,7 +2652,7 @@ fn boss_rounds(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-6 / want),
                 ))
             })
@@ -2694,12 +2663,7 @@ fn boss_rounds(cs: &mut Vec<Case>) {
             go(|| {
                 let b = arm_and_boss();
                 let e = edge_at(&b, [-36.0, -65.0, 2.5])?;
-                Ok(blend(
-                    &b,
-                    &[round(&[e], r)],
-                    &BlendOptions::default(),
-                    &Want::Refusal,
-                ))
+                Ok(blend(&b, &[round(&[e], r)], &the_pins(), &Want::Refusal))
             })
         });
     }
@@ -2726,7 +2690,7 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, 2.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(80.0 * PI, 1e-9),
                 ))
             })
@@ -2765,7 +2729,7 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], 2.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -2790,7 +2754,7 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, 2.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(3_261.518_762_521_006, 1e-9),
                 ))
             })
@@ -2819,7 +2783,7 @@ fn ends_and_joins(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], 3.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 5e-3 / want),
                 ))
             })
@@ -2842,7 +2806,7 @@ fn plate_arc_end(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&[e], 10.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(want, 1e-9),
                 ))
             })
@@ -2900,7 +2864,7 @@ fn plate_arc_end(cs: &mut Vec<Case>) {
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
-                        &BlendOptions::default(),
+                        &the_pins(),
                         &Want::Volume(want, 1e-6 / want),
                     ))
                 })
@@ -2929,7 +2893,7 @@ fn tube_with_fin(y0: f64) -> Result<Brep, Out> {
     );
     let on_tube = |y: f64| [(TUBE * TUBE - y * y).sqrt(), y, 30.0];
     let roots = edges_at(&b, &[on_tube(y0 + FIN), on_tube(y0)])?;
-    blend_body(&b, &[round(&roots, ROOT)], &BlendOptions::default()).map_err(|e| match e {
+    blend_body(&b, &[round(&roots, ROOT)], &the_pins()).map_err(|e| match e {
         Ok(e) => landed(&e),
         Err(o) => o,
     })
@@ -2999,12 +2963,7 @@ fn fin_top_round(y0: f64, r: f64) -> Out {
         let before = scx_volume(&b).map_err(|e| Out::Differs(format!("input_volume? {e}")))?;
         let v = before + fin_top_round_volume(y0, r);
         let want = Want::Volume(v, 1e-6 / v);
-        Ok(blend(
-            &b,
-            &[round(&[e], r)],
-            &BlendOptions::default(),
-            &want,
-        ))
+        Ok(blend(&b, &[round(&[e], r)], &the_pins(), &want))
     })
 }
 
@@ -3081,7 +3040,7 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&all, r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(v, 1e-7),
                 ))
             })
@@ -3219,7 +3178,7 @@ fn shallow_kink_corner(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, 3.0)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(SEED_73_FILLET, 1e-9),
                 ))
             })
@@ -3513,12 +3472,7 @@ fn round_lobe(bulge: f64, removed: Option<(f64, f64)>) -> Out {
             }
             None => Want::Refusal,
         };
-        Ok(blend(
-            &b,
-            &[round(&[e], 0.5)],
-            &BlendOptions::default(),
-            &want,
-        ))
+        Ok(blend(&b, &[round(&[e], 0.5)], &the_pins(), &want))
     })
 }
 
@@ -3562,9 +3516,7 @@ fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
         if bulge < 50.0 {
             assert_eq!(run_on_past_vertex(bulge, r).1, crosses, "bulge {bulge}");
         }
-        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
-            .ok()
-            .unwrap();
+        let got = blend_body(&b, &[round(&[e], r)], &the_pins()).ok().unwrap();
         assert_eq!(
             got.faces().len(),
             b.faces().len() + added,
@@ -3573,11 +3525,11 @@ fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
     }
     let b = lobed_disc(10.0, 48.13).ok().unwrap();
     let e = edge_at(&b, at).ok().unwrap();
-    match blend_body(&b, &[round(&[e], r)], &BlendOptions::default()) {
+    match blend_body(&b, &[round(&[e], r)], &the_pins()) {
         Err(Ok(InsertError::TooLarge { fits, .. })) => {
             assert!(fits < r && fits > r - 0.01, "fit {fits}");
             // the named radius builds (rows PF3343, PF3394)
-            if let Err(e) = blend_body(&b, &[round(&[e], fits)], &BlendOptions::default()) {
+            if let Err(e) = blend_body(&b, &[round(&[e], fits)], &the_pins()) {
                 panic!("fit {fits}: {e:?}");
             }
         }
@@ -3607,7 +3559,7 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
     for bulge in [49.5, 49.55, 49.75, 49.9] {
         let b = lobed_disc(10.0, bulge).ok().unwrap();
         let e = edge_at(&b, at).ok().unwrap();
-        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+        let got = blend_body(&b, &[round(&[e], r)], &the_pins())
             .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
         let owing: Vec<_> = got
             .vertices()
@@ -3688,7 +3640,7 @@ fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along
                 let e = edge_at(&b, at).ok().unwrap();
                 let (run_on, crosses) = run_on_past_vertex(bulge, r);
                 assert!(!crosses, "bulge {bulge}");
-                let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+                let got = blend_body(&b, &[round(&[e], r)], &the_pins())
                     .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
                 assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
                 let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
@@ -4035,7 +3987,7 @@ fn window_rim(cs: &mut Vec<Case>) {
                 Ok(blend(
                     &b,
                     &[round(&es, r)],
-                    &BlendOptions::default(),
+                    &the_pins(),
                     &Want::Volume(before - off, 1e-6 * off / (before - off)),
                 ))
             })
@@ -4217,7 +4169,7 @@ fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
                 let (q, _) = bezier(&spans[i], 0.0);
                 edge_near(&body, [q.0, 0.0, q.1]).ok().unwrap()
             });
-            let plain = blend_body(&body, &[round(&es, 1.0)], &BlendOptions::default())
+            let plain = blend_body(&body, &[round(&es, 1.0)], &the_pins())
                 .ok()
                 .unwrap();
             let doc = Document::default();
@@ -4269,7 +4221,7 @@ fn the_rounded_lobed_disc_has_one_volume_about_any_reference() {
     for bulge in [47.0, 49.5] {
         let b = lobed_disc(10.0, bulge).ok().unwrap();
         let e = edge_at(&b, at).ok().unwrap();
-        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+        let got = blend_body(&b, &[round(&[e], r)], &the_pins())
             .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
         let about = |p: Option<Point3>| {
             let mut spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-12).unwrap());
@@ -4333,12 +4285,8 @@ fn a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rail
             )
         });
         assert_eq!(arcs.len(), 2, "big {big}");
-        let done = blend_body(
-            &b,
-            &[round(&rest, 0.1), round(&arcs, big)],
-            &BlendOptions::default(),
-        )
-        .unwrap_or_else(|e| panic!("big {big}: {e:?}"));
+        let done = blend_body(&b, &[round(&rest, 0.1), round(&arcs, big)], &the_pins())
+            .unwrap_or_else(|e| panic!("big {big}: {e:?}"));
         let doc = Document::default();
         let mut cx = PlainCx::new();
         let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
@@ -4432,12 +4380,8 @@ fn leaning_step(
     let at = o + ez * 2.5;
     let kk = edge_at(&b, [at.x, at.y, at.z]).ok().unwrap();
     let rest: Vec<EdgeId> = b.edges().map(|e| e.id()).filter(|&e| e != kk).collect();
-    blend_body(
-        &b,
-        &[round(&rest, r), ask_k(&[kk], k)],
-        &BlendOptions::default(),
-    )
-    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+    blend_body(&b, &[round(&rest, r), ask_k(&[kk], k)], &the_pins())
+        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
 /// Rows `PF1288`, `PF1663`: the concave N x N corner of a leaning step, both walls alike (about
@@ -4584,7 +4528,7 @@ fn three_edges(
         return blend_body(
             &b,
             &[round(&[a], ra), round(&[bb], rb), ask_k(&[kk], rk)],
-            &BlendOptions::default(),
+            &the_pins(),
         )
         .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))));
     }
@@ -4613,7 +4557,7 @@ fn three_edges(
     blend_body(
         &b,
         &[round(&[a], ra), round(&[bb], rb), ask_k(&[kk], rk)],
-        &BlendOptions::default(),
+        &the_pins(),
     )
     .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
@@ -4750,12 +4694,8 @@ fn curved_side_k(
         })
         .map(|e| e.id())
         .collect();
-    blend_body(
-        &b,
-        &[round(&rest, r), ask_k(&[kk], k)],
-        &BlendOptions::default(),
-    )
-    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+    blend_body(&b, &[round(&rest, r), ask_k(&[kk], k)], &the_pins())
+        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
 /// Row `PF1664` rest: `box_diff_cyl`'s block `[-5, 5]^3` with its `+x` side the sphere of
@@ -4988,8 +4928,8 @@ fn pf2059_case(rr: f64, r: f64, truth: f64) {
     let b = pf2059_slot(rr);
     let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
     let at = format!("rr {rr} r {r}");
-    let done = blend_body(&b, &[round(&all, r)], &BlendOptions::default())
-        .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+    let done =
+        blend_body(&b, &[round(&all, r)], &the_pins()).unwrap_or_else(|e| panic!("{at}: {e:?}"));
     let doc = Document::default();
     let found = |scope| scx_check::check(&done, &mut PlainCx::new().cx(&doc), scope).unwrap();
     let import = found(scx_check::Scope::Import);
@@ -5058,7 +4998,7 @@ fn a_concave_nxn_corner_on_a_cylinder_with_no_rail_leaving_is_the_rolled_ball() 
 fn a_concave_nxn_corner_on_a_tight_cylinder_is_refused() {
     let b = pf2059_slot(10.0);
     let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
-    assert!(blend_body(&b, &[round(&all, 1.0)], &BlendOptions::default()).is_err());
+    assert!(blend_body(&b, &[round(&all, 1.0)], &the_pins()).is_err());
 }
 
 /// The prism of the cubic Bezier wall from `(5, -5.5)` to `(5, 5.5)` with inner points
@@ -5127,11 +5067,7 @@ fn a_three_two_corner_split_across_the_mixed_passes_builds() {
             })
             .map(|e| e.id())
             .collect();
-        let got = blend_body(
-            &b,
-            &[round(&rest, 0.5), round(&[kk], k)],
-            &BlendOptions::default(),
-        );
+        let got = blend_body(&b, &[round(&rest, 0.5), round(&[kk], k)], &the_pins());
         let done = got.unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
         let doc = Document::default();
         let mut cx = PlainCx::new();
@@ -5208,11 +5144,7 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
             })
             .map(|e| e.id())
             .collect();
-        let got = blend_body(
-            &b,
-            &[round(&rest, 0.5), round(&[kk], 1.0)],
-            &BlendOptions::default(),
-        );
+        let got = blend_body(&b, &[round(&rest, 0.5), round(&[kk], 1.0)], &the_pins());
         let done = got.unwrap_or_else(|e| panic!("{cy} {r}: {e:?}"));
         let doc = Document::default();
         let mut cx = PlainCx::new();
@@ -5285,11 +5217,7 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds() {
         })
         .map(|e| e.id())
         .collect();
-    let got = blend_body(
-        &b,
-        &[round(&rest, 0.5), round(&[kk], 0.3)],
-        &BlendOptions::default(),
-    );
+    let got = blend_body(&b, &[round(&rest, 0.5), round(&[kk], 0.3)], &the_pins());
     let done = got.unwrap_or_else(|e| panic!("{e:?}"));
     let doc = Document::default();
     let found = |scope| scx_check::check(&done, &mut PlainCx::new().cx(&doc), scope).unwrap();
@@ -5341,12 +5269,8 @@ fn a_three_two_split_corner_on_a_torus_round_takes_the_second_pass() {
     .iter()
     .map(|p| edge_at(&b, *p).ok().unwrap())
     .collect();
-    let done = blend_body(
-        &b,
-        &[round(&rest, 0.5), round(&[kk], 0.3)],
-        &BlendOptions::default(),
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+    let done = blend_body(&b, &[round(&rest, 0.5), round(&[kk], 0.3)], &the_pins())
+        .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 16, 895.386_212_383_963);
 }
 
@@ -5599,12 +5523,8 @@ fn a_three_two_corner_on_a_free_form_unblended_edge_takes_the_pins_route() {
         let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
         let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
         let a = edge_at(&b, [xa, 1.0, 2.5]).ok().unwrap();
-        let done = blend_body(
-            &b,
-            &[round(&[a], 0.5), round(&[kk], k)],
-            &BlendOptions::default(),
-        )
-        .unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
+        let done = blend_body(&b, &[round(&[a], 0.5), round(&[kk], k)], &the_pins())
+            .unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
         let doc = Document::default();
         let mut cx = PlainCx::new();
         let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
@@ -5688,12 +5608,8 @@ fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
             edge([0.0, 1.0, 2.5]),
             edge([2.5, 1.0, 0.0]),
         );
-        let done = blend_body(
-            &b,
-            &[round(&[ey, ez], 0.5), round(&[kk], k)],
-            &BlendOptions::default(),
-        )
-        .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
+        let done = blend_body(&b, &[round(&[ey, ez], 0.5), round(&[kk], k)], &the_pins())
+            .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
         let doc = Document::default();
         let f = scx_check::check(
             &done,
@@ -5786,12 +5702,8 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_build
         })
         .map(|e| e.id())
         .collect();
-    let done = blend_body(
-        &b,
-        &[round(&rest, 0.5), round(&[kk], 0.3)],
-        &BlendOptions::default(),
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+    let done = blend_body(&b, &[round(&rest, 0.5), round(&[kk], 0.3)], &the_pins())
+        .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 47, 888.674_999_189_786);
 }
 
@@ -5815,12 +5727,8 @@ fn a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass() {
     .iter()
     .map(|p| edge_at(&b, *p).ok().unwrap())
     .collect();
-    let done = blend_body(
-        &b,
-        &[round(&rest, 0.5), round(&[kk], 0.3)],
-        &BlendOptions::default(),
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+    let done = blend_body(&b, &[round(&rest, 0.5), round(&[kk], 0.3)], &the_pins())
+        .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 18, 894.187_172_929_939);
 }
 
@@ -5845,12 +5753,8 @@ fn a_three_two_split_corner_with_the_cube_s_top_edge_sharp_builds() {
     .iter()
     .map(|p| edge_at(&b, *p).ok().unwrap())
     .collect();
-    let done = blend_body(
-        &b,
-        &[round(&rest, 0.5), round(&[kk], 0.3)],
-        &BlendOptions::default(),
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+    let done = blend_body(&b, &[round(&rest, 0.5), round(&[kk], 0.3)], &the_pins())
+        .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 16, 894.466_910_412_561);
 }
 
@@ -5897,8 +5801,7 @@ fn three_rounds(shape: &str, rr: f64, [ra, rb, rk]: [f64; 3]) -> Result<Brep, St
         let e = edge_at(&b, p).map_err(|e| format!("{e:?}"))?;
         asks.push(round(&[e], r));
     }
-    blend_body(&b, &asks, &BlendOptions::default())
-        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+    blend_body(&b, &asks, &the_pins()).map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
 /// Row `PF2424`: two convex rounds of different radii (`A` 0.1, `B` 2) about a concave round
@@ -6024,7 +5927,7 @@ fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
         let done = blend_body(
             &b,
             &[round(&[e0, e1], 0.5), chamfer(&[ek], 0.3)],
-            &BlendOptions::default(),
+            &the_pins(),
         )
         .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
         let doc = Document::default();
@@ -6302,12 +6205,8 @@ fn step_rounded(b: &Brep, k: f64, r: f64) -> Result<Brep, String> {
         })
         .map(|e| e.id())
         .collect();
-    blend_body(
-        b,
-        &[round(&rest, r), round(&[kk], k)],
-        &BlendOptions::default(),
-    )
-    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+    blend_body(b, &[round(&rest, r), round(&[kk], k)], &the_pins())
+        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
 /// Rows `PF2845`, `PF2045`: concave N x N corners whose one-pass fill had no solution (the cubic
