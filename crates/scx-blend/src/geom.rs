@@ -727,6 +727,21 @@ pub(crate) fn grown_box(b: Extent2d, had: Option<Extent2d>) -> Option<Extent2d> 
     past.then(|| b.union(had))
 }
 
+/// How far a traced branch's pcurves on `surfaces` stand from its curve at most, by its
+/// certificate `c`: the larger of the two residuals, and of a chart's gap where a pcurve is a
+/// chart's inverse ([`Rib::stands`]).
+pub(crate) fn traced_stands(surfaces: [&Surface; 2], c: &scx_ssi::general::Certificate) -> Length {
+    let off = surfaces.into_iter().zip(c.on_surface).map(|(s, o)| {
+        let on = match o {
+            TracedOn::Within(w) => w.mm(),
+            TracedOn::Exact => 0.0,
+        };
+        let chart = scx_brep::chart_gap(s, c.curve.to_surfaces()).map_or(0.0, Length::mm);
+        on.max(chart)
+    });
+    Length::from_mm(off.fold(0.0, f64::max))
+}
+
 /// An end rib: the curve a blend face ends on, from rail 0's end to rail 1's (in either
 /// order of its parameter).
 #[derive(Debug, Clone, PartialEq)]
@@ -10943,26 +10958,14 @@ impl Ctx<'_> {
                         || on
                             .iter()
                             .any(|o| matches!(o, TracedOn::Within(w) if !(*w <= within)));
-                    let stands = [surface, fs]
-                        .into_iter()
-                        .zip(c.on_surface)
-                        .map(|(s, o)| {
-                            let on = match o {
-                                TracedOn::Within(w) => w.mm(),
-                                TracedOn::Exact => 0.0,
-                            };
-                            let chart = scx_brep::chart_gap(s, c.curve.to_surfaces())
-                                .map_or(0.0, Length::mm);
-                            on.max(chart)
-                        })
-                        .fold(0.0, f64::max);
+                    let stands = traced_stands([surface, fs], c);
                     out.push(CutPiece {
                         curve: Curve::Nurbs(b.curve),
                         traced: Some(b.pcurves),
                         loose,
                         traced_bound: Some((c.curve, owed)),
                         decided,
-                        stands: Some(Length::from_mm(stands)),
+                        stands: Some(stands),
                         walls: None,
                     });
                 }

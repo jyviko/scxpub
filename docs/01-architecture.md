@@ -506,11 +506,11 @@ writer that needs one returns `Unsupported`.
     **An edge is closed on all its uses or on none:** once one use has a bound, the integral closes
     every use onto the edge, at the largest bound on it. An exact use's strip is zero to rounding.
     Closing one side only would leak more than closing neither.
-    **Not yet true of every writer** (PF818): `scx-mesh`'s `certified` drops a bound inside
-    the resolution, `scx-brep`'s `between_bound` one inside a thousandth of it, and callers of `EdgeUse::new` that pass no bound may leave a
-    form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
+    A face's area is closed onto its edges the same way (PF7143).
+    **Not yet true of every writer** (PF818): callers of `EdgeUse::new` that pass no bound may leave
+    a form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
     `None` as proof that a form is exact: one that needs the gap reads `None` as "within the
-    resolution", as the checkers do. Two readers do take it as exact: the volume integral, for an
+    resolution", as the checkers do. Two readers do take it as exact: the volume and area integrals, for an
     edge with no bound on any use, so bodies from those writers keep their leak there, and
     `scx-bodyq`'s distance between coaxial profiles (`face_reach`), which can be off by the
     resolution. Both hold once PF818 lands.

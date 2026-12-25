@@ -1959,11 +1959,65 @@ fn a_spline_off_its_surface_between_samples_is_recorded_or_refused() {
             let got = r.acc.length().mm();
             assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
             assert!((3e-6 * (1.0 - 1e-6)..3.01e-6).contains(&got), "{got}");
+            // inside a thousandth of the zone too: past rounding it is a gap (row PF7143)
+            let r = written(s, at(3e-9)).unwrap().unwrap();
+            let got = r.acc.length().mm();
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+            assert!((3e-9 * (1.0 - 1e-5)..1e-8).contains(&got), "{got}");
             let off = written(s, at(1.0));
             assert!(
                 matches!(off, Err(PcurveWriteError::PastReach { .. })),
                 "{off:?}"
             );
+        }
+    }
+}
+
+/// A mark of no length on an edge says which proof it owes, not that it lies on its faces (row
+/// PF7143): the exact writer still records how far the spline stands off its pcurve.
+#[test]
+fn a_mark_of_no_length_does_not_make_a_use_exact() {
+    let wall = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap());
+    let a = 0.45_f64;
+    let k = 4.0 / 3.0 * fmath::tan(0.25 * a);
+    let (s, c) = fmath::sin_cos(a);
+    let ends = [[10.0, 0.0, 0.0], [10.0 * c, 10.0 * s, 3.0]];
+    let arc = spline(
+        3,
+        vec![
+            ends[0],
+            [10.0, 10.0 * k, 1.0],
+            [10.0 * (c + k * s), 10.0 * (s - k * c), 2.0],
+            ends[1],
+        ],
+    );
+    let off = (0..=1000)
+        .map(|i| {
+            let p = arc.point(f64::from(i) / 1000.0);
+            (fmath::hypot(p.x, p.y) - 10.0).abs()
+        })
+        .fold(0.0, f64::max);
+    for basis in [
+        Basis::Sampled {
+            owed: Owed::NurbsEdgeFoot,
+        },
+        Basis::Decided {
+            owed: Owed::CoincidenceCheck,
+        },
+    ] {
+        let (mut d, _) = solid();
+        let v = ends.map(|[x, y, z]| vertex(&mut d, Point3::new(x, y, z)));
+        let e = edge(&mut d, arc.clone(), span(0.0, 1.0), v);
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::ZERO,
+            basis,
+        }));
+        let recs = d
+            .exact_loops(&wall, &[vec![(e, FWD), (e, REV)]], &doc())
+            .unwrap();
+        for u in &recs[0].uses {
+            let got = u.bound.as_ref().unwrap().acc.length().mm();
+            assert!((off..=1e-5).contains(&got), "{got:e}, off by {off:e}");
         }
     }
 }

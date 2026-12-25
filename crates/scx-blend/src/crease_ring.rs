@@ -2438,13 +2438,9 @@ fn creases(
                 Some(scx_ssi::general::OnSurface::Within(w)) => w.mm(),
                 _ => 0.0,
             };
-            let residual = |w: f64| {
-                if w <= tol {
-                    Ok(None)
-                } else {
-                    crate::insert::certified(w * (1.0 + f64::EPSILON)).map(Some)
-                }
-            };
+            // inside the tolerance too: the volume and the areas close only an edge with a record
+            // (row PF7143)
+            let residual = |w: f64| crate::insert::use_bound(Some(w * (1.0 + f64::EPSILON)));
             let round = within(0) + gap;
             let on_round = match face.sampled {
                 Some(basis) => {

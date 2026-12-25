@@ -113,6 +113,42 @@ fn assert_vertices_on(mesh: &TriMesh, body: &Brep) {
     assert!(worst <= ZONE, "a vertex {worst} from the body");
 }
 
+/// A box's corner moved out by `h` along x, inside the resolution: the two triangles of its
+/// side stay one face, whose plane passes `h` from the corner. The uses there record it, so the
+/// volume does not move with the point it is taken about (row PF7143): unrecorded, it moved by
+/// that point's height times the open strip's area, half of `h` times the side.
+#[test]
+fn a_corner_moved_inside_the_resolution_leaks_no_volume() {
+    let h = 4e-6;
+    let mut soup = cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), 1, true);
+    for q in soup.iter_mut().flatten() {
+        if *q == p(10.0, 10.0, 10.0) {
+            q.x += h;
+        }
+    }
+    let f = build(&mesh(&soup));
+    assert_eq!(f.made.body.faces().len(), 6);
+    let at = |z: f64| {
+        let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap();
+        let spec = scx_mass::MassSpec::new(accuracy).with_about(p(0.0, 0.0, z));
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let m = scx_mass::mass(&f.made.body, &spec, &mut Scratch::default(), budget, &stop);
+        let m = m.unwrap();
+        (m.volume, m.error.volume)
+    };
+    let (v, e) = at(0.0);
+    // the moved side adds at most its whole area times `h`
+    assert!((v - 1000.0).abs() <= 100.0 * h + e, "{v}");
+    for z in [-1e3, 1e3] {
+        let (far, off) = at(z);
+        assert!(
+            (far - v).abs() <= off + e,
+            "about {z}: {far} against {v}, stated {off:e} and {e:e}"
+        );
+        assert!(off < 1e-4, "about {z}: stated {off:e}");
+    }
+}
+
 fn assert_sources_cover(f: &Faceted, triangles: usize) {
     let mut all: Vec<usize> = f
         .made

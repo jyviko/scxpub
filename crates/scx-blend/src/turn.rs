@@ -2528,9 +2528,11 @@ struct Mitre {
     ts: [[f64; 2]; 2],
     sampled: Option<Arc<Recorded>>,
     /// How far the rib's pcurves stand off it, both of the rib's uses recording it
-    /// ([`Rib::stands`](crate::geom::Rib)): of a two-point trace ended on the pin's X between
-    /// nets that part there, where that is past the zone (row PF4598); of a slight turn's line
-    /// ([`slight::mitre`], row PF7802), always.
+    /// ([`Rib::stands`](crate::geom::Rib)): a traced branch's certificate's, inside the zone
+    /// too (row PF7143: the volume and the areas close only an edge with a record), a fitted
+    /// pcurve's own bound, a slight turn's line's ([`slight::mitre`], row PF7802), and, past the
+    /// zone, a two-point trace's ended on the pin's X between nets that part there (row PF4598).
+    /// `None` where `sampled` holds it.
     stands: Option<Length>,
 }
 
@@ -2668,6 +2670,10 @@ fn traced_mitre(
         }
         let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;
         let (sb_t, _) = rail_foot(n.rails[1][1], side, budget, stop)?;
+        // a rib traced again records its samples' gap instead (`sampled`)
+        let stands = retraced
+            .is_none()
+            .then(|| crate::geom::traced_stands(n.s, cert));
         let (curve, on) = retraced.unwrap_or((curve, branch.pcurves));
         found = Some(Mitre {
             curve,
@@ -2675,7 +2681,7 @@ fn traced_mitre(
             on,
             ts: [[ta, sa_t], [tb, sb_t]],
             sampled,
-            stands: None,
+            stands,
         });
         break;
     }
@@ -3382,9 +3388,19 @@ fn section_mitre(
             .all(|(p, a)| (curve.point(*a) - *p).length() <= 0.25 * tol)
         {
             let mut on = Vec::with_capacity(2);
+            let mut stands = Length::ZERO;
             for s in n.s {
                 match fit_pcurve(&curve, s, over, aim, res, budget, stop) {
-                    Ok(fit) => on.push(fit.curve()),
+                    Ok(fit) => {
+                        let off = match &fit {
+                            PcurveFit::Exact(pc) => {
+                                form_stands(s, pc, &curve, over, res, budget, stop)?
+                            }
+                            PcurveFit::Fitted(f) => Length::from_mm(f.bound),
+                        };
+                        stands = if off > stands { off } else { stands };
+                        on.push(fit.curve());
+                    }
                     Err(PcurveFitError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
                     Err(PcurveFitError::Stopped) => return Err(CornerError::Stopped),
                     Err(_) => break,
@@ -3400,7 +3416,7 @@ fn section_mitre(
                     on,
                     ts: [[t0[0], sa], [t0[1], sb]],
                     sampled: None,
-                    stands: None,
+                    stands: Some(stands),
                 }));
             }
         }

@@ -1241,7 +1241,7 @@ impl Draft {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
                         (Ok((pc, standing)), mode) => {
-                            let bound = off_surfaces(view.accuracy()).and_then(|r| {
+                            let bound = stated(view.accuracy(), curve).and_then(|r| {
                                 covering(r, (surface, &pc, curve, interval), standing, zone, re)
                             });
                             // A curve proved near the surface: its exact form's gap is the
@@ -1315,6 +1315,28 @@ impl Draft {
                                     .and_then(certified),
                                 _ => bound,
                             };
+                            // The check lays its band at a record's width, and measures the
+                            // gap itself where the edge's mark of no length is all it is told
+                            // ([`stated`]): twice the samples' largest is wider by up to the
+                            // gap again, and at 1e-5 met the other rail of a torus's slit,
+                            // 0.05 mm on (row PF7143). A wide one is proved instead.
+                            // perf: one gap search per such use, where the samples show it
+                            // more than an eighth of the zone off
+                            let marked = off_surfaces(view.accuracy()).is_some()
+                                && stated(view.accuracy(), curve).is_none();
+                            let bound = match bound {
+                                Some(r)
+                                    if marked
+                                        && matches!(r.basis, Basis::Deferred { .. })
+                                        && r.acc.length().mm() > 0.25 * zone =>
+                                {
+                                    lift_gap((surface, &pc, curve, interval), zone / 64.0)
+                                        .filter(|gap| *gap < r.acc.length())
+                                        .and_then(certified)
+                                        .or(Some(r))
+                                }
+                                bound => bound,
+                            };
                             (pc, false, bound, proof)
                         }
                         (
@@ -1349,7 +1371,7 @@ impl Draft {
                                 (g.pcurve, false, bound, None)
                             } else {
                                 let rec =
-                                    off_surfaces(view.accuracy()).map(|r| r.acc.length().mm());
+                                    stated(view.accuracy(), curve).map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
                                 // The exact form to certify, picked from the cause up
                                 // front. A curve off the surface: its projection's exact
@@ -1486,7 +1508,6 @@ pub fn turns_past_check(
     pcurve_standing(curve, surface, interval, res).is_ok_and(|(pc, _)| jumps(domain, &pc, interval))
 }
 
-/// A recorded accuracy's reach: `zone`, or the record where it is past that.
 /// An edge's record where it bounds the curve off its faces' surfaces, the part of the
 /// edge's accuracy a pcurve is fitted within (D10's `rec`, the pin's
 /// `SmTol::GetApproxTol3d` of the edge's tolerance); `None` for a record that only says
@@ -1505,6 +1526,22 @@ fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
     })
 }
 
+/// [`off_surfaces`]' record of an edge on `curve` that a use's own may be read from: `None` too
+/// for a spline's mark of no length, which says which proof the edge owes and nothing of how far
+/// it is from its faces (a Boolean's sampled foot or decision). Its use's gap is measured: read as
+/// a distance, it recorded a use 5e-6 off as exact, and the volume leaked through it (row PF7143).
+/// A line's or conic's is kept: [`covering`] proves its form's gap.
+fn stated<'a>(r: Option<&'a Recorded>, curve: &Curve) -> Option<&'a Recorded> {
+    off_surfaces(r).filter(|r| match &r.basis {
+        Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_) => r.acc.length() > Length::ZERO || !matches!(curve, Curve::Nurbs(_)),
+        Basis::Certified(_) | Basis::Unproven(_) | Basis::Measured | Basis::Stated => true,
+    })
+}
+
+/// A recorded accuracy's reach: `zone`, or the record where it is past that.
 fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
     r.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
@@ -2787,8 +2824,9 @@ pub(crate) fn gap_budget(surface: &Surface, pc: &Curve2, curve: &Curve, over: &E
     Budget::new(gap_work(pc, curve).saturating_add(proof))
 }
 
-/// The points a use's gap search evaluates at most.
-fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
+/// The points a use's gap search ([`pcurve_edge_gap`]) evaluates at most.
+#[must_use]
+pub fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
     /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
     /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
     /// search that runs out gives no bound.
@@ -3020,8 +3058,17 @@ fn between_bound(
     re: f64,
 ) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
     let [zone, reach] = [zone, re].map(Length::from_mm);
-    let found = between_samples(surface, pc, curve, interval, zone, reach);
-    between_record(found, edge, reach)
+    match between_samples(surface, pc, curve, interval, zone, reach) {
+        // proved to the fine width, not to rounding: a gap past rounding is the use's, or the
+        // volume leaks through it (01 §2.1, row PF7143)
+        Between::Exact(gap) => {
+            let rounding = standing_rounding(curve, surface, interval);
+            Ok((gap.mm() > ROUNDINGS * rounding)
+                .then(|| certified(gap))
+                .flatten())
+        }
+        found => between_record(found, edge, reach),
+    }
 }
 
 /// The record of a use found so between its samples.
@@ -3031,7 +3078,8 @@ fn between_record(
     reach: Length,
 ) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
     match found {
-        // a line or conic's form is bounded where it was made
+        // a line or conic's form is bounded where it was made, and a caller's is on its curve at
+        // the samples to rounding
         Between::Exact(_) | Between::NotHere => Ok(None),
         Between::Within(gap) => Ok(certified(gap)),
         Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),

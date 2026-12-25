@@ -161309,3 +161309,94 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   `slice_gap.rs::two_windows_of_one_round_run_on_over_each_other` and `a_net_is_compared_past_its_last_knot`, scx-boolean `tests/own_net.rs` (in the box, past it at both `v`, and a pair a stated wall implies). Sampled: none new. Retries: none new.
 - Cost: for each open net face joined, one net comparison of every face in its group, and a lift for each of their uses with no record of a resolution; one more recognition per open net that is no cylinder.
 - Not joined: nets of one surface on different parameters. An elliptic net with another open piece across an edge that could not be joined is not read as a round, and is refused as before.
+
+
+
+
+## PF7143 as built (2026-12-24): a face's area is closed onto its edges, and what a maker leaves open is recorded
+
+- **The area.** The strips and corner fans that close the volume (#16735) run for the area too: a face's area is that of its
+  surface up to its stored edges, however far inside or outside them its trims run. The pin closes the volume alone and
+  states no error. A NURBS twin's area so agrees with its analytic body's (hx_12_chamfer_8_1: 6763.776626207 on both; the twin
+  read 6763.777971727 before).
+- **`error.area`** holds the turn of the surface's normal across each strip and the whole of each corner's fan.
+  - The width is the recorded gap. The gap itself is searched for and proved (`pcurve_edge_gap`) where a sample contradicts the
+    record, and where the record states more than a hundredth of the accuracy asked and is over four times what was sampled. The
+    search goes no finer than half of what brings the statement to what is asked, nor than a 64th of the record, and is given 512 points
+    and 8 a knot. Where the least the bend can state, read at four points, is past what is asked already, it comes first and the strip is
+    read once. A sample only says when to search and how far; it never narrows the width. On a net fitted to an offset under Sample
+    the search would rest on that fit's estimate, so nothing is taken from it there. A search that runs out of points wider
+    than an unproved record leaves the record, still unproved (`groove_tip_in_sphere` `chamfer_runs_round` stated 3.07 of 1322 mm2 before).
+  - The length is the longer of the edge and the pcurve's image: a spline at most its control polygon, or its enclosed speed
+    between two knots; the image at most the surface's fastest times the pcurve's run in uv.
+  - The turn is the enclosed curvature times the width squared (`closure::area_off`), over a box whose sides are proved out of the
+    strip's reach: the least a path covers per unit of `u` and `v`, over the whole box, against `width / (1 - bend width)`, the
+    most the foot can run. The box runs past a closed net's cut however little, never back to it: the rounding of a cut whose knots lie far out
+    (8e-6 at 2^23) is a length of the surface, and a corner in it was missed. Its sides are
+    rounded outward too: at 2^37 a parameter's own spacing is 3e-5, and a pad under half of that left the box as it was. Where that is not proved the strip's whole width is charged and called no bound (below). Before, the box was laid out by the partials
+    at its middle alone and could end short of a bend past a slowing spline.
+  - The normal may also turn at once: at a knot of the net's degree, a closed net's cut, or a joint of a sweep's path or profile. The enclosed
+    curvature is each piece's own and says nothing of that. On a net the turn is bounded from the control points beside the line
+    (`closure::normal_jump`) and twice it, times the width, is charged beside the bend; an arc written as a net has such knots and turns by
+    rounding there. Where it is not bounded, or is past half a radian with the bend, and at every such joint of a procedural
+    surface (not a screw's stations, where only its rate of turn may step), the whole width is charged. It is no bound (below).
+  - An offset's bend is read on its base's own side where the offset runs against it, and at its placement's scale. Both were left out before.
+- **`Mass::area_owed`** (`Estimate::area_owed`, `Owed::StripArea`, 41): the turn argument is all that says how much surface lies in a gap. Where the
+  surface beside a strip is not proved to turn by half a radian at most (a fold, a pole or an apex in reach, no enclosure of its
+  partials), the area error is an estimate, and the face's and the body's measures say so. A sheet flat for 0.8 b past its trim and folded back
+  over to an edge 0.6 b off has 1.8 b of surface a unit of length in the gap, against less than 0.89 b charged. So every strip on a curved
+  surface has the surface beside it enclosed, one whose whole width is within what is asked too; a part not covered is halved until one shows it cannot be.
+  A sphere, a cylinder and a torus clear of its axis bend by no more than a known amount everywhere (`bend_anywhere`), a pole among it; a blend's full knots are bounded on its net.
+  Left with the debt: a trim into a pole of a net or of a revolution, a blend's tip, a cone's apex, and real folds. It is named beside `owed`,
+  which may hold a retry's debt; `gaps_proved` speaks of the widths alone. A STEP file has no place for that word, so
+  a part's validation properties are withheld where the area has the debt or `gaps_proved` is false, and the export's report names the part with its
+  figures (`Omitted::Inexact`, `Validation::area_owed`, `Validation::gaps_proved`); a face's affected area likewise. A bound in place of the debt is row PF8523.
+- **`Mass::gaps_proved`** (`Estimate::gaps_proved`) is false where the error rests on a record nobody proved (a sampled body's) or on one a
+  sample contradicts and no search bounded: the error is then no bound.
+- **`Mass::area_edges`** (`Estimate::edges`) is an estimate, not a bound: how far the stored edges stand off the surfaces, times
+  their length. It is separate because it is no error of the measure, and STEP's validation properties are written only where
+  `error` is within the accuracy asked.
+- **A placed copy** (PF7112, `Placement::between`) bounds what its rounded records change of the strips' and fans' area too: the
+  difference of their area vectors, and the turn of the face's normal, an analytic face's from its frames and a net's from
+  the least length of its normal, enclosed along the closed pieces, past the net's end on the end piece's own continued formula. A net whose normal may vanish there (a side drawn to a point) gives
+  `None`, and the copy is measured. `area_edges` is carried by a move unchanged. Before, a copy whose edge stood 1e-7 off in
+  its face's plane read its source's area with no word of the 1e-7 times the edge's length (`tests/placed.rs`
+  `a_strip_s_area_is_in_the_errors`, on planes and on nets).
+- **The makers.** The measure does not search for gaps: it closes an edge only where a record says one is there. These left
+  none, or one of no length, and now record what they leave:
+  - `turn.rs` `traced_mitre`, `section_mitre`; `groove_ring.rs`, `crease_ring.rs`: a certificate dropped inside the resolution;
+  - `groove_ring.rs` `on` and `region_writer.rs`: an exact form of a spline that stands off it (`insert::form_bound`);
+  - `insert.rs` `owe_between`: it passed over NURBS pcurves, so a fit whose maker dropped its bound (`tight.rs` `on_cylinder`)
+    or a rib with none stayed open. It measures them now and never refuses one, and writes what it reads on
+    that one use: a seam edge has two in one face, each with its own gap. One measured past the reach keeps the measured gap as its bound, and the body notes
+    that its maker's proof does not hold (`Owed::FitPastProof`);
+  - `scx-brep` `between_bound`: a gap inside a thousandth of the zone; `scx-mesh` `faceted.rs` `certified`: one inside the zone;
+  - `scx-brep` `stated`: a Boolean marks a spline edge with the proof it owes (`NurbsEdgeFoot`, `CoincidenceCheck`) at length
+    zero, and the next exact write of its faces read that as "on both surfaces" and recorded uses up to 4.8e-6 off as exact. Under
+    Sample twice the samples' largest gap is recorded, and past a quarter of the zone the gap is proved to a 64th of it instead:
+    a record 9.8e-6 wide where the gap is 4.9e-6 left the check of the torus slit's two bevels, 0.05 mm apart, undecided.
+- Every body of the case lab moved by 1000 along each axis. In its own mode 19 of 634 changed volume by more than stated before this row (an early count, on
+  an older main). With it none of 936 does, one more not measured (`torus_box_corner` `fold_15_75_r_1_5`, `StepControl`, on main too): counted on 2026-12-24 at main 1044a3ad73, before
+  the seam's uses and the folds above were told apart.
+  Under Prove (2026-12-24, an earlier main and not counted again since) 8 of 857 still change volume by more than they state, **so `error.volume` is no bound on these, once turned**:
+  `tapered_stadium` `fillet1_raised_1e_3_nurbs` (2.67e-4 mm3 against 5.2e-7 stated) and `fillet1_raised_3e_4_nurbs` (3.90e-3 against 8.3e-7);
+  `variable_fillets` `loop_in_smooth` (7.3e-6 against 8.9e-7), `loop_in_smooth_nurbs`, `corner3_equal_convex_nurbs` (3.2e-5 against 5.9e-7),
+  `corner3_equal_concave_nurbs` (2.5e-5 against 2.5e-7), `corner3_unequal_convex_nurbs`, `corner3_unequal_concave_nurbs`. Main read the same
+  shifts on the five compared there; the other three were not compared. Traced on three (`fillet1_raised_1e_3_nurbs` in full, `fillet1_raised_3e_4_nurbs` and `loop_in_smooth` to the lost
+  records): the turn drops an edge's record under the resolution, and the measure closes only a gap that is recorded. That was `Draft::transform`'s, row PF8011,
+  which landed since; the other five are not traced.
+- A strip is cut into 1, 2 or 4 parts, by how far the partials turn along it, and a part over its share is halved, 128 parts at most.
+  One is not halved where the bend at its middle alone is past its share and what it states is within four times that: no
+  narrower part could reach it. A net's partials are read in the Taylor form, a sweep's in a jet of order 2 (`partials2_over`).
+- slow-downs: the added strips, enclosures and searches. Instructions on one core, main at b6cf583650 and this row just before `bend_anywhere` and the blend's knots, Sample. Build, check and the
+  lab's report, which measures the area to 1e-10: two cylinders' round 22.13 -> 22.36 G (+1.0 %), sphere in box twin 52.35 -> 53.04 (+1.3 %),
+  groove-tip chamfer 5.53 -> 5.58 (+0.9 %), hx_12_chamfer_8_1 25.23 -> 25.72 (+1.9 %), chamfer pair 5.29 -> 5.39 (+1.9 %), groove rim
+  42.09 -> 42.28 (+0.4 %), star sweep 246.4 -> 250.8 (+1.8 %). One measure alone: 1.36 (sphere in box twin) to 1.81 times main's (groove rim, 104 -> 188 M).
+- Copies: of 1634 moved copies of the lab's bodies (each turned, and each as it stands) main reads 690 from their source and this row 660: 15 bodies
+  have a net whose normal is not enclosed along a closed piece, and their copies are measured.
+- Tests whose closed form ended at the trims end at the stored edges now: an imported arch beside a bowed trim reads its exact area;
+  a helicoid sheet and an offset dome, whose rims are fitted splines, are held, to the accuracy they had, to their closed form and
+  what lies between the exact trims and the stored rims, worked out apart from the measure (`scx_testkit::bodies::past_trims`:
+  3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
+- A body saved before keeps its missing records until it is rebuilt.
+- sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.

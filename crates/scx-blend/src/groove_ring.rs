@@ -2316,9 +2316,14 @@ impl Work<'_, '_, '_> {
                 interval: a.over,
             },
         );
-        if let PcurveFit::Fitted(f) = &fit {
-            u.bound = crate::insert::use_bound(Some(f.bound)).map_err(|_| self.bad.clone())?;
+        u.bound = match &fit {
+            PcurveFit::Fitted(f) => crate::insert::use_bound(Some(f.bound)),
+            PcurveFit::Exact(pc) => {
+                let res = self.cx.doc.resolution();
+                crate::insert::form_bound(surface, pc, &a.curve, a.over, res)
+            }
         }
+        .map_err(|_| self.bad.clone())?;
         Ok(u)
     }
 
@@ -2995,7 +3000,6 @@ impl Work<'_, '_, '_> {
                 );
                 if let Some(scx_ssi::general::OnSurface::Within(w)) =
                     b.certificate.on_surface.get(k)
-                    && w.mm() > self.tol
                 {
                     u.bound = crate::insert::use_bound(Some(w.mm() * (1.0 + f64::EPSILON)))
                         .map_err(|_| self.bad.clone())?;

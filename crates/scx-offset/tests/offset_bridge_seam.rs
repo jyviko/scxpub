@@ -117,9 +117,10 @@ fn full(b: &Brep) -> Findings {
 }
 
 /// The bridge offset by `d`, stitched at `aim`: a clean sheet with `edges` edges, 3 where its
-/// seam is one edge and 4 where the sheet is open along it, of the cylinder's area less what
-/// the corner at the seam leaves out: the offset turns by `2 pi` less the corner's turn, so it
-/// is `d` times that turn shorter round.
+/// seam is one edge and 4 where the sheet is open along it. The surface turns by `2 pi` less the
+/// corner's turn at the seam, so it is `d` times that turn shorter round than the cylinder. An open
+/// sheet has that area; one joined has its two sides closed onto the one seam edge (row PF7143),
+/// what they lap or leave open there among them, and so the whole cylinder's.
 ///
 /// Moved outward, the two sides of the seam pass each other by about `|d turn|`: they cross half
 /// that far from each, inside the joined edge's accuracy, which is no crossing of the sheet's.
@@ -150,7 +151,8 @@ fn offsets_to(b: &Brep, d: f64, aim: f64, edges: usize) {
         );
     }
     // the cubic through 41 stations is 4e-7 of the circle's length short
-    let (got, want) = (area_of(&made), (TAU * (R + d) - d * turn) * HEIGHT);
+    let left_out = if edges == 3 { 0.0 } else { d * turn };
+    let (got, want) = (area_of(&made), (TAU * (R + d) - left_out) * HEIGHT);
     assert!(
         (got - want).abs() < 2e-6 * want,
         "{what}: area {got}, expected {want}, the seam's turn {turn:e}"
