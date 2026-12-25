@@ -16,11 +16,11 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 
-use scx_curve::INNER_POLE_ZONE;
+use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::vector3d::{Point3, Vec3};
 
 use scx_algo::bernstein::Bernstein2;
@@ -28,7 +28,7 @@ use scx_algo::bernstein::Bernstein2;
 use super::super::zeros::{Rules as _, column, crossing_past};
 use super::{
     Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
-    collapse_pole_spans, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
+    collapse_pole_spans, edge_bend, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
     nearest_cross, off_traced_poles, placed_skipping, runs, runs_from, standing, touches,
 };
 
@@ -424,7 +424,6 @@ fn a_crossing_along_a_floor_from_its_zone_is_the_floor() {
 /// one ending elsewhere, answers nothing.
 #[test]
 fn a_crossing_is_answered_by_the_floor_s_span_as_emitted() {
-    use scx_nurbs::{KnotVector, NurbsCurve};
     let ns = Surface::Plane(Plane::new(Frame::WORLD));
     let mut c = chain(611, 6e-6, 0.8, 1.0, Some([Open::Loose, Open::Rim]));
     c.sag = 1e-7;
@@ -1654,7 +1653,7 @@ fn run_over(ns: &Surface, ks: &[f64], strips: &[f64], d2: &[f64]) -> Vec<Chain> 
                 strip,
                 sign: 1,
             };
-            (uv, r, d2)
+            (uv, r, [d2; 2])
         })
         .collect();
     super::rim_runs(ns, &ne, &spans, 1e-5, 1e-6)
@@ -1831,4 +1830,167 @@ fn a_bent_wall_s_rim_on_a_plane_keeps_its_corner() {
         })
         .fold(f64::INFINITY, f64::min);
     assert!(near < 1e-6, "{near}: {t:?}");
+}
+
+/// On a cell a few roundings wide the largest second partial is rounding over the width squared,
+/// while the edge's own stays the curve's (row PF8496): the bump `(u, v, u v (1 - v))` cut at
+/// u = 1/4 + 7e-16, whose edge there bends by `2 u = 1/2` everywhere, and whose edge v = 0 is
+/// straight.
+#[test]
+fn an_edge_s_bend_is_its_own_on_a_cell_a_rounding_wide() {
+    let mut pts = Vec::new();
+    for u in [0.0, 0.5, 1.0] {
+        for (v, b) in [(0.0, 0.0), (0.5, 0.5), (1.0, 0.0)] {
+            pts.push([u, v, u * b]);
+        }
+    }
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    let uv = Extent2d::from_bounds(0.25, 0.0, 0.250_000_000_000_000_67, 1.0).unwrap();
+    let (cell, _, d2) = super::cell_bounds(&Surface::Nurbs(Arc::new(n)), &uv).unwrap();
+    assert!(d2 > 1e6, "{d2}");
+    for k in [0, 1] {
+        let b = edge_bend(&cell, &uv, k).unwrap();
+        assert!((0.5 - 1e-9..0.5 + 1e-9).contains(&b), "edge {k}: {b}");
+    }
+}
+
+/// Two rims of one net are one curve only where they lie together all along (t2 1273F): the net
+/// `(u, 4 u (1 - u)(1 - v) + v (1 - v)(1 - 2v), v (1 - v))` lies on z = 0 along v = 0, a bow, and
+/// along v = 1, straight, and the two meet at both ends, a millimetre apart half way. Neither run
+/// is the other's copy. The straight one has no more than its ends for vertices. A net whose two
+/// rims are the bow and its copy keeps one.
+#[test]
+fn a_straight_rim_is_not_the_copy_of_a_bow_it_shares_its_ends_with() {
+    let square = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let net = |bow: [f64; 4]| {
+        let third = 1.0 / 3.0;
+        let (c, z) = ([0.0, third, -third, 0.0], [0.0, third, third, 0.0]);
+        let mut pts = Vec::new();
+        for (x, a) in [(0.0, 0.0), (0.5, 2.0), (1.0, 0.0)] {
+            for j in 0..4 {
+                pts.push([x, a * bow[j] + c[j], z[j]]);
+            }
+        }
+        let kv =
+            |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+        let n = NurbsSurface::new(kv(2), kv(3), Net::new(3, 4, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let third = 1.0 / 3.0;
+    for (bow, runs) in [([1.0, 2.0 * third, third, 0.0], 2), ([1.0; 4], 1)] {
+        let ns = net(bow);
+        let (cell, _, d2) = super::cell_bounds(&ns, &square).unwrap();
+        let spans = [2, 3].map(|edge| {
+            let r = super::RimSpan {
+                edge,
+                along: [0.0, 1.0],
+                strip: 0.0,
+                sign: 1,
+            };
+            (square, r, [d2, edge_bend(&cell, &square, edge).unwrap()])
+        });
+        let got = super::rim_runs(&ns, &square, &spans, 1e-5, 1e-6);
+        assert_eq!(got.len(), runs);
+        if runs == 2 {
+            assert_eq!(got.iter().map(|c| c.verts.len()).min(), Some(2));
+        }
+    }
+}
+
+/// Two runs are one curve only where the steps really taken prove it (t2 1275K): 1 mm apart midway
+/// over the two parameters `[1, next_up(1)]` nothing between them can be read; and 1.2e-6 apart at
+/// both ends but 1.6e-6 midway is past the 1.25e-6 asked, however little that bends. A copy is
+/// still one, bent or not, and so is one that strays by less than is asked.
+#[test]
+fn two_runs_are_one_curve_only_by_the_steps_taken() {
+    let one = |[a, b]: [f64; 2], bend: f64, off: &dyn Fn(f64) -> f64| {
+        let span = [[a, b, bend]];
+        let at = |x: f64| [Point3::new(x, 0.0, 0.0), Point3::new(x, off(x), 0.0)];
+        super::one_curve(&at, [&span, &span], 1.25e-6)
+    };
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    let bow = |x: f64| {
+        let u = (x - a) / (b - a);
+        4.0 * u * (1.0 - u)
+    };
+    assert!(!one([a, b], 4.0 / ((b - a) * (b - a)), &bow));
+    assert!(!one([0.0, 1.0], 1.6e-6, &|u| 1.2e-6 + 1.6e-6 * u * (1.0 - u)));
+    assert!(one([0.0, 1.0], 1.6e-6, &|u| 0.8e-6 + 1.6e-6 * u * (1.0 - u)));
+    assert!(one([0.0, 1.0], 8.0, &|_| 0.0));
+}
+
+/// A branch stands for a strip beside a line only over the spans its control points hold to the line
+/// (t2 1276S): on the plane `(u, v, 0)`, a strip 1e-7 wide at u = 0, the bow `(4 v (1 - v), v)` has
+/// both its ends on the line and its middle 1 mm off. One straight on the line does, one a hair off
+/// it by what that is on the surface, and none with a bound past what is left.
+#[test]
+fn a_branch_is_on_a_line_only_where_its_control_points_are() {
+    let line = |speed: f64| {
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [speed, 0.0, 0.0],
+            [speed, 1.0, 0.0],
+        ];
+        let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(flat(), flat(), Net::new(2, 2, pts).unwrap(), None);
+        Surface::Nurbs(Arc::new(n.unwrap()))
+    };
+    let on = |speed: f64, us: [f64; 3], err: f64| {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[us[0], 0.0], [us[1], 0.5], [us[2], 1.0]];
+        let p = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()));
+        let strip = (ParamAxis::U, 0.0, [0.0, 1e-7 / speed]);
+        super::along_line(&line(speed), &p, err, strip, 1e-5)
+    };
+    assert!(on(1.0, [0.0, 2.0, 0.0], 0.0).is_empty());
+    assert_eq!(on(1.0, [0.0; 3], 0.0), [[0.0, 1.0]]);
+    assert_eq!(on(1.0, [0.0, 1e-9, 0.0], 0.0), [[0.0, 1.0]]);
+    assert!(on(1e6, [0.0, 1e-9, 0.0], 0.0).is_empty());
+    assert!(on(1.0, [0.0; 3], 0.995e-5).is_empty());
+}
+
+/// A crossing run that is left no length is a touch only where one point stands for all of it
+/// (t2 1278M). At x = 2^30 two vertices 1.2e-5 apart are within the rounding a run is thinned by,
+/// and past the coincidence of 1e-5: refused, not answered by one of them. So is a run between two
+/// neighbouring parameters whose bend may take it 1 mm away. A short straight one is a touch, and
+/// one cut at a seam is left to the seam.
+#[test]
+fn a_run_of_no_length_is_a_touch_only_where_one_point_stands_for_it() {
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let e = Extent2d::from_bounds(-2e9, -1.0, 2e9, 1.0).unwrap();
+    let o = out(&ns, &e, &ns, &e);
+    let at = |x: f64, y: f64| Placed {
+        uv: Point2::new(x, y),
+        p: Point3::new(x, y, 0.0),
+        q: Point2::new(x, y),
+        inside: true,
+        past: 0,
+        err: 0.0,
+        residual: 0.0,
+        apart: 0.0,
+    };
+    let rims = [super::Cut::RimNet; 2];
+    let ask = |run: &[Placed], cuts: [super::Cut; 2], d2: f64| {
+        assert!(super::prepared(&o, run.to_vec(), cuts, false).is_none());
+        super::no_length(&o, run, cuts, false, d2, o.tol)
+    };
+    let refused = |r: Result<Option<Touch>, SsiError>, least: f64| match r {
+        Err(SsiError::Unresolved { size, .. }) => size.mm() >= least,
+        _ => false,
+    };
+    let far = f64::from(1_u32 << 30);
+    let apart = [at(far, 0.0), at(far, 1.2e-5)];
+    assert!(refused(ask(&apart, rims, 0.0), 1.2e-5));
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    let short = [at(a, 0.0), at(b, 0.0)];
+    assert!(refused(ask(&short, rims, 8.0 / ((b - a) * (b - a))), 1.0));
+    let t = ask(&short, rims, 0.0).unwrap().unwrap();
+    assert!((t.point - short[0].p).length() < 1e-15);
+    assert!(
+        ask(&short, [super::Cut::Seam(0); 2], 0.0)
+            .unwrap()
+            .is_none()
+    );
 }

@@ -162563,3 +162563,35 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   Both supports change at that joint, one at its seam 0.002 mm short of the join and the other at the join; `trace::centre::crossing_ball` takes a joint
   whose links share one face.
 - sampled: the held length, `ChamferAlong`, as before. retries: none. slow-downs: one Newton solve more at each station of a led support.
+## PF8496 as built (12-25): a face a rounding past a knot line, at its pole
+
+- The case: a dome's net cut at u = 1/4 + 6.7e-16, its pole's control points one point exactly, and a plane through the axis whose face holds
+  the pole alone, at its corner. The answer was empty, without an error. The knot line at 1/4 leaves a cell 6.7e-16 wide, on which the pole divides
+  out and the meridian is a rim run, with one piece in the face, 4e-14 long, at the pole.
+- The fault, in `general/field.rs` `rim_runs`: a span's chords were spaced, and their sag bounded, by the cell's largest second partial. That counts the
+  ones across the edge, which on such a cell are rounding over the width squared. The run took its most vertices, 65536, and its sag still passed the
+  tolerance, so its piece in the face was read as neither a touch nor a corner, and `prepared` then dropped it as a run of no length.
+- Built first, for PF7189 too: a run keeps the joints of its spans as vertices, each span with its own spacing and sag. The rim may turn at a knot line, where
+  no second partial bounds a chord. A chord that loses such a vertex later is held to what it misses there (`knots_missed`, in the bound of the branch's
+  pcurve on the net side): enclosed at the knot itself, and refused where the knot lines cannot be told. A span's sag is that of the steps its vertices
+  really take, so one a few parameters long, with no room for more, has a sag as large as its bend makes it,
+  and is not taken for a pole's run by its vertices alone. A wall bent at a knot of its rim was answered by the chord from end to end.
+- Built: `edge_bend`, the bound of the second partial along the edge itself, spaces a rim span and bounds its sag. `Chain::d2` stays the cell's.
+- Built: `one_curve` decides whether the run on the high side is the low side's copy by both runs: from joint to joint of either, a step is halved until the
+  farther of its ends and the sag of both over it are together within an eighth of the coincidence. Not shown, both runs are kept. The high run's own vertices do not tell: a straight rim's are its two ends, which a bowed one may share.
+- Built: a crossing run with no length past rounding, open and cut by the rims alone, whose middle vertex lies within the coincidence of the
+  other face, is a touch there, as a tangent chain's already was
+  (`no_length`): by the readings and limits of `rim_touch` and `at_corner`, with the sag of the run's own steps. Where its spread, bounds and sag are
+  more than one point stands for, the pair is refused.
+- Built: `off_rounding`. With the dome at (15, 0, 20) the pair's whole field over the strip lies within its own rounding, and the pair was refused; so was the
+  uncut net under a cap that holds the meridian. A strip of the net side's window past its outermost knot line is left out where its certified width is
+  within an eighth of the coincidence and the knot line lies on the other side to the field's rounding: every zero left out is that near the line.
+  That the line is answered there is read from the answer (`represented`): each piece of the strip lies along a span of a branch whose
+  control points hold it to the line (`along_line`: the way over the surface, the strip's width and the branch's bound within the coincidence), is proved past a side of
+  the other face, or is within the coincidence of an answered point. Else the pair is traced again over the window as it was, the strip kept: the other
+  face may reach the strip and not the line. Asking the whole strip's field to be rounding left a strip of 4e-15 refused. `onto_knots` is as it was.
+- Tests: in `pole_floor`, `a_meridian_on_a_cap_through_a_pole_is_not_refused` (the net whole and cut), `a_meridian_on_a_cut_a_rounding_past_a_knot_is_one_curve`,
+  `a_meridian_just_past_a_knot_is_answered_the_same_anywhere` (three places, four widths), `a_strip_past_a_knot_that_holds_a_crossing_is_kept_at_any_height`
+  (at z = 2^34), `a_crossing_that_ends_in_a_strip_past_a_knot_is_never_lost`; in `field::tests`, the runs' joints, the bent wall on a plane, `a_straight_rim_is_not_the_copy_of_a_bow_it_shares_its_ends_with` and
+  `an_edge_s_bend_is_its_own_on_a_cell_a_rounding_wide`.
+- Sampled: none. Retries: none. The pin was not run on the case.
