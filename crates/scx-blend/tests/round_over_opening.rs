@@ -408,8 +408,8 @@ fn a_blend_over_two_bites_is_the_blended_disc_less_both() {
 /// The ridge between two overlapping bites (22.9 degrees) on both sides of the bites' radius
 /// (Brett, D158): sharp up to it, the radius itself included, as the pin builds it; blended
 /// above it. The volume steps there by the ridge's share, 9.88 for the round and 57.30 for the
-/// chamfer. With the sliver (23 degrees) there is no ridge: the radius itself takes the
-/// sliver's top whole (row PF8550), the blended disc less both bites.
+/// chamfer. With the sliver (23 degrees) the radius itself takes the sliver's top whole (row
+/// PF8550) and leaves the neck behind it, 48.202 from the axis and in, sharp likewise.
 ///
 /// Expected volumes by the quadrature of [`a_blend_over_two_bites_is_the_blended_disc_less_both`],
 /// up to the radius with the ridge's share left on.
@@ -441,14 +441,13 @@ fn the_ridge_between_two_bites_stays_sharp_up_to_their_radius() {
             if size == 10.0 {
                 let done = run(&apart).unwrap().done.body;
                 sound(&what, &done);
-                let rounded = blend_rim(&disc(50.0, 20.0), 50.0, 20.0, 0.0, ask, size, proofs);
-                let less = |b: &Brep, at: f64| cut(b, &bite(50.0, 20.0, 10.0, at));
-                let truth = vol(&less(&less(&rounded, -85.0), -62.0));
-                assert!(
-                    (vol(&done) - truth).abs() < 1e-5,
-                    "{what}: {} vs {truth}",
-                    vol(&done)
-                );
+                let truth = if i == 1 {
+                    145_436.638_334
+                } else {
+                    138_217.980_712
+                };
+                let v = vol(&done);
+                assert!((v - truth).abs() < 1e-5, "{what}: {v} vs {truth}");
             }
         }
     }
@@ -493,24 +492,10 @@ fn a_sliver_elsewhere_is_blended_for_itself() {
     let round_it = [200.0 + 50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0];
     let around = cylinder(round_it, [0.0, 0.0, 1.0], 1.9, 22.0);
     let far = common(&two_bites(200.0, 23.0), &around);
-    // the sliver of a disc blended by `r` before its bites were cut
-    let far_blended = |r: f64| {
-        let axis = [0.0, 0.0, 1.0];
-        let tall = cylinder([200.0, 0.0, 0.0], axis, 50.0, 40.0);
-        let disc = common(&tall, &block([100.0, -100.0, -1.0], [200.0, 200.0, 21.0]));
-        let rim = rim_edges(&disc, 50.0, 20.0);
-        let blended = with_proofs(Proofs::Prove, |cx| {
-            scx_blend::blend_with(&disc, &[round_ask(rim, r)], &BlendOptions::default(), cx)
-        })
-        .unwrap();
-        let bitten = [-85.0_f64, -62.0].iter().fold(blended.done.body, |d, at| {
-            let a = at.to_radians();
-            let foot = [200.0 + 50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0];
-            cut(&d, &cylinder(foot, axis, 10.0, 22.0))
-        });
-        vol(&common(&bitten, &around))
-    };
-    let blended = [12.0, 11.0].map(far_blended);
+    // what a round of 12 and of 11 takes of the sliver (0.0760493 before): the height under it
+    // over what the bites leave of each radius, by quadrature. The rest of `far` is the tip of the
+    // neck behind the sliver, no part of the rim: it stays
+    let blended = [0.041_144_782, 0.037_533_969].map(|took| vol(&far) - took);
     let body = union(&main, &far);
     let (away, near): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
         .into_iter()

@@ -11,7 +11,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, GeomError, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, GeomError, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_make::Span;
@@ -35,6 +35,22 @@ fn blended(
     size: f64,
     proofs: Proofs,
 ) -> Result<Blended, InsertError> {
+    blended_past(b, at, ask, size, proofs, EdgeOverflow::default())
+}
+
+/// [`blended`] with what a blend wider than the side beside its edge does there.
+fn blended_past(
+    b: &Brep,
+    at: &[[f64; 3]],
+    ask: Ask,
+    size: f64,
+    proofs: Proofs,
+    edge_overflow: EdgeOverflow,
+) -> Result<Blended, InsertError> {
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -42,7 +58,7 @@ fn blended(
     scx_blend::blend_with(
         b,
         &[ask(edges, size)],
-        &BlendOptions::default(),
+        &opts,
         &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
     )
 }
@@ -232,10 +248,12 @@ fn a_concave_round_is_not_run_over_a_pocket_into_an_unpicked_piece() {
 }
 
 /// A step 0.2 high, its edge at x = 10, a post 0.4 square standing on it with its near face at
-/// x = 9.5. A round wider than the step is high is cut by the floor at its foot: by the length
-/// it takes `h r` less the arc's area over the floor. At 0.5 its contact line lies on the post's
-/// face; the post stands whole beside it at each size (at 0.501 the round passes under it by
-/// 0.001, less than 1e-9 mm3).
+/// x = 9.5. The post stands whole beside a round wider than the step is high, whose contact line
+/// `c` in from the edge lies on the post's face at 0.5. Rolled past the step's foot, the round is
+/// cut by the floor there and `c` is its radius: it takes `h r` less the arc's area over the
+/// floor (at 0.501 it passes under the post by 0.001, less than 1e-9 mm3). By default it ends at
+/// the foot (row PF7858, Brett D134): its ball touches the foot and `c^2 = r^2 - (r - h)^2`,
+/// 0.5 at 0.725.
 #[test]
 fn a_round_that_ends_on_a_post_s_face_is_the_round_beside_it() {
     let h = 0.2;
@@ -245,20 +263,32 @@ fn a_round_that_ends_on_a_post_s_face_is_the_round_beside_it() {
     );
     body = union(&body, &block([9.1, 5.0, 20.0 + h], [0.4, 0.4, 3.0]));
     let whole = 4000.0 + 20.0 + 0.48;
+    let (past, kept) = (EdgeOverflow::RollPast, EdgeOverflow::KeepEdges);
     let mut wrong = Vec::new();
     for proofs in MODES {
-        for r in [0.3, 0.49, 0.5, 0.501] {
-            let done = blended(&body, &[[10.0, 2.0, 20.0 + h]], round_ask, r, proofs)
-                .unwrap_or_else(|e| panic!("{proofs:?} {r}: {e:?}"));
-            sound(&format!("{proofs:?}"), &done.done.body);
-            // the integral of sqrt(r^2 - u^2) from r - h to r
+        for (law, r) in [
+            (past, 0.3),
+            (past, 0.49),
+            (past, 0.5),
+            (past, 0.501),
+            (kept, 0.3),
+            (kept, 0.5),
+            (kept, 0.725),
+        ] {
+            let done = blended_past(&body, &[[10.0, 2.0, 20.0 + h]], round_ask, r, proofs, law)
+                .unwrap_or_else(|e| panic!("{proofs:?} {law:?} {r}: {e:?}"));
+            sound(&format!("{proofs:?} {law:?} {r}"), &done.done.body);
+            // half the chord at the foot's height, and the disc's cap above that height
             let u = r - h;
-            let arc =
-                0.5 * (r * r * PI / 2.0 - u * (r * r - u * u).sqrt() - r * r * fmath::asin(u / r));
-            let truth = whole - 10.0 * (h * r - arc);
+            let c = (r * r - u * u).sqrt();
+            let cap = r * r * fmath::acos(u / r) - u * c;
+            // what the arc leaves over the floor: its quarter's, half the cap; `past`, the ball's
+            // axis is `r` in from the edge, `kept`, `c`
+            let reach = if law == past { r } else { c };
+            let truth = whole - 10.0 * (h * reach - 0.5 * cap);
             let v = vol(&done.done.body);
             if (v - truth).abs() > 1e-6 {
-                wrong.push(format!("{proofs:?} {r}: {v}, not {truth}"));
+                wrong.push(format!("{proofs:?} {law:?} {r}: {v}, not {truth}"));
             }
         }
     }
