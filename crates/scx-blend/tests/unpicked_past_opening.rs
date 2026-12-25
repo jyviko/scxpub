@@ -12,11 +12,11 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, GeomError, InsertError};
-use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_make::Span;
 use scx_num::budget::Stop;
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
@@ -103,6 +103,10 @@ fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
         (true, 0.0, 1.8),
         (true, 0.0, 2.5),
         (true, -0.6131, 1.8),
+        // the square end's prism touches the bore's traced rim (PF8742)
+        (true, -0.6131, 4.0),
+        (true, -2.5, 2.0),
+        (true, 1.0, 2.5),
         (false, 0.0, 1.8),
     ] {
         let body = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore_off(top, seam));
@@ -124,6 +128,25 @@ fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The square end's one touch with the bore's fitted rim is decided on the rim as it is held
+/// (PF8742). That rim is an edge of a step's body only; the finished body still says what it
+/// rests on.
+#[test]
+fn a_square_end_on_a_fitted_rim_says_what_it_rests_on() {
+    let body = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore(-0.6131));
+    for (proofs, x) in MODES.into_iter().flat_map(|p| [(p, 14.7), (p, 45.3)]) {
+        let done = blended(&body, &[[x, 0.0, 20.0]], round_ask, 4.0, proofs).unwrap();
+        let owed = Owed::OneTouchHeld;
+        let said = |w: &Warning| w.kind == WarningKind::Decided { owed };
+        assert_eq!(
+            done.done.report.warnings.iter().any(said),
+            proofs == Proofs::Sample,
+            "{proofs:?} at {x}: {:?}",
+            done.done.report.warnings
+        );
+    }
 }
 
 /// Both pieces picked: the blend runs over the bore, the blended block less the bore.

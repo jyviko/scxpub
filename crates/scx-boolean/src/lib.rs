@@ -86,6 +86,7 @@ mod nary;
 mod near_touch;
 mod one_crossing;
 mod one_sphere;
+mod one_touch;
 mod over_seam;
 mod own_crossing;
 mod pairs;
