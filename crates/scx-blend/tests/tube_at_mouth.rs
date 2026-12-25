@@ -505,6 +505,18 @@ fn a_tube_that_stands_at_two_feet_keeps_its_bore_open() {
     }
 }
 
+/// A rib grown together with the tube on the floor and flush with the part's side, so that the tube's foot is in the floor's
+/// outer outline and there is no foot inside it: the bore was closed in part (0.055044 too much). One that stops short of
+/// the side leaves the foot inside.
+#[test]
+fn a_tube_with_a_rib_flush_with_the_side_keeps_its_bore_open() {
+    let want = FAR.want(Fill::Chamfer(3.2));
+    for long in [17.6, 19.6, 19.7] {
+        let rib = block([20.4, -3.95, -0.05], [long, 0.1, 0.25]);
+        holds_turned(&format!("rib {long}"), &union(&FAR.body(), &rib), want);
+    }
+}
+
 /// Two tubes joined by a bridge, a bore in each.
 #[test]
 fn two_tubes_joined_by_a_bridge_keep_their_bores_open() {
@@ -554,15 +566,94 @@ fn a_boss_that_is_not_the_tube_s_changes_nothing() {
     }
 }
 
-/// The tube itself runs over the floor's far edge, so its faces are not told from the part's: the bore is right or
-/// refused by name, never closed in part.
+/// The tube itself runs over the floor's far edge, so its faces are not told from the part's: the bore's mouth is found by the
+/// bore's own walls all the same.
 #[test]
-fn a_tube_not_told_from_the_part_is_refused_by_name() {
+fn a_tube_not_told_from_the_part_keeps_its_bore_open() {
     let b = union(&FAR.body(), &block([20.4, -3.95, 0.1], [1.6, 0.1, 0.1]));
     let b = union(&b, &block([21.75, -21.0, 0.1], [0.25, 17.15, 0.1]));
     let b = union(&b, &block([21.75, -21.0, -1.0], [0.25, 1.5, 1.15]));
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let e = adds(&b, Fill::Chamfer(3.2), proofs).unwrap_err();
-        assert!(e.contains("BoreNotCarried"), "{proofs:?}: {e}");
+    holds_turned("over the side", &b, FAR.want(Fill::Chamfer(3.2)));
+}
+
+/// A bore that leaves the floor away from the wall does not cross the corner: a post on its line, bored through with it,
+/// changes nothing.
+#[test]
+fn a_post_on_the_line_of_a_bore_that_goes_away_changes_nothing() {
+    let c = Case { lean: -45.0, ..LOW };
+    let bored = |b: &Brep| cut(b, &c.rod(c.bore, c.run));
+    let post = union(&c.bar(), &block([18.0, -8.0, -0.5], [4.0, 2.0, 10.0]));
+    let want = adds(&bored(&c.bar()), Fill::Chamfer(3.2), Proofs::Prove).unwrap();
+    holds_turned("post", &bored(&post), want);
+}
+
+/// A counterbore round the bore's mouth in the floor, square to it, goes on up as wide as it is and opens the bore's mouth in the
+/// wall with it: on NURBS walls too, where a prism of the bore's own was refused at 3.2 and 3.5.
+#[test]
+fn a_counterbore_opens_the_bore_in_it() {
+    let c = Case { top: 1e3, ..LOW };
+    let bored = cut(&c.bar(), &c.rod(c.bore, c.run));
+    let b = cut(&bored, &c.rod(c.outer, [-1.0, 0.1]));
+    let fills = [3.2, 3.5, 4.0].map(Fill::Chamfer);
+    hold("counterbored", &b, &fills, |f| c.want(f));
+}
+
+/// `body` with the rim of the bore of `c` at `top` along its axis broken by `sink`.
+fn sunk(c: Case, body: &Brep, top: f64, sink: f64) -> Brep {
+    let a = c.along();
+    let rim = [20.0 + c.bore, c.at + a[0] * top, a[1] * top];
+    let ask = BlendAsk {
+        edges: vec![edge_at(body, rim)],
+        size: Size::Chamfer(Chamfer::Equal(mm(sink))),
+        section: Section::Chord,
+    };
+    with_cx(|cx| {
+        blend_with(body, &[ask], &BlendOptions::default(), cx)
+            .unwrap()
+            .done
+            .body
+    })
+}
+
+/// A countersunk mouth goes on as wide as its rim, along the axis where the face is square to it, and opens the bore's mouth in the
+/// wall with it: in the floor and in a tube's end. Where the floor is not square to the bore the two do not run together, and the
+/// bore is refused by name; it was closed in part (0.055044 too much at 3.2).
+#[test]
+fn a_countersunk_mouth_opens_the_bore_or_is_refused_by_name() {
+    let bored = |c: Case| cut(&c.bar(), &c.rod(c.bore, c.run));
+    let bare = Case {
+        outer: 1e-6,
+        top: 0.0,
+        ..LOW
+    };
+    let mut wrong = String::new();
+    for (name, c, b, sink) in [
+        ("floor", bare, bored(LOW), 0.05),
+        ("floor", bare, bored(LOW), 0.2),
+        ("tube", LOW, LOW.body(), 0.05),
+    ] {
+        let b = sunk(c, &b, c.top, sink);
+        let wide = Case {
+            bore: c.bore + sink,
+            ..c
+        };
+        for d in [2.5, 3.2, 4.0] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let want = wide.want(Fill::Chamfer(d));
+                match adds(&b, Fill::Chamfer(d), proofs) {
+                    Ok(v) if (v - want).abs() < NEAR => {}
+                    got => writeln!(wrong, "{name} {sink}, {d} {proofs:?}: {got:?}, not {want}")
+                        .unwrap(),
+                }
+            }
+        }
     }
+    let far = sunk(FAR, &bored(FAR), 0.0, 0.05);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        match adds(&far, Fill::Chamfer(3.2), proofs) {
+            Err(e) if e.contains("BoreNotCarried") => {}
+            got => writeln!(wrong, "leaning, {proofs:?}: {got:?}").unwrap(),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
