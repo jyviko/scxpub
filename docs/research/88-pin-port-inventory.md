@@ -143814,7 +143814,7 @@ Retries: none.
 
 ## PF6268 as built (12-21; PF6270, PF6109's torus)
 
-- Torus only (coordinator 12-21): the rod is left off option F on purpose. Its whole-rim chamfer is a closed link whose
+- (The rod joined on 12-25: see "PF7999 as built".) Torus only (coordinator 12-21): the rod is left off option F on purpose. Its whole-rim chamfer is a closed link whose
   wedge varies, which keeps one offset until PF1992 holds its setbacks; on option F it came out 0.449 short at s 0.3
   (main 0.228 over) and 10 to 17 short from s 1.2, with Prove and Sample building different bodies. The rod keeps
   the blend's route (main's answers); its figures below are from the held law of PF6269 (backed out), kept for PF1992.
@@ -143889,7 +143889,7 @@ Retries: none.
   more removed than F). Recorded as `twin scx PF6337 ... right=analytic` on each twin point (row PF6337, L).
 - Tests: scx-blend `groove_on_host.rs` `a_slit_torus_has_both_rims_chamfered_at_option_f` (torus s 0.3 in Prove, 1.2
   and 1.5 in Sample; Full sound; volume within the derived allowance of F); scx-lab `groove_hosts.rs`
-  `the_rim_chamfer_on_a_torus_is_option_f` and `the_torus_slit_chamfers_close_and_wrap_at_option_f`; the rod's
+  `the_rim_chamfer_on_a_torus_is_option_f` and `the_slits_chamfers_close_and_wrap_at_option_f`; the rod's
   `the_rim_chamfer_on_a_rod_is_option_f` is ignored on PF1992. Lab points: `torus_chamfer`, `torus_tip_1_2` and
   `torus_wrap` are `expect truth` (bug `pin-groove-rim-chamfer-short-of-option-f`); the rod's `cyl_*` chamfer points
   are known on PF1992.
@@ -163469,3 +163469,28 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   size). And where the branch's own bound of 2.2e-5 comes from.
 - Test: `a_crossing_past_a_side_is_held_within_the_zone`, just under and just over the bar and the zone.
 - retries: none. perf: at such a span only, seven more readings of both images.
+## PF7999 as built (12-25; PF6375, PF6374)
+
+- A V-groove slit across an analytic rod, both rims chamfered equally, is built at option F like the torus's:
+  `groove_tip::chamfer_closing_groove` sends a cylinder host to `groove_tip::host::option_f`. PF1992 holds the setbacks of
+  a rod's whole rim, which is what the rod waited for. Both trims apply: the bisector where it mirrors the rod, the union
+  of the two walls' parts where it does not and the bevels run round.
+- **The plain rod.** A wall's plane runs on through whatever else the part has: the rod's end, a hole, a step. The
+  bevels are therefore made on the rod alone (`plain_rod`), long enough for both whole rims, and what they take is taken off
+  the part. Where other material stands on the rod over a bevel that cut would go in under it, and is refused, `RunsUnder`.
+- **Its seam** lies across from the groove. Along the part's own seam each bevel came out in two faces, one order of
+  two leans was refused in the union, and Prove refused s 1.2.
+- **Slits the bisector does not mirror** (turned, or of two leans) stay with the blend while the bevels stop at each
+  other (`mitre_stops_them`, asked up front of the slit's planes): the blend's mitre is at option F there, and the
+  union refuses single sizes (zA 7, leans 5 and 30, s 1: the intersector leaves the bevel against the other part's round
+  side `Unresolved`; zA 8, leans 2, turned 20, s 0.5 under Prove; their neighbours build). Where the bevels run round,
+  option F by the union, and with a wall square to the rod too, whose corner the blend refuses (`blend_corner_solve`).
+  The limit is read across the rod from the groove, square to the rims there. 150 slits (zA 6 to 8, leans 0 to 45,
+  turned 0 to 20, s 0.3 to 2.4, 1.39 to 1.44 closely) build in Sample and Prove within 3e-4 of the integral.
+- `holds` reads one pair of offsets on a rod by `rod_setback_error`, and a chamfer of one radius (a wall square to the
+  rod) as two equal offsets.
+- Pin route: none to port, its chamfer never wraps (docs/12 `pin-groove-rim-chamfer-short-of-option-f`).
+- Truths: a third integral, `chamfer_wrap/rod_union.py`, the stretch between the two bevels over the rod's section. It gives
+  `wrap_truth.py`'s and `union_truth.py`'s figures to 1e-5 and takes walls of two leans.
+- PF6374's turned torus is at its truth since PF7095, 2.8e-4 off; nothing here moves it.
+- NURBS twins of the rod are still refused: they need PF6337's reading of nets.

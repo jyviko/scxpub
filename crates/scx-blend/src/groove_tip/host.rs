@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Option F on a torus, and on a rod once row `PF1992` lands (rows `PF6268`, `PF6270`; ruling
+//! Option F on a torus and on a rod (rows `PF6268`, `PF6270`, `PF7999`; ruling
 //! D95, reviews 1220zzME, 1221zzNS): the closing groove's two rims chamfered where the host
 //! is not a sphere, so no cone section turned about a wall's normal is its rim's chamfer.
 //!
@@ -32,6 +32,15 @@
 //! ([`Wall::slab`]). The part leaves it only through the wall and its back, never its sides,
 //! which is asked of the cut.
 //!
+//! A rod often has more on it than the slit: its ends, a hole, a step. A wall's whole rim would run
+//! through them, though the bevels stay clear, so the bevels are made on the plain rod
+//! ([`plain_rod`]) and what they take is then taken off the part ([`Slit::less`], row `PF7999`).
+//! Where that would cut in under something standing on the rod, it is refused by name.
+//!
+//! A rod's slit the bisector does not mirror, turned or of two leans, stays with the blend while its
+//! bevels stop at each other ([`mitre_stops_them`]): its mitre is right there, and the union
+//! refuses single sizes.
+//!
 //! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
 //! through the union ([`scx_brep::Changes::reunite`]).
 //!
@@ -43,10 +52,9 @@
 //! ([`scx_brep::op::WarningKind::ChamferRanRound`], [`closure`]), as the sphere's is.
 //!
 //! Where it applies: the groove's topology ([`super::groove`]), its host face an analytic
-//! torus or a net closed both ways ([`rings`]; a cylinder is read here too, for
-//! when a rod's whole-rim chamfer holds its setbacks, row `PF1992`), its walls flat and
-//! meeting in a concave root. Every other face of the part is the blend's business
-//! inside `C_w` (a rod's end discs).
+//! torus or cylinder, or a net that closes both ways ([`rings`]) or runs straight ([`Straight`]), its
+//! walls flat and meeting in a concave root. Every other face of the part is the blend's business
+//! inside `C_w`.
 //!
 //! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
 //! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
@@ -94,7 +102,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::closure::closed_exactly;
 use scx_planar::{Region, Segment};
-use scx_surface::{ContinueAs, ExtendedSides, Plane, Surface, extend_sides};
+use scx_surface::{ContinueAs, Cylinder, ExtendedSides, Plane, Surface, extend_sides};
 
 use super::{
     Groove, GrooveTipError, SAME_AXIS, booled, closes_at, faces_of, least, middle, refused,
@@ -159,18 +167,53 @@ pub(super) fn option_f(
     else {
         return Ok(None);
     };
-    let Some(reach) = body.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
-        return Ok(None);
+    let ends = match &host {
+        Surface::Cylinder(c) => {
+            // the plain rod's walls are planes
+            let flat = |f: FaceId| body.face(f).is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
+            if !(flat(*w0) && flat(*w1)) {
+                return Ok(None);
+            }
+            // (the root is a chord inside the cylinder, in the material: the host is a rod, no bore)
+            let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+                return Ok(None);
+            };
+            let Some(far) = body.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
+                return Ok(None);
+            };
+            if !mirrors(&host, n, t0, far, zone) && mitre_stops_them(c, t0, [a0, a1], s, zone) {
+                return Ok(None);
+            }
+            let Some(long) = rod_ends(c, t0, [a0, a1], s) else {
+                return Ok(None);
+            };
+            Some((c, long))
+        }
+        _ => None,
     };
-    let mirrored = mirrors(&host, n, t0, reach, zone);
     // from here the plan applies: where it does not build, that is the answer (but for a wall's
     // net that is not carried on, told before anything is cut)
     let tip = g.tips[0];
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
+    let plain = match ends {
+        Some((c, long)) => {
+            Some(plain_rod(c, long, a0 + a1, &mut budget, cx).map_err(|e| refused(e, tip, cx))?)
+        }
+        None => None,
+    };
+    let (whole, whole_host) = match &plain {
+        Some((rod, wall)) => (rod, wall),
+        None => (body, &host),
+    };
+    let Some(reach) = whole.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
+        return Ok(None);
+    };
+    let mirrored = mirrors(whole_host, n, t0, reach, zone);
     let slit = Slit {
         body,
-        host: &host,
+        whole,
+        host: whole_host,
         tips: [t0, t1],
         axes: [a0, a1],
         n,
@@ -258,6 +301,9 @@ pub(super) fn option_f(
 /// The slit option F is cut on.
 struct Slit<'a> {
     body: &'a Brep,
+    /// What each wall cuts alone: the part, or for a rod the plain rod ([`plain_rod`]).
+    whole: &'a Brep,
+    /// The host's surface as `whole` has it.
     host: &'a Surface,
     /// The root's two ends.
     tips: [Point3; 2],
@@ -303,6 +349,7 @@ impl Slit<'_> {
     ) -> Result<Option<Trimmed>, InsertError> {
         let &Self {
             body,
+            whole,
             host,
             tips: [t0, _],
             axes: [a0, a1],
@@ -319,19 +366,9 @@ impl Slit<'_> {
         let mut owing = Vec::new();
         for (axis, (w, _)) in [a0, a1].into_iter().zip(self.walls) {
             let away = half_space(t0, -axis, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
-            let Some(surface) = body.face(*w).map(|f| f.surface().clone()) else {
-                return Ok(None);
-            };
-            if !matches!(surface, Surface::Nurbs(_)) {
-                cuts.push(WallCut {
-                    part: body.clone(),
-                    away,
-                    net: None,
-                });
-                continue;
-            }
-            let on_net = wall_on_net(body, *w, &surface, &away, (t0, axis), reach, budget, cx);
-            let Some((cut, owed)) = on_net.map_err(|e| refused(e, tip, cx))? else {
+            let face = self.wall_face(*w);
+            let cut = WallCut::new(whole, face, away, (t0, axis), reach, budget, cx);
+            let Some((cut, owed)) = cut.map_err(|e| refused(e, tip, cx))? else {
                 return Ok(None);
             };
             cuts.push(cut);
@@ -399,9 +436,11 @@ impl Slit<'_> {
         let [r0, r1] = removals.as_slice() else {
             return Ok(None);
         };
-        let first =
-            booled(body, r0, BooleanOp::Subtract, budget, cx).map_err(|e| refused(e, tip, cx))?;
-        let second = booled(&first.body, r1, BooleanOp::Subtract, budget, cx)
+        let first = self
+            .less(body, r0, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let second = self
+            .less(&first.body, r1, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         let done = first.then(second);
         Ok(Some(Trimmed {
@@ -426,6 +465,7 @@ impl Slit<'_> {
     ) -> Result<Option<Trimmed>, InsertError> {
         let &Self {
             body,
+            whole,
             host,
             tips: [t0, t1],
             axes: [a0, a1],
@@ -439,7 +479,8 @@ impl Slit<'_> {
         let mut alone = Vec::with_capacity(2);
         for (axis, (w, _)) in [a0, a1].into_iter().zip(self.walls) {
             let away = half_space(t0, -axis, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
-            let cut = WallCut::new(body, *w, away, (t0, axis), reach, budget, cx);
+            let face = self.wall_face(*w);
+            let cut = WallCut::new(whole, face, away, (t0, axis), reach, budget, cx);
             let Some((cut, _)) = cut.map_err(|e| refused(e, tip, cx))? else {
                 return Ok(None);
             };
@@ -456,7 +497,7 @@ impl Slit<'_> {
                 return Ok(None);
             };
             let found = Wall::read(
-                (*w, alone),
+                (self.wall_face(*w), alone),
                 host,
                 (t0, axis),
                 (t1 - t0, if side == n { a1 } else { a0 }),
@@ -483,7 +524,7 @@ impl Slit<'_> {
         let mut made_by = Vec::with_capacity(2);
         for ((wall, side, rim), slab) in walls.iter().zip([d0, d1]) {
             let cut = wall
-                .cut(body, host, &slab, budget, cx)
+                .cut(whole, host, &slab, budget, cx)
                 .map_err(|e| refused(e, tip, cx))?;
             nets.push(cut.net);
             let whole = BlendAsk {
@@ -517,6 +558,10 @@ impl Slit<'_> {
         };
         let mut united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
+        if self.on_plain_rod() {
+            let cuts = [&one.report.warnings, &other.report.warnings];
+            return self.off_the_part(cuts.map(Vec::as_slice), united, made_by, tip, budget, cx);
+        }
         self.name_root(&united.body, &nets, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
         let mut said = carried(&one.report.warnings, None, &united.changes, &united.body);
@@ -551,6 +596,78 @@ impl Slit<'_> {
                 }
             }
         }
+        Ok(Some(Trimmed {
+            done,
+            said,
+            made_by,
+        }))
+    }
+
+    /// Wall `w` as `whole` has it: a plain rod has none.
+    fn wall_face(&self, w: FaceId) -> Option<FaceId> {
+        (!self.on_plain_rod()).then_some(w)
+    }
+
+    /// Whether each wall cuts the plain rod, not the part.
+    fn on_plain_rod(&self) -> bool {
+        !core::ptr::eq(self.body, self.whole)
+    }
+
+    /// `part` less `tool`, some of what the bevels take.
+    ///
+    /// # Errors
+    ///
+    /// The Boolean's, and [`GrooveTipError::RunsUnder`] where the tool, cut from the plain rod,
+    /// leaves its round side inside the part: other material stands on the rod over the bevel.
+    fn less(
+        &self,
+        part: &Brep,
+        tool: &Brep,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<scx_boolean::NoItems>, GrooveTipError> {
+        let done = booled(part, tool, BooleanOp::Subtract, budget, cx)?;
+        let round = |o: &Origin| match o {
+            Origin::Operand(_, Entity::Face(f)) => {
+                tool.face(*f).is_some_and(|f| f.surface() == self.host)
+            }
+            _ => false,
+        };
+        let created = &done.changes.faces.created;
+        if self.on_plain_rod() && created.iter().any(|(_, o)| o.iter().any(round)) {
+            return Err(GrooveTipError::RunsUnder);
+        }
+        Ok(done)
+    }
+
+    /// The part less what the plain rod's `united` walls' parts do not hold of it: the groove
+    /// again, and its two bevels. `cuts` is what the two parts' chamfers said.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::less`]'s.
+    fn off_the_part(
+        &self,
+        cuts: [&[Warning]; 2],
+        united: Done<scx_boolean::NoItems>,
+        made_by: Vec<Bevel>,
+        tip: VertexId,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Trimmed>, InsertError> {
+        let tool = Some(Operand::from_raw(1));
+        let lost = booled(self.whole, &united.body, BooleanOp::Subtract, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let done = self
+            .less(self.body, &lost.body, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let mut said = united.report.warnings;
+        for (cut, from) in cuts.into_iter().zip([None, tool]) {
+            said.extend(carried(cut, from, &united.changes, &united.body));
+        }
+        said = carried(&said, tool, &lost.changes, &lost.body);
+        said.extend(lost.report.warnings);
+        said = carried(&said, tool, &done.changes, &done.body);
         Ok(Some(Trimmed {
             done,
             said,
@@ -596,6 +713,95 @@ impl Slit<'_> {
     }
 }
 
+/// Whether the bevels `s` wide of the slit of the planes through `at` square to `axes` in the rod
+/// `c` stop at each other, and at a corner the blend solves: on a slit the bisector does not mirror
+/// its own mitre at the tips is then option F (row `PF7999`), and the union of the two parts
+/// refuses single sizes. No mitre at the tips makes bevels that run round, and the blend does not
+/// solve the corner of a wall square to the rod: those are the union's.
+///
+/// Along the axis the walls stand `|w . (p - at)|` apart at a point `p` of the section, `w` the
+/// difference of their normals each over its part along the axis: widest across the rod from the
+/// groove, past the tips, at the end of the radius along `w`. There both rims cross the axis at one
+/// angle, and the setbacks go square to them: the bevels run round where the widest gap, times the
+/// cosine of the rims' slope, is not over `2 s`. A setback's foot lies `s sin` of that slope round
+/// the rod from its rim's, so the gap is read that far round, where it is the smaller: a size at
+/// the very limit goes to the union, which takes both.
+fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64) -> bool {
+    let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
+    let from = c.frame().origin() - at;
+    let to_axis = from - z * from.dot(z);
+    let [a0, a1] = axes;
+    let [up0, up1] = axes.map(|n| n.dot(z));
+    if axes.iter().any(|n| n.cross(z).length() * r <= zone) {
+        return false;
+    }
+    let mut w = a0 * (1.0 / up0) - a1 * (1.0 / up1);
+    // away from the groove, into both walls' material
+    if w.dot(a0 + a1) < 0.0 {
+        w = -w;
+    }
+    let Some(out) = w.normalized().map(scx_num::vector3d::UnitVec3::as_vec) else {
+        return false;
+    };
+    let slope = a0.dot(z.cross(out)) / up0;
+    let cos = 1.0 / fmath::hypot(1.0, slope);
+    let round = s * (slope * cos).abs() / r;
+    (to_axis.dot(w) + r * w.length() * fmath::cos(round)) * cos > 2.0 * s
+}
+
+/// How far along its axis from its frame's origin the rod `c` runs to hold every wall's whole
+/// rim, a chamfer `s` past it and its own radius more: the walls are the planes through `at` square
+/// to `axes`, each of which leaves the rod within `r h / up` of where it meets the axis, `up` and
+/// `h` its normal's parts along the axis and across it. `None` for a wall along the rod.
+fn rod_ends(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64) -> Option<[f64; 2]> {
+    let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
+    let from = at - c.frame().origin();
+    let [mut lo, mut hi] = [from.dot(z); 2];
+    for n in axes {
+        let up = n.dot(z);
+        let (mid, half) = (from.dot(n) / up, r * n.cross(z).length() / up.abs());
+        if !(mid.is_finite() && half.is_finite()) {
+            return None;
+        }
+        lo = lo.min(mid - half);
+        hi = hi.max(mid + half);
+    }
+    Some([lo - s - r, hi + s + r])
+}
+
+/// The rod on `c` from `lo` to `hi` along its axis with nothing else on it, its seam on the side
+/// `far` points to, and its round side's
+/// surface. The bevels are made on it and then taken off the part ([`Slit::less`]), so a wall's
+/// plane that runs on through the rod's end, a hole or a step beside the slit meets none of them.
+/// The seam goes across the rod from the groove, where bevels that meet leave nothing of either:
+/// elsewhere it would cut each in two.
+///
+/// # Errors
+///
+/// The maker's.
+fn plain_rod(
+    c: &Cylinder,
+    [lo, hi]: [f64; 2],
+    far: Vec3,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Surface), GrooveTipError> {
+    let defect = || GrooveTipError::Tool(MakeError::Defect(scx_make::Defect::PlaneFrame));
+    let z = Vec3::from(c.frame().z());
+    let foot = Frame::new(c.frame().origin() + z * lo, z, far).ok_or_else(defect)?;
+    let long = Length::from_mm(hi - lo);
+    let rod = cx
+        .metered(budget, |cx| scx_make::cylinder(&foot, c.radius(), long, cx))
+        .map_err(GrooveTipError::Tool)?
+        .body;
+    let round = rod
+        .faces()
+        .map(|f| f.surface().clone())
+        .find(|s| matches!(s, Surface::Cylinder(_)))
+        .ok_or_else(defect)?;
+    Ok((rod, round))
+}
+
 /// One wall of the groove: its plane, and its whole rim on the host cut by it alone.
 struct Wall {
     /// The plane's frame: its origin at the groove's tip, x along the root, y into the other
@@ -605,8 +811,8 @@ struct Wall {
     pieces: Vec<Piece>,
     /// A point of the groove's rim and how near it is good to.
     on_rim: (Point3, f64),
-    /// The wall's face on the part.
-    face: FaceId,
+    /// The wall's face on what it cuts; `None` on a plain rod.
+    face: Option<FaceId>,
 }
 
 /// A piece of a rim: a box holding it, by its centre and half sizes, and how far the host runs
@@ -662,7 +868,7 @@ impl Wall {
     ///
     /// The Boolean's, and [`rim_loop`]'s.
     fn read(
-        (face, cut): (FaceId, &WallCut),
+        (face, cut): (Option<FaceId>, &WallCut),
         host: &Surface,
         (at, axis): (Point3, Vec3),
         (root, other): (Vec3, Vec3),
@@ -874,8 +1080,11 @@ fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: 
     made.iter().all(|m| {
         held(m)
             || m.blend.rolled().is_some_and(|b| {
-                let Size::Offsets(r) = b.size() else {
-                    return false;
+                // (a ball's centre is off both faces by its radius: a wall square to the rod)
+                let r = match b.size() {
+                    Size::Offsets(r) => *r,
+                    Size::Constant(r) => [*r; 2],
+                    _ => return false,
                 };
                 let [mut on_wall, mut on_host] = r.map(Length::mm);
                 if b.supports()[0].surface() == host {
@@ -890,7 +1099,8 @@ fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: 
 /// How far either foot's distance from the rim can be from `s`, anywhere along the whole rim of
 /// `wall` on a torus `host`, where the point the feet hang from keeps the offsets `on_wall` and
 /// `on_host` into the material: the wall's foot straight along the wall, the torus's along the
-/// torus in the rim's own section, as the blend measures them. `None` for another host, a torus
+/// torus in the rim's own section, as the blend measures them. A rod is
+/// [`rod_setback_error`]'s. `None` for another host, a torus
 /// that meets itself, or where the rim or that point's path can reach a point at which the torus
 /// is square to its axis (the wall may be tangent there, and nothing bounds the setback).
 ///
@@ -920,8 +1130,14 @@ fn setback_error(
     [on_wall, on_host]: [f64; 2],
     s: f64,
 ) -> Option<f64> {
-    let Surface::Torus(t) = host else {
-        return None;
+    let t = match host {
+        Surface::Torus(t) => t,
+        Surface::Cylinder(c) => {
+            let up = n.dot(Vec3::from(c.frame().z()));
+            let h = n.cross(Vec3::from(c.frame().z())).length();
+            return rod_setback_error(c.radius().mm(), (up.abs(), h), [on_wall, on_host], s);
+        }
+        _ => return None,
     };
     let (major, minor) = (t.major().mm(), t.minor().mm());
     let path = minor - on_host;
@@ -962,6 +1178,40 @@ fn setback_error(
     Some(wall_off.max((arc - s).abs() + moved + longer))
 }
 
+/// [`setback_error`] on a rod of radius `r`, a wall's normal having the parts `up` along the rod's
+/// axis and `h` across it. `None` where the wall leans too far for the bound to hold.
+///
+/// The rim at every angle stands within `h r / up` of one height, and the path, on the rod of
+/// radius `r - on_host`, within as much of the height `on_wall / up` further on. The foot on the
+/// rod is the path carried straight out, the foot on the wall is the path less `on_wall` along the
+/// normal. The rim leaves the circle there by a slope of at most `h / up`, so the section square to
+/// it leaves the rod's straight line by as much, and by that over the cosine of the angle it has
+/// turned about the axis further on.
+fn rod_setback_error(
+    r: f64,
+    (up, h): (f64, f64),
+    [on_wall, on_host]: [f64; 2],
+    s: f64,
+) -> Option<f64> {
+    let path = r - on_host;
+    // written so that a bound that is not finite is none
+    if !(path > 0.0 && on_wall >= 0.0 && on_host >= 0.0 && up > 0.0) {
+        return None;
+    }
+    let (lean, arc) = (h * r / up, on_wall / up);
+    let moved = 2.0 * lean;
+    let along_wall = fmath::hypot(on_host, arc - on_wall * up);
+    let wall_off = (along_wall - s).abs() + moved + on_wall * h;
+    // the section is no longer than 1.2 of its run along the rod while `k` is at most a half
+    let turns = 1.2 * (arc + moved) / r;
+    let k = h / up / (1.0 - turns);
+    if !(turns < 1.0 && k <= 0.5) {
+        return None;
+    }
+    let longer = (arc + moved) * (1.0 / (1.0 - k * k).sqrt() - 1.0);
+    Some(wall_off.max((arc - s).abs() + moved + longer))
+}
+
 /// Whether the plane through `at` square to `n` takes `host` onto itself to within `zone`, over
 /// a torus's whole surface or the part of a cylinder within `reach` of `at`.
 ///
@@ -996,10 +1246,15 @@ fn mirrors(host: &Surface, n: Vec3, at: Point3, reach: f64, zone: f64) -> bool {
     2.0 * ((centre - at).dot(n).abs() + turn * far) <= zone
 }
 
+/// Whether option F takes a groove's host on `s`: a rod, or a ring ([`rings`]).
+pub(super) fn takes(s: &Surface) -> bool {
+    matches!(s, Surface::Cylinder(_)) || rings(s)
+}
+
 /// Whether a groove's host on `s` is a ring that option F takes: an analytic torus, or a net that
 /// closes exactly both ways, as a torus's image does and a rod's or a ball's does not. A net that
 /// records a period is the blend's (row `PF6703`).
-pub(super) fn rings(s: &Surface) -> bool {
+fn rings(s: &Surface) -> bool {
     match s {
         Surface::Torus(_) => true,
         Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
@@ -1040,21 +1295,24 @@ type CarriedNet = Option<(Surface, Vec<Owed>)>;
 impl WallCut {
     /// Wall `w` of `body` cut by `away`, whose one face on the plane through `at` square to `axis`
     /// is no farther than `reach` from `at`: on the wall's net, where it is on one
-    /// ([`wall_on_net`], whose `None` and errors these are), with what that owes.
+    /// ([`wall_on_net`], whose `None` and errors these are), with what that owes. `w` is `None` on a
+    /// plain rod, which has no wall yet.
     fn new(
         body: &Brep,
-        w: FaceId,
+        w: Option<FaceId>,
         away: Brep,
         plane: (Point3, Vec3),
         reach: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<(Self, Vec<Owed>)>, GrooveTipError> {
-        let Some(surface) = body.face(w).map(scx_brep::Face::surface) else {
-            return Ok(None);
-        };
-        if matches!(surface, Surface::Nurbs(_)) {
-            return wall_on_net(body, w, surface, &away, plane, reach, budget, cx);
+        if let Some(w) = w {
+            let Some(surface) = body.face(w).map(scx_brep::Face::surface) else {
+                return Ok(None);
+            };
+            if matches!(surface, Surface::Nurbs(_)) {
+                return wall_on_net(body, w, surface, &away, plane, reach, budget, cx);
+            }
         }
         let part = body.clone();
         let net = None;
@@ -1428,7 +1686,7 @@ mod tests {
     use scx_num::frame::Sense;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::{Cylinder, Torus};
+    use scx_surface::Torus;
 
     use super::*;
 
@@ -1537,12 +1795,12 @@ mod tests {
         with_cx(|cx| {
             let away = half_space(at, -axis, 120.0, &mut budget, cx).unwrap();
             // the wall is a plane: no face of the ring is asked for its net
-            let cut = WallCut::new(ring, face, away, (at, axis), 120.0, &mut budget, cx)
+            let cut = WallCut::new(ring, Some(face), away, (at, axis), 120.0, &mut budget, cx)
                 .unwrap()
                 .unwrap()
                 .0;
             Wall::read(
-                (face, &cut),
+                (Some(face), &cut),
                 &host,
                 (at, axis),
                 (root, -Vec3::Z),
@@ -1617,6 +1875,79 @@ mod tests {
         for (what, slab) in [("narrow", narrow), ("far", far)] {
             assert_eq!(cut(&slab), Err(GrooveTipError::SlabSide), "{what}");
         }
+    }
+
+    /// The same bound on a rod: each foot's distance from the rim, straight along the wall and along
+    /// the rod's section square to the rim, at 90 stations, for walls square to the rod and leaning
+    /// up to 0.6 degrees. It is never passed, a square wall's is the exact error, and a wall
+    /// along the rod gets none.
+    #[test]
+    fn the_rods_setback_bound_holds() {
+        use scx_num::fmath::sin_cos;
+        let mm = Length::from_mm;
+        let host = Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward);
+        let host = Surface::Cylinder(host.unwrap());
+        let (w, o, d) = (0.7, 0.5, 3.0);
+        for lean in [0.0, 1e-7, 1e-4, 1e-2] {
+            let (sn, c) = sin_cos(lean);
+            let n = Vec3::new(sn, 0.0, c);
+            // the point of the plane n . x = d on the rod of radius m at angle phi
+            let on = |m: f64, d: f64, phi: f64| {
+                let (sp, cp) = sin_cos(phi);
+                Point3::new(m * cp, m * sp, (d - sn * m * cp) / c)
+            };
+            let station = |p: Point3, phi: f64| {
+                let far = |x: f64| (p - on(10.0, d, x)).length();
+                let (mut lo, mut hi) = (phi - 0.05, phi + 0.05);
+                for _ in 0..80 {
+                    let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                    if far(a) < far(b) {
+                        hi = b;
+                    } else {
+                        lo = a;
+                    }
+                }
+                0.5 * (lo + hi)
+            };
+            // the length of the rod's section square to the rim there, out to `p`
+            let along = |p: Point3, phi: f64| {
+                let x = station(p, phi);
+                let (from, step) = (on(10.0, d, x), 1e-6);
+                let run = on(10.0, d, x + step) - on(10.0, d, x - step);
+                let point = |z: f64| {
+                    let mut y = x;
+                    for _ in 0..8 {
+                        let (sy, cy) = sin_cos(y);
+                        let q = Point3::new(10.0 * cy, 10.0 * sy, z);
+                        y -= (q - from).dot(run) / (Vec3::new(-sy, cy, 0.0) * 10.0).dot(run);
+                    }
+                    let (sy, cy) = sin_cos(y);
+                    Point3::new(10.0 * cy, 10.0 * sy, z)
+                };
+                let at = |i: i32| point(from.z + (p.z - from.z) * f64::from(i) / 64.0);
+                (0..64).map(|i| (at(i + 1) - at(i)).length()).sum::<f64>()
+            };
+            let mut off = 0.0_f64;
+            for i in 0..90 {
+                let phi = f64::from(i) * core::f64::consts::PI / 45.0;
+                let p = on(10.0 - o, d + w, phi);
+                let (sp, cp) = sin_cos(phi);
+                let foot = p - n * w;
+                let on_wall = (foot - on(10.0, d, station(foot, phi))).length();
+                let on_rod = along(Point3::new(10.0 * cp, 10.0 * sp, p.z), phi);
+                off = off.max((on_wall - 1.0).abs()).max((on_rod - 1.0).abs());
+            }
+            let at = Point3::new(0.0, 0.0, d / c);
+            let bound = setback_error(&host, (at, n), [w, o], 1.0).unwrap();
+            assert!(off <= bound + 1e-9, "lean {lean}: {off} past {bound}");
+            // two moves of the rod's radius by the lean, the offset's own, and 1e-9 of rounding
+            assert!(
+                bound <= off + 31.0 * lean + 1e-9,
+                "lean {lean}: {bound}, {off}"
+            );
+        }
+        let along = setback_error(&host, (Point3::ORIGIN, Vec3::X), [w, o], 1.0);
+        assert_eq!(along, None);
     }
 
     /// The bound on one offset's setbacks against the setbacks themselves: each foot's distance from

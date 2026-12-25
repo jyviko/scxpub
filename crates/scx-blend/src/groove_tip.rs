@@ -59,12 +59,11 @@
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
 //! images of these faces are not taken (until PF6194 settles their reading).
 //!
-//! The same groove on an analytic torus (a torus's tube) has no cone for a rim's chamfer:
-//! there the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows
-//! `PF6268`, `PF6270`), chosen up front from the host's kind. A rod's joins it with row
-//! `PF1992` (its whole rim's chamfer holding its setbacks). So is it on a net that closes both ways,
-//! as a torus's image does (row `PF6337`), read as the net it is. Any other chamfer (one rim, a
-//! rod, a coil's helicoidal walls) is the blend's.
+//! The same groove on a torus (a torus's tube) or a rod has no cone for a rim's chamfer: there the
+//! law is built from each wall's whole-rim chamfer by the blend ([`host`], rows `PF6268`,
+//! `PF6270`, `PF7999`), chosen up front from the host's kind: a torus, a cylinder, or a net that
+//! closes both ways or runs straight, as their images do, read as the net it is (rows `PF6337`,
+//! `PF6375`). Any other chamfer (one rim, a coil's helicoidal walls) is the blend's.
 
 mod host;
 mod host_seam;
@@ -129,6 +128,9 @@ pub enum GrooveTipError {
     SlabSide,
     /// A wall's net is not carried on over the slab the wall is cut by (row `PF7393`).
     WallNet,
+    /// Other material stands on the rod where a bevel runs out on it, and the cut would go in under
+    /// it (row `PF7999`).
+    RunsUnder,
     /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
     /// rim, so its distance is not held (row `PF1992`).
     NotHeld,
@@ -165,6 +167,7 @@ impl GrooveTipError {
             Self::RimLoop(None)
             | Self::SlabSide
             | Self::WallNet
+            | Self::RunsUnder
             | Self::NotHeld
             | Self::Seam
             | Self::Broken { .. }
@@ -191,6 +194,7 @@ impl core::fmt::Display for GrooveTipError {
             Self::HostFoot(e) => write!(f, "the host is not read along the rim: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
             Self::WallNet => write!(f, "a wall's net does not run on as far as its cut"),
+            Self::RunsUnder => write!(f, "a bevel would cut in under what stands on the rod"),
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
             Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
@@ -214,6 +218,7 @@ impl Located for GrooveTipError {
             | Self::HostFoot(_)
             | Self::SlabSide
             | Self::WallNet
+            | Self::RunsUnder
             | Self::NotHeld
             | Self::Seam
             | Self::LeavesNone
@@ -533,15 +538,13 @@ pub(crate) fn chamfer_closing_groove(
     let Some(g) = groove(body, &edges) else {
         return Ok(None);
     };
-    // a torus's groove: the same law from the blend's own chamfers of each wall's whole rim
-    // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
-    // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
-    // Sample apart) and stays the blend's.
+    // a torus's or a rod's groove: the same law from the blend's own chamfers of each wall's whole
+    // rim ([`host`], rows PF6268, PF6270, PF7999)
     // perf: PF6268, where it applies: two whole-rim chamfers, and eight Booleans on a slit that
     // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
-    if body.face(g.ball).is_some_and(|f| host::rings(f.surface())) {
+    if body.face(g.ball).is_some_and(|f| host::takes(f.surface())) {
         return host::option_f(body, asks, &g, opts, cx);
     }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run
