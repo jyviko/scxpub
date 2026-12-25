@@ -460,6 +460,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
 - [`tapered-top-pushed-to-its-point-refused`](#tapered-top-pushed-to-its-point-refused): a tapered block's three- or five-sided top pushed out to where its walls meet, or past it, is refused `EdgeVanishes` by `offset_faces` and `transform_face`.
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
+- [`moved-wall-refused-at-a-pin-or-hole-it-touches`](#moved-wall-refused-at-a-pin-or-hole-it-touches): a wall moved out is refused where its foot round just touches a pin or a hole, and where the wall itself comes over a pin.
 
 - [`drafted-curve-loses-its-lean-at-a-corner`](#drafted-curve-loses-its-lean-at-a-corner): a drafted wall on a spline that runs into its neighbour at a corner leans less than asked.
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
@@ -8424,3 +8425,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: 1 mm typed once or typed twice gives two different solids.
 - scx (row PF7858): one rule for equal and two typed distances at a foot, with a notice; the angle kept and said so.
 - Evidence: scx-blend `tests/kept_far_edge.rs`. Seen: pin c72e97cac7.
+### `moved-wall-refused-at-a-pin-or-hole-it-touches`
+
+**A wall moved out over a pin or a hole is refused where its foot round just touches it, and where the wall itself comes over a pin.**
+- Input: a plate 20 x 30 x 12, a wall 10 thick and 9 high along its back, its foot rounded 2; a pin r 0.4 and 6 high, or a hole r 0.4 (4 deep, or through), 2.45 in front of the wall. The wall offset out by `d`.
+- Truth: `180 d` less what the wall and its round have over the circle, an integral with no kernel in it: 152.974310 at 0.85, and with the pin 377.471575 at 2.1, 509.984071 at 2.85, 716.984071 at 4.
+- solidcore (d917cbe37f, every fix on, run): refuses 0.85 for the pin and both holes, and everything from 2.05 on. Right from 0.05 to 0.6 and from 1 to 2.
+- scx: right at 0.85 for all, and for the pin from 2.1 on; refuses 2.05, where the wall touches the feature, and a hole or a pin 0.3 high the wall stands partly over.
+- Row: none (PF8697 tests it). Evidence: `crates/scx-offset/tests/moved_foot.rs`.

@@ -55,6 +55,7 @@ mod left_standing;
 mod loft_tube_offset;
 mod mid_surface;
 mod moved_face_extend;
+mod moved_foot;
 mod moved_form_shell;
 mod near_records;
 mod net_cap_on_its_ends;

@@ -3730,10 +3730,9 @@ impl Work<'_, '_> {
             return Ok(());
         }
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let s = face.surface();
-        if !matches!(s, Surface::Nurbs(_)) {
+        let Surface::Nurbs(net) = face.surface() else {
             return Ok(());
-        }
+        };
         let Some(fb) = face.uv_box() else {
             return Ok(());
         };
@@ -3743,6 +3742,10 @@ impl Work<'_, '_> {
         let Some(margin) = found.margin(self.tol) else {
             return Ok(());
         };
+        // a net that closes without saying so (a post's wall) has no side to grow there: grown past
+        // its own cut it closes no more, and the face's loop stands open (row PF8697)
+        // perf: the closure test of each kept net beside the change
+        let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
         let how = scx_surface::continuation_for(
             s,
             fb,
@@ -7854,6 +7857,80 @@ mod reach_extent_tests {
             .map(scx_brep::Edge::id)
             .collect();
         (open, new, changed)
+    }
+
+    /// How a kept post's wall, a net that states no period, is continued where the top beside it
+    /// moves up: whether round the post too, past its own cut, and whether with a period. The post (radius 5, 10 high) stands
+    /// `x` along the world's x axis, and `edit` moves the net's control points, by row and column of
+    /// `[rows, 3]` (the wall's middle column is on no edge but the cut's).
+    fn grown_round(x: f64, edit: impl Fn([usize; 2], usize, Point3) -> Point3) -> [bool; 2] {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let [r, h] = [5.0, 10.0].map(Length::from_mm);
+        let made = scx_make::cylinder(&frame, r, h, &mut PlainCx::new().cx(&doc)).unwrap();
+        let (wall, top) = (made.faces.wall, made.faces.top);
+        let face = made.body.face(wall).unwrap();
+        let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        let net = net.elevate(ParamAxis::V, 1).unwrap();
+        let (rows, cols) = (net.points().nrows(), net.points().ncols());
+        let points = net
+            .points()
+            .rows()
+            .enumerate()
+            .flat_map(|(i, row)| row.iter().enumerate().map(move |(j, p)| ([i, j], *p)))
+            .map(|(at, p)| edit(at, rows, Point3::from_array(p)).to_array())
+            .collect();
+        let net = NurbsSurface::new(
+            net.knot_vector(ParamAxis::U).clone(),
+            net.knot_vector(ParamAxis::V).clone(),
+            Net::new(rows, cols, points).unwrap(),
+            net.weights().cloned(),
+        )
+        .unwrap();
+        assert_eq!(net.period(ParamAxis::U), None);
+        let mut d = made.body.edit();
+        d.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(net.clone()));
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let up = Frame::new(Point3::new(x, 0.0, 11.0), Vec3::Z, Vec3::X).unwrap();
+        let new = BTreeMap::from([(top, Surface::Plane(scx_surface::Plane::new(up)))]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = beside_open(&body, new, top, &mut budget, &stop);
+        work.widen(wall).unwrap();
+        let Some(Surface::Nurbs(wide)) = work.wide.get(&wall) else {
+            panic!("the wall is continued up");
+        };
+        let [was, is] = [&net, &**wide].map(NurbsSurface::domain);
+        assert!(is.y_max() > was.y_max(), "up to the moved top");
+        let round = is.x_min() < was.x_min() || is.x_max() > was.x_max();
+        [round, wide.period(ParamAxis::U).is_some()]
+    }
+
+    /// Row `PF8697`: a net that closes smoothly without saying so takes its period, and is not grown
+    /// past its own cut. One that turns at the cut takes none, and the ruled continuation leaves its
+    /// cut alone by a closure test of its own. One whose ends stand apart is open and is grown there:
+    /// the closure is read to a scale that grows with the coordinates (1e-6 at 1000), and a gap of
+    /// 3e-6 there is still a gap, where one of 1e-7 is not.
+    #[test]
+    fn only_a_net_that_closes_smoothly_is_kept_from_growing_past_its_cut() {
+        let closed = |_: [usize; 2], _: usize, p: Point3| p;
+        // the point after the cut moved out at half the height: the wall turns there
+        let creased =
+            |at: [usize; 2], _: usize, p: Point3| if at == [1, 1] { p + Vec3::X * 0.01 } else { p };
+        let apart = |gap: f64| {
+            move |[i, _]: [usize; 2], rows: usize, p: Point3| {
+                if i + 1 == rows { p - Vec3::Y * gap } else { p }
+            }
+        };
+        let got = [0.0, 1000.0].map(|x| {
+            [
+                grown_round(x, closed),
+                grown_round(x, creased),
+                grown_round(x, apart(3e-6)),
+            ]
+        });
+        assert_eq!(got, [[[false, true], [false, false], [true, false]]; 2]);
+        assert_eq!(grown_round(1000.0, apart(1e-7)), [false, true]);
     }
 
     /// A 16 x 14 bar, 30 long, one corner rounded 5, a shell's open face: its two walls beside the

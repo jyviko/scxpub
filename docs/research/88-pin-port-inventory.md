@@ -164895,3 +164895,11 @@ closed form.
 Open: any other section of a net read as a cylinder or a torus (a plane along the axis, two
 cylinders, a torus) states its distance from each face, as its claim says. Beside a touch no finite
 figure is known: two equal tubes that cross touch where their two ellipses meet.
+## PF8697 as built (12-25): a wall's foot round moved over a pin or a hole
+
+- Case: a wall with a foot round of 2 offset out over a feature 2.45 from it. Refused at 0.6 for a pin and at 0.6 to 1.8 for a blind hole before PF7800 slice 1 (#37081), which cures both. This row adds its closed-form tests at every move from 0.05 to 2, in both modes, and a chamfer in the round's place.
+- What was left was the same part on nets. A moved wall's foot is then a fitted curve between two nets, and what keeps a feature in a band (`keep_features`) reads planes.
+  - `flat_corner::nets` now also puts the nets round the asked edges on their planes where a boss, a hole or a pocket on one of an edge's two faces comes into its band (`feature_in_band`): one test up front, each edge of the loop read in the band's own frame (along the picked edge's chord, since a fitted edge's tangent at an end may point well off it), lines clipped, others by enclosures; an edge's box only rejects, since it grows as the body turns. Before, only where two bands overlap (PF7483).
+  - `scx_local`'s replacement continued a kept net past its own cut where the net closes without recording a period (the wall of a post written as a net). Its loop then stood open: a defect, `LoopOpen`. The net is now read with the periods it is proved to have.
+- Not built, and refused by solidcore too: a wall that touches the feature, or stands partly over a hole or over a pin lower than the round there.
+- Tests: `crates/scx-offset/tests/moved_foot.rs`; `flat_corner` (a hole beside and in the band, the body turned, the picked edge fitted); `replace.rs` (a post's wall that closes, turns at its cut, or stands apart there). Sampled: none new. Retries: none. Slow-downs (`// perf:`): the closure test of each kept net beside a replacement, measured at 16 450 instructions for the 7 kept nets of a plate with two holes, all on nets, whose top is offset by 1 (2.98 G for the whole operation); and the edges of the inner loops beside an asked edge on a net, not measured.
