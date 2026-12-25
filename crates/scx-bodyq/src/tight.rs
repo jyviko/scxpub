@@ -59,7 +59,7 @@
 //! once, so a budget stops at the same place warm or cold. Only a finished answer is kept.
 //! The body is `&Brep` and nothing is written to it.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -82,7 +82,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{
-    Definition, Generator, Motion, PathMotion, RadialLaw, Revolution, Screw, Surface,
+    Definition, Generator, Motion, PathMotion, RadialLaw, Revolution, Screw, Surface, Sweep,
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -286,7 +286,7 @@ fn carried_off(surface: &Surface) -> Option<f64> {
 /// surface is not bounded ([`carried_off`]), from its base or generator alone, grown by its own
 /// distance: whichever way a normal points, it is a unit long. So an offset is within its distance of
 /// its base, a drafted wall within `|v t|` of its generator raised along `up`, and a meridian
-/// section no further from the axis than its profile. An image under a volume map is in the map's
+/// section is read from its profile's box ([`section_box`]). An image under a volume map is in the map's
 /// box of the base's. Far wider than a searched box. `None` where one of these is not finite.
 fn plain_box(surface: &Surface, uv: Extent2d) -> Option<Extent3d> {
     if let Some(off) = carried_off(surface) {
@@ -324,32 +324,66 @@ fn plain_box(surface: &Surface, uv: Extent2d) -> Option<Extent3d> {
             let raised = sides_of(grown(Some(g), lean)?) + up * v;
             placed_box(d.place(), raised)
         }
-        Definition::Sweep(s) => {
-            let Motion::Screw(m) = s.motion() else {
-                return None;
-            };
-            let g = sides_of(profile_box(&s.generator(), uv.y_interval())?);
-            let (o, k) = (m.origin(), m.axis().as_vec());
-            let (c, k) = (g - o.map(Ivl::from), k.map(Ivl::from));
-            // The profile's largest distance from the axis, and its heights less what the turn
-            // about the axis that carries it into the section (at most half a turn) lifts it.
-            let across = c.cross(k);
-            let long = across.x.square() + across.y.square() + across.z.square();
-            let far = Ivl::from(unit(long.sqrt().hi));
-            let (t0, t1) = (m.turn_at(uv.min().x), m.turn_at(uv.max().x));
-            let half = 0.5 * TAU * (1.0 + 8.0 * RIGID);
-            let turned = Ivl::new(round_down(t0 - half), round_up(t1 + half));
-            let rise = Ivl::from(m.pitch()) / Ivl::from(TAU) * turned;
-            let s = c.dot(k) + rise;
-            // A radius square to the axis reaches as far along x as the axis leans from it.
-            let part =
-                |a: Ivl, b: Ivl| far * (a.square() + b.square()).sqrt() * Ivl::new(-1.0, 1.0);
-            let ring = Vec3::new(part(k.y, k.z), part(k.z, k.x), part(k.x, k.y));
-            let b = o.map(Ivl::from) + k * s + ring;
-            Extent3d::from_bounds(b.x.lo, b.y.lo, b.z.lo, b.x.hi, b.y.hi, b.z.hi)
-        }
+        Definition::Sweep(s) => section_box(s, uv),
         _ => None,
     }
+}
+
+/// The box of a meridian section's screw sweep over `uv`, from its profile's box. Both its formulas
+/// are read in intervals step by step on the frame as it is stored, so what that frame is off a
+/// square one (a radial direction a few roundings along the axis) and each step's rounding are in
+/// it: the section `M = O + e r + k (z - lambda a)` of a profile point `O + w`, for `x = w . e`,
+/// `y = w . (k x e)`, `z = w . k`, `r = |(x, y)|` and `a` the angle of `(x, y)`; and its turn `O + k
+/// ((M - O) . k + lambda theta) + r' cos theta + (k x r') sin theta`, `r'` the part of `M - O` off
+/// `k`, by the largest that sum of cosine and sine is. `None` for a screw with a radial law, which
+/// no section has, and for a sweep that is not of these.
+fn section_box(s: &Sweep, uv: Extent2d) -> Option<Extent3d> {
+    let generator = s.generator();
+    let (Motion::Screw(m), Generator::Meridian { radial, .. }) = (s.motion(), &generator) else {
+        return None;
+    };
+    if m.law().is_some_and(|l| !l.is_nought()) {
+        return None;
+    }
+    // Past the rounding of a sine, an arctangent and a root.
+    let past = |a: Ivl| {
+        let by = 8.0 * RIGID * a.mag();
+        Ivl::new(round_down(a.lo - by), round_up(a.hi + by))
+    };
+    let (e, k) = (radial.as_vec(), m.axis().as_vec());
+    let f = k.cross(e).map(Ivl::from);
+    let (o, e, k) = (
+        m.origin().map(Ivl::from),
+        e.map(Ivl::from),
+        k.map(Ivl::from),
+    );
+    let lambda = past(Ivl::from(m.pitch()) / Ivl::from(TAU));
+    let w = sides_of(profile_box(&generator, uv.y_interval())?) - o;
+    let (x, y, z) = (w.dot(e), w.dot(f), w.dot(k));
+    let r = past((x.square() + y.square()).sqrt());
+    // The angle is no more than its tangent on the radial direction's side, else half a turn.
+    let a = if x.lo > 0.0 {
+        (Ivl::from(y.mag()) / Ivl::from(x.lo)).hi.min(0.5 * PI)
+    } else {
+        PI
+    };
+    let a = past(Ivl::new(-a, a));
+    let w = o + e * r + k * (z - lambda * a) - o;
+    let along = w.dot(k);
+    let off = w - k * along;
+    let across = k.cross(off);
+    let turned = |a: Ivl, b: Ivl| {
+        let most = past((a.square() + b.square()).sqrt()).hi;
+        Ivl::new(-most, most)
+    };
+    let ring = Vec3::new(
+        turned(off.x, across.x),
+        turned(off.y, across.y),
+        turned(off.z, across.z),
+    );
+    let theta = past(m.turn_over(uv.min().x).hull(m.turn_over(uv.max().x)));
+    let b = o + k * (along + lambda * theta) + ring;
+    Extent3d::from_bounds(b.x.lo, b.y.lo, b.z.lo, b.x.hi, b.y.hi, b.z.hi)
 }
 
 /// The box of a rational generator over `iv`, holding its stored curve ([`stored_off`]).
@@ -2822,6 +2856,56 @@ mod tests {
                         "{what}{how} side {k}: {g} for {t}"
                     );
                 }
+            }
+        }
+    }
+
+    /// PF8904: a section's radial direction may lie a few roundings along the axis, and its points
+    /// then stand that times their radius along it. The plain box holds them, either way along
+    /// each axis.
+    #[test]
+    fn a_plain_box_holds_a_section_whose_radial_leans_along_the_axis() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        for axis in 0..3 {
+            // z to `axis`, x to the next
+            let on = |x: f64, z: f64| {
+                let mut c = [0.0; 3];
+                c[axis] = z;
+                c[(axis + 1) % 3] = x;
+                c
+            };
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![on(5.1, 0.0), on(6.3, 0.0), on(7.1, 0.0)];
+            let arc = NurbsCurve::new(knots, points, Some(vec![1.0, 0.7, 1.0])).unwrap();
+            for lean in [7.0 * f64::EPSILON, -7.0 * f64::EPSILON] {
+                let k = Vec3::from_array(on(0.0, 1.0));
+                let o = Point3::new(0.0, 0.0, 0.0);
+                let screw = Screw::new(o, k, 1e-15, unit, None, Resolution::DEFAULT).unwrap();
+                let radial = Vec3::from_array(on(1.0, lean)).normalized().unwrap();
+                let made = Sweep::meridian(&arc, unit, radial, 1e-6, 0.0, screw).unwrap();
+                let s = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
+                assert_eq!(carried_off(&s), None);
+                let got = plain_box(&s, whole).unwrap();
+                let (lo, hi) = (got.min().to_array(), got.max().to_array());
+                let mut most = 0.0_f64;
+                for i in 0..=8 {
+                    for j in 0..=8 {
+                        let q = Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0);
+                        let p = s.point(q).to_array();
+                        most = most.max(p[axis].abs());
+                        for c in 0..3 {
+                            assert!(
+                                lo[c] <= p[c] && p[c] <= hi[c],
+                                "axis {axis}, {lean:e}, {q:?}: {} outside {}..{} on {c}",
+                                p[c],
+                                lo[c],
+                                hi[c]
+                            );
+                        }
+                    }
+                }
+                assert!(most > 8e-15 && hi[axis] - lo[axis] < 1e-13, "{most:e}");
             }
         }
     }
