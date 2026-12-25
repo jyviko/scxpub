@@ -18641,6 +18641,8 @@ Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfe
 - scx refuses four: `18424-…-r0-3` (`blend_corner`), `36231-…` (`blend_too_large`), `3650-…-r2` (`blend_via_setback`), `38242-…` (`blend_unrolled`). The first two are PF8953's (#35081, #36232), the others PF8952's (#36569, #38319).
 - The full check of `38397-…` #6 takes 369 s: on the slow lists, PF2126.
 
+**The lab.** The points stay at the pins they were taken at; they move in the next slice. One case was asked now, because the viewer's test compares each published case at its defaults: `disc_rim_overflow`, a disc 20 high with a bite in its rim, the top rim rounded. The new pin refuses every round higher than the wall there (`TooLarge`; five wrong bodies go, and one right one, the design's `roll_past` at 22, 126185.502083, which scx builds). It builds the rounds and chamfers wider than the bite and lower than the wall, which it refused: eight bodies, each at the integral by slices (140745.014983 at 15). The case's default round is 15 now, which both kernels build; it was 22.
+
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 789 pin bodies changed. 668 of their rows are annotated, 135 of them turn from ported to partial; the other 121 have no port to look at again. 1499 rows are added, unmapped, 2 are re-keyed and 31 marked stale. `band_islands::around` and two more bodies are those of c72e97cac7 again.
 
 **Tests.** 851 `#[test]` functions under `solidcore/` (757 added, 88 changed, 6 removed) and 2214 in SolidCraft outside it (1635 added, 564 changed, 15 removed), 1846 of them app only. None is ported here.
