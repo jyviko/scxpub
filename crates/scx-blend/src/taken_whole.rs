@@ -2479,12 +2479,13 @@ mod tests {
             [0.0, 2.0]
         ]));
     }
-    /// Rounds of `10 - 0.9e-5` on the top of a block 30 x 20 x 18, which closes at 10: between
-    /// planes the ring is taken at its limit; with the short sides curved (cylinders of radius
-    /// 24 about axes in the top's plane) one ball does not tell the limit, so nothing is moved.
-    /// The plan alone: what the strip left there builds to is another row's.
+    /// Rounds of `10 - 0.9e-5` on the top of a block 30 x 20 x 18, which closes at 10, where the
+    /// long sides' rounds meet: the ring is taken at that limit between planes, and with the short
+    /// sides curved too (cylinders of radius 24 about axes in the top's plane), whose rounds' feet
+    /// are known at every size (row `PF8426`) and at 10 stand 14.2 in, 1.6 apart. The plan alone:
+    /// `taken_at_limit` holds the bodies to their volumes.
     #[test]
-    fn a_ring_is_moved_to_its_limit_between_planes_only() {
+    fn a_ring_is_moved_to_its_limit_beside_planes_and_cylinders() {
         use scx_boolean::{BooleanOp, boolean};
         use scx_brep::Document;
         use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -2507,7 +2508,7 @@ mod tests {
             let cut = boolean(&round_sided, &side, BooleanOp::Intersect, &mut cx);
             round_sided = cut.unwrap().body;
         }
-        for (what, body, moved) in [("planes", block, true), ("curved", round_sided, false)] {
+        for (what, body) in [("planes", block), ("curved", round_sided)] {
             let top = |e: &scx_brep::Edge| {
                 let ends = [e.start().point(), e.end().point()];
                 ends.iter().all(|p| p.z.abs() < 1e-9)
@@ -2524,8 +2525,13 @@ mod tests {
                 section: Section::Circle,
             };
             let taken = taken_whole(&body, &[ask], true, &mut cx).unwrap();
-            assert_eq!(matches!(taken, Taken::AtLimit(..)), moved, "{what}");
-            assert!(!matches!(taken, Taken::Refused(_)), "{what}");
+            let Taken::AtLimit(sizes, _) = taken else {
+                panic!("{what}: not at its limit");
+            };
+            let [Some(size)] = sizes[..] else {
+                panic!("{what}: {sizes:?}");
+            };
+            assert!((size.mm() - 10.0).abs() < 1e-9, "{what}: {size:?}");
         }
     }
 }
