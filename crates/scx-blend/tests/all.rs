@@ -80,6 +80,7 @@ mod closed_angle;
 mod closed_cliff;
 mod closed_net_cut;
 mod closed_tangent_rim;
+mod closed_traced_rim;
 mod closing_on_a_seam;
 mod concave_rim_cliff;
 mod cone_chamfer;
