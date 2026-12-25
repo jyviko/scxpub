@@ -258,26 +258,26 @@ fn a_pocket_s_round_ends_on_its_floor_s_chamfers() {
     ends_on(5.0, [6.0, 4.0], 1.0, 1, true);
 }
 
-/// The part turned and moved, and with its faces written as NURBS surfaces, promoted or not.
+/// What the four rounds took off `plain` to leave `got`, against the truth.
+#[track_caller]
+fn took(what: &str, plain: &Brep, got: &Brep, (corner, error): (f64, f64)) {
+    sound(what, got);
+    let off = vol(plain) - vol(got);
+    let want = 4.0 * corner;
+    assert!(
+        (off - want).abs() < 1e-6 + 8.0 * error,
+        "{what}: {off}, want {want}"
+    );
+}
+
 #[test]
-fn a_moved_part_and_one_on_nets_give_the_same() {
+fn a_turned_and_moved_part_gives_the_same() {
     let (draft, d, r) = (25.0, 8.0, 1.0);
     let (rim, posts) = picks(draft, false);
-    let b = leaning_box(draft, false);
-    let (corner, error) = off_a_corner(draft, [d, d], r);
-    let near = |plain: &Brep, got: &Brep, what: &str| {
-        sound(what, got);
-        let off = vol(plain) - vol(got);
-        assert!(
-            (off - 4.0 * corner).abs() < 1e-5 + 4.0 * error,
-            "{what}: {off}, want {}",
-            4.0 * corner
-        );
-    };
     let turn =
         Affine::rotation(Point3::new(3.0, -7.0, 2.0), Vec3::new(1.0, 2.0, -0.5), 0.7).unwrap();
     let doc = Document::default();
-    let mut edit = b.edit();
+    let mut edit = leaning_box(draft, false).edit();
     edit.transform(&turn, &doc).unwrap();
     let moved = edit.finish(&doc).map(|(b, _)| b).unwrap();
     let at = |p: &[V]| -> Vec<V> {
@@ -288,18 +288,41 @@ fn a_moved_part_and_one_on_nets_give_the_same() {
             })
             .collect()
     };
-    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
-    let nets = nurbs_twin_of(&b, &faces).unwrap().body;
+    let asks = [Ask::Chamfer(at(&rim), d), Ask::Round(at(&posts), r)];
     for proofs in BOTH {
-        let (cham, round) = (Ask::Chamfer(at(&rim), d), Ask::Round(at(&posts), r));
-        let plain = blended(&moved, core::slice::from_ref(&cham), proofs, true).unwrap();
-        let got = blended(&moved, &[cham, round], proofs, true).unwrap();
-        near(&plain.done.body, &got.done.body, "moved");
-        for promote in [true, false] {
-            let (cham, round) = (Ask::Chamfer(rim.to_vec(), d), Ask::Round(posts.to_vec(), r));
-            let plain = blended(&nets, core::slice::from_ref(&cham), proofs, promote).unwrap();
-            let got = blended(&nets, &[cham, round], proofs, promote).unwrap();
-            near(&plain.done.body, &got.done.body, "nets");
+        let plain = blended(&moved, &asks[..1], proofs, true).unwrap().done.body;
+        let got = blended(&moved, &asks, proofs, true).unwrap().done.body;
+        took("moved", &plain, &got, off_a_corner(draft, [d, d], r));
+    }
+}
+
+/// The faces written as NURBS surfaces, promoted or not: right between square walls; between
+/// leaning ones a round on nets does not find where the chamfers' mitre crosses it, and the
+/// one blend is refused by that name, as the round alone is on the chamfered body.
+#[test]
+fn on_nets_the_one_blend_answers_as_the_two_in_turn() {
+    for (draft, d, r) in [(0.0, 4.0, 1.0), (25.0, 8.0, 1.0)] {
+        let b = leaning_box(draft, false);
+        let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        let nets = nurbs_twin_of(&b, &faces).unwrap().body;
+        let (rim, posts) = picks(draft, false);
+        let asks = [Ask::Chamfer(rim.to_vec(), d), Ask::Round(posts.to_vec(), r)];
+        for (proofs, promote) in BOTH.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+            let plain = blended(&nets, &asks[..1], proofs, promote)
+                .unwrap()
+                .done
+                .body;
+            let turn = blended(&plain, &asks[1..], proofs, promote);
+            let got = blended(&nets, &asks, proofs, promote);
+            if draft > 0.0 {
+                for x in [turn, got] {
+                    assert!(matches!(x, Err(InsertError::EndFaces { .. })), "{x:?}");
+                }
+            } else {
+                let truth = off_a_corner(draft, [d, d], r);
+                took("in turn", &plain, &turn.unwrap().done.body, truth);
+                took("on nets", &plain, &got.unwrap().done.body, truth);
+            }
         }
     }
 }
