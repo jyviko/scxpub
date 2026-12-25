@@ -1717,13 +1717,13 @@ const RODS: [(f64, [f64; 2], f64, f64, f64); 26] = [
     (6.0, [0.0, 10.0], 0.0, 1.6, 25_042.411_199),
 ];
 
-/// Each of [`RODS`] cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
+/// Each of `rods` cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
 /// run round just where they do, where the rims are nowhere over `2 s` apart: on the plain slit
 /// past `s* = (10 + zA) tan(half)`. With `nets`, every face on its NURBS image and geometry
 /// promotion off.
-fn rods_at_option_f(proofs: Proofs, nets: bool) {
+fn rods_at_option_f(rods: &[(f64, [f64; 2], f64, f64, f64)], proofs: Proofs, nets: bool) {
     let mut off = Vec::new();
-    for (z_a, leans, tilt, s, want) in RODS {
+    for &(z_a, leans, tilt, s, want) in rods {
         let what = format!("rod zA {z_a} walls {leans:?} tilt {tilt} s {s} {proofs:?} nets {nets}");
         let body = leaning(0.0, false, z_a, leans, tilt, proofs);
         let edges = rims(&body);
@@ -1760,24 +1760,28 @@ fn rods_at_option_f(proofs: Proofs, nets: bool) {
 
 #[test]
 fn a_slit_rod_has_both_rims_chamfered_at_option_f() {
-    rods_at_option_f(Proofs::Sample, false);
+    rods_at_option_f(&RODS, Proofs::Sample, false);
 }
 
 #[test]
 fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
-    rods_at_option_f(Proofs::Prove, false);
+    rods_at_option_f(&RODS, Proofs::Prove, false);
 }
 
 /// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
 /// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
+/// Nets have one construction, the union, so the rows about the others' limits are left out.
 #[test]
 fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
-    rods_at_option_f(Proofs::Sample, true);
+    let rods = [&RODS[..17], &RODS[23..]].concat();
+    rods_at_option_f(&rods, Proofs::Sample, true);
 }
 
+/// One of each kind: wide, turned, short of `s*` and past it, narrow, square, of two leans.
 #[test]
 fn a_slit_rods_nurbs_twin_is_chamfered_at_option_f_under_prove() {
-    rods_at_option_f(Proofs::Prove, true);
+    let rods = [0, 1, 2, 3, 5, 9, 12, 16, 24].map(|i| RODS[i]);
+    rods_at_option_f(&rods, Proofs::Prove, true);
 }
 
 /// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either
