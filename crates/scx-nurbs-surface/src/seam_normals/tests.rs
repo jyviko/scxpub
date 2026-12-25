@@ -7,6 +7,7 @@
 
 use core::f64::consts::FRAC_1_SQRT_2;
 
+use scx_num::fmath::powi;
 use scx_nurbs::KnotVector;
 
 use crate::{Net, NurbsSurface, ParamAxis};
@@ -129,4 +130,53 @@ fn a_seam_turned_by_a_small_angle_is_within_only_a_wide_enough_tolerance() {
     let kinked = cylinder(|i, x, y| if i == 1 { (x + e, y) } else { (x, y) });
     assert!(kinked.seam_normals_within(ParamAxis::U, 1.0, 1e-2).unwrap());
     assert!(!kinked.seam_normals_within(ParamAxis::U, 1.0, 1e-6).unwrap());
+}
+
+/// A wall 50 high over one span of degree 5, closed in `u`: at the bottom its two legs at the
+/// cut run one way, at the top they are `b` long and square to each other.
+fn near_pole(b: f64) -> NurbsSurface<3> {
+    let a = powi(2.0, -20);
+    let bottom = [
+        (0.0, 0.0),
+        (a, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-a, 0.0),
+        (0.0, 0.0),
+    ];
+    let top = [
+        (0.0, 0.0),
+        (b, 0.0),
+        (0.0, 0.0),
+        (0.0, 0.0),
+        (0.0, -b),
+        (0.0, 0.0),
+    ];
+    let points = bottom
+        .iter()
+        .zip(&top)
+        .flat_map(|(p, q)| [[1.0 + p.0, 1.0 + p.1, 0.0], [1.0 + q.0, 1.0 + q.1, 50.0]])
+        .collect();
+    NurbsSurface::new(
+        KnotVector::new(5, [[0.0; 6], [1.0; 6]].concat()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(6, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// Row `PF7311` (review 1274B): a top within rounding of one point is not one. The legs there are
+/// at a right angle, and beside it the normals are 9.8e-4 apart, over a limit of 1e-4. With the
+/// top one point exactly the legs run one way all along the cut. Whichever parameter closes.
+#[test]
+fn a_side_near_one_point_is_not_read_as_a_pole() {
+    for (b, within) in [(powi(2.0, -50), false), (0.0, true)] {
+        let n = near_pole(b);
+        for (n, axis) in [(n.swapped(), ParamAxis::V), (n, ParamAxis::U)] {
+            assert!(n.closes(axis), "{b} {axis:?}");
+            let got = n.seam_normals_within(axis, 1.0, 2e-4).unwrap();
+            assert_eq!(got, within, "{b} {axis:?}");
+        }
+    }
 }
