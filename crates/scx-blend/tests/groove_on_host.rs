@@ -1,7 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Both rims of a V-groove slit across a torus's tube chamfered (the rod's case below joins it
-//! with row PF1992; rows
-//! PF6268, PF6270, PF6109; the case lab's `groove_tip_in_sphere` with `host cylinder` and
+//! Both rims of a V-groove slit across a torus's tube or a rod chamfered (rows
+//! PF6268, PF6270, PF6109, PF7999; the case lab's `groove_tip_in_sphere` with `host cylinder` and
 //! `host torus`): the two walls' rims close in a tip at each end of the root, where the groove
 //! is narrower than the chamfer. Option F (ruling D95): each wall's chamfer is its rim's whole
 //! chamfer on the host cut by that wall alone, the two trimmed on each other
@@ -59,6 +58,18 @@ fn grooved_turned(torus: bool, z_a: f64, half: f64, tilt: f64, proofs: Proofs) -
 
 /// [`grooved_turned`] built `x0` along x from there.
 fn turned_at(x0: f64, torus: bool, (z_a, half): (f64, f64), tilt: f64, proofs: Proofs) -> Brep {
+    leaning(x0, torus, z_a, [half; 2], tilt, proofs)
+}
+
+/// [`turned_at`] with each wall at its own lean, the one on the left first.
+fn leaning(
+    x0: f64,
+    torus: bool,
+    z_a: f64,
+    [left, right]: [f64; 2],
+    tilt: f64,
+    proofs: Proofs,
+) -> Brep {
     let host = with_cx(|cx| {
         if torus {
             let f = frame([x0, -35.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
@@ -68,7 +79,7 @@ fn turned_at(x0: f64, torus: bool, (z_a, half): (f64, f64), tilt: f64, proofs: P
             scx_make::cylinder(&f, mm(10.0), mm(80.0), cx).unwrap().body
         }
     });
-    let (sn, c) = fmath::sin_cos(half.to_radians());
+    let (sn, c) = fmath::sin_cos(right.to_radians());
     let (st, ct) = fmath::sin_cos(tilt.to_radians());
     let turn = |v: [f64; 3]| [ct * v[0] - st * v[1], st * v[0] + ct * v[1], v[2]];
     let wall = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
@@ -85,6 +96,7 @@ fn turned_at(x0: f64, torus: bool, (z_a, half): (f64, f64), tilt: f64, proofs: P
         [sn, 0.0, c],
         [c, 0.0, -sn],
     );
+    let (sn, c) = fmath::sin_cos(left.to_radians());
     let wb = wall([0.0, -15.0, z_a], [-sn, 0.0, c], [c, 0.0, sn]);
     let wedge = boolean_under(&wa, &wb, BooleanOp::Intersect, proofs);
     boolean_under(&host, &wedge, BooleanOp::Subtract, proofs)
@@ -99,20 +111,21 @@ fn boolean_under(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs) -> Brep {
     boolean(a, b, op, &mut cx).unwrap().body
 }
 
-/// The groove's rim edges: those between the host's face and a wall.
+/// The groove's rim edges: those between the host's face and a wall, a wall being a flat face that
+/// meets another in the root (a rod's end disc meets none).
 fn rims(body: &Brep) -> Vec<EdgeId> {
+    let flat = |f: &FaceId| matches!(body.face(*f).unwrap().surface(), Surface::Plane(_));
+    let sides = |e: scx_brep::Edge<'_>| e.fins().map(|x| x.face).collect::<Vec<_>>();
+    let walls: Vec<FaceId> = body
+        .edges()
+        .map(sides)
+        .filter(|on| on.iter().all(flat))
+        .flatten()
+        .collect();
     body.edges()
         .filter(|e| {
-            let kinds: Vec<bool> = e
-                .fins()
-                .map(|fi| matches!(body.face(fi.face).unwrap().surface(), Surface::Plane(_)))
-                .collect();
-            kinds.contains(&true) && kinds.contains(&false)
-        })
-        .filter(|e| {
-            // not the rod's end discs (x = +-40)
-            let b = e.bounding_box().unwrap();
-            b.max_length() < 60.0
+            let on = sides(*e);
+            on.iter().any(|f| walls.contains(f)) && !on.iter().all(flat)
         })
         .map(scx_brep::Edge::id)
         .collect()
@@ -168,22 +181,23 @@ fn at_option_f(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
 
 /// `out` of option F's volume `want` ([`at_option_f`]).
 fn of_volume(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
-    // each rail lies within the zone (1e-5) of its exact curve, which moves a section of
-    // legs s by at most s * 1e-5 of area, along two rims each no longer than the host's
-    // section, 2 pi R / cos(half); the torus's truth is good to 1e-5 besides
-    let tol = 4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(half.to_radians()) + 1e-5;
-    let got = vol(out);
+    let (tol, got) = (volume_within(half, s), vol(out));
     assert!(
         (got - want).abs() < tol,
         "{what}: {got}, option F {want} (within {tol})"
     );
 }
 
+/// How near option F's volume is asked, both rims at walls leaning `half` chamfered `s`.
+fn volume_within(half: f64, s: f64) -> f64 {
+    // each rail lies within the zone (1e-5) of its exact curve, which moves a section of
+    // legs s by at most s * 1e-5 of area, along two rims each no longer than the host's
+    // section, 2 pi R / cos(half); the torus's truth is good to 1e-5 besides
+    4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(half.to_radians()) + 1e-5
+}
+
 /// At s 1.2 and 1.5 Sample is asserted here and Prove in
 /// [`a_slit_torus_is_chamfered_at_option_f_under_prove`] (row `PF6332`).
-///
-/// The rod's truths (25105.411001 at s 0.3, 25082.417393 at 1.2, 25055.554355 at 1.5) are held by
-/// the lab points `cyl_*` of `groove_tip_in_sphere`: the rod is the blend's (row `PF1992`).
 #[test]
 fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     torus_at_option_f(8.0, 45.0, 0.3, Proofs::Prove, 69059.89578);
@@ -1362,6 +1376,319 @@ fn a_slit_torus_well_past_the_closing_size_is_chamfered_under_sample() {
 #[test]
 fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
     twin_past_closing(Proofs::Prove);
+}
+
+/// The rod's slits (row `PF7999`): `(zA, the walls' leans, tilt, s, volume)`. The rod keeps what either wall's
+/// chamfered part holds, so over each point of its section it loses the stretch between the two
+/// bevels: that stretch integrated over the section, each bevel the chord between its D59 feet
+/// (`rod_union.py` of the case lab's `tests/data/chamfer_wrap`, good to 1e-4). The untilted ones
+/// agree with the mirror plane's trim, `wrap_truth.py`, to that.
+const RODS: [(f64, [f64; 2], f64, f64, f64); 26] = [
+    (8.0, [45.0; 2], 0.0, 0.3, 25_105.411_038),
+    (8.0, [45.0; 2], 15.0, 0.3, 25_104.454_810),
+    (6.15, [5.0; 2], 0.0, 1.2, 25_082.417_399),
+    // either side of s* = 1.412942
+    (6.15, [5.0; 2], 0.0, 1.41, 25_064.625_580),
+    (6.15, [5.0; 2], 0.0, 1.42, 25_063.664_827),
+    (6.15, [5.0; 2], 0.0, 1.5, 25_055.554_362),
+    (6.0, [5.0; 2], 0.0, 1.5, 25_053.634_737),
+    (6.0, [5.0; 2], 5.0, 1.5, 25_053.648_425),
+    (6.0, [5.0; 2], 20.0, 1.2, 25_080.293_669),
+    (8.0, [2.0; 2], 20.0, 0.5, 25_125.823_635),
+    // just past where the bevels of a turned slit run round
+    (6.0, [5.0; 2], 20.0, 1.405, 25_063.138_071),
+    (6.0, [5.0; 2], 20.0, 1.5, 25_053.643_497),
+    // one wall square to the rod
+    (7.0, [0.0, 30.0], 0.0, 1.0, 25_094.615_707),
+    (7.0, [30.0, 0.0], 0.0, 1.0, 25_094.615_707),
+    // two leans, the bevels meeting: the blend's own mitre
+    (7.0, [5.0, 30.0], 0.0, 1.0, 25_091.886_283),
+    (7.0, [30.0, 5.0], 0.0, 1.0, 25_091.886_283),
+    (7.0, [5.0, 30.0], 10.0, 1.0, 25_091.389_341),
+    // either side of each change of construction (truths at 512 x 1000, good to 1e-4): a hair off
+    // the mirror and off square, then the last sizes that meet and the first that run round
+    (6.15, [5.0, 5.1], 0.0, 1.2, 25_082.439_920),
+    (6.15, [5.0; 2], 0.1, 1.2, 25_082.417_400),
+    (7.0, [0.001, 30.0], 0.0, 1.0, 25_094.615_185),
+    (6.0, [5.0; 2], 20.0, 1.3988, 25_063.720_261),
+    (6.0, [5.0, 10.0], 0.0, 2.11, 24_988.933_781),
+    (6.0, [5.0, 10.0], 0.0, 2.111, 24_988.794_092),
+    // and running round, the last beside a wall square to the rod
+    (6.0, [5.0, 10.0], 0.0, 2.4, 24_943.668_652),
+    (6.0, [5.0, 10.0], 10.0, 2.4, 24_943.935_943),
+    (6.0, [0.0, 10.0], 0.0, 1.6, 25_042.411_199),
+];
+
+/// Each of [`RODS`] cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
+/// run round just where they do, where the rims are nowhere over `2 s` apart: on the plain slit
+/// past `s* = (10 + zA) tan(half)`.
+fn rods_at_option_f(proofs: Proofs) {
+    let mut off = Vec::new();
+    for (z_a, leans, tilt, s, want) in RODS {
+        let what = format!("rod zA {z_a} walls {leans:?} tilt {tilt} s {s} {proofs:?}");
+        let body = leaning(0.0, false, z_a, leans, tilt, proofs);
+        let (out, said) = match chamfer_under(&body, &rims(&body), s, proofs) {
+            Ok(made) => made,
+            Err(e) => {
+                off.push(format!("{what}: {e}"));
+                continue;
+            }
+        };
+        let ran = said
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::ChamferRanRound { .. }))
+            .count();
+        let [l, r] = leans.map(|a| fmath::tan(a.to_radians()));
+        let round = 2.0 * s > (10.0 + z_a) * (l + r);
+        let (got, faces) = (vol(&out), out.faces().count());
+        let near = (got - want).abs() < volume_within(leans[0].max(leans[1]), s);
+        let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+        let right = report.is_clean() && report.class == scx_check::Class::Solid;
+        if !near || ran != if round { 2 } else { 0 } || !right {
+            off.push(format!(
+                "{what}: {got} for {want}, {faces} faces, {ran} run round, {report:?}"
+            ));
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+#[test]
+fn a_slit_rod_has_both_rims_chamfered_at_option_f() {
+    rods_at_option_f(Proofs::Sample);
+}
+
+#[test]
+fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
+    rods_at_option_f(Proofs::Prove);
+}
+
+/// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either
+/// side or both, and beside a step in the rod. The walls' planes run on through them all, the
+/// groove's rims and their bevels stay clear, so the chamfer takes off what it does on the plain
+/// rod (row `PF7999`).
+#[test]
+fn a_rods_slit_is_chamfered_beside_its_other_faces() {
+    let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, long: f64| {
+        with_cx(|cx| {
+            scx_make::cylinder(&frame(o, z, x), mm(r), mm(long), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let along = |x: f64, r: f64, long: f64| {
+        cylinder([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r, long)
+    };
+    let hole = |x: f64| {
+        cylinder(
+            [x, -15.0, -1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            2.0,
+            30.0,
+        )
+    };
+    let less = |a: &Brep, b: &Brep| boolean_under(a, b, BooleanOp::Subtract, Proofs::Sample);
+    let mut off = Vec::new();
+    for (tilt, chamfered) in [(0.0, 25_105.411_038), (15.0, 25_104.454_810)] {
+        let plain = grooved_turned(false, 8.0, 45.0, tilt, Proofs::Sample);
+        let near_end = less(&plain, &along(5.0, 12.0, 60.0));
+        let one = less(&plain, &hole(9.0));
+        let two = less(&one, &hole(-9.0));
+        let stepped = boolean_under(
+            &near_end,
+            &along(5.0, 6.0, 20.0),
+            BooleanOp::Union,
+            Proofs::Sample,
+        );
+        let flanged = boolean_under(
+            &near_end,
+            &along(5.0, 16.0, 20.0),
+            BooleanOp::Union,
+            Proofs::Sample,
+        );
+        let takes = vol(&plain) - chamfered;
+        for (what, body) in [
+            ("near its end", near_end),
+            ("a hole", one),
+            ("two holes", two),
+            ("a neck", stepped),
+            ("a flange", flanged),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let out = match chamfer_under(&body, &rims(&body), 0.3, proofs) {
+                    Ok((out, _)) => out,
+                    Err(e) => {
+                        off.push(format!("{what} turned {tilt} {proofs:?}: {e}"));
+                        continue;
+                    }
+                };
+                let report =
+                    with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+                let took = vol(&body) - vol(&out);
+                if (took - takes).abs() > volume_within(45.0, 0.3) || !report.is_clean() {
+                    off.push(format!(
+                        "{what} turned {tilt} {proofs:?}: took {took} for {takes}, {report:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// Another solid in the groove's opening, or in a hole beside it, is none of the picked rod's: it
+/// stays as it was while the rims are chamfered (row `PF7999`). A ball of radius 0.05 at z 8.5, where
+/// the opening of walls square and leaning 30 spans x 0 to 0.866, clear of both; the bevels of a wall
+/// square to the rod, those that run round and those on the bisector.
+#[test]
+fn a_solid_in_the_grooves_opening_stays() {
+    let mut off = Vec::new();
+    for (z_a, leans, x, s, want) in [
+        (7.0, [0.0, 30.0], 0.43, 1.0, 25_094.615_707),
+        (6.0, [5.0, 10.0], 0.1, 2.4, 24_943.668_652),
+        (6.15, [5.0, 5.0], 0.0, 1.5, 25_055.554_362),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("zA {z_a} walls {leans:?} s {s} {proofs:?}");
+            let rod = leaning(0.0, false, z_a, leans, 0.0, proofs);
+            let at = Point3::new(x, 0.0, 8.5);
+            let ball = with_cx(|cx| {
+                let f = frame([x, 0.0, 8.5], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                scx_make::sphere(&f, mm(0.05), cx).unwrap().body
+            });
+            let body = boolean_under(&rod, &ball, BooleanOp::Union, proofs);
+            assert_eq!(body.lumps().count(), 2, "{what}");
+            let (out, _) = match chamfer_under(&body, &rims(&body), s, proofs) {
+                Ok(made) => made,
+                Err(e) => {
+                    off.push(format!("{what}: {e}"));
+                    continue;
+                }
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let inside = scx_bodyq::classify_point(&out, at, &mut budget, &stop).unwrap();
+            let held =
+                matches!(inside, scx_bodyq::PointClass::In(r) if out.lumps().any(|l| l == r));
+            let small = vol(&body) - vol(&rod);
+            let near = (vol(&out) - want - small).abs() < volume_within(leans[1], s);
+            let there = (small - 4.0 / 3.0 * PI * 0.05 * 0.05 * 0.05).abs() < 1e-7;
+            if out.lumps().count() != 2 || !held || !near || !there {
+                let (got, n) = (vol(&out), out.lumps().count());
+                off.push(format!(
+                    "{what}: {got} for {want} + {small}, {n} solids, {inside:?}"
+                ));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// The rest of a body goes through the chamfer of a slit's rims untouched (row `PF7999`): a bar clear
+/// of a turned torus slit that both walls' slabs cross (it lost its middle), a ball in that slit's
+/// opening, one in a void of the torus, one in a hole a rod's bevel crosses; and a void of the torus
+/// alone and beside the bar. Each against the same chamfer without it: the volume, the solids, the
+/// voids, and a point of it still in it.
+#[test]
+fn the_rest_of_the_body_is_not_cut_with_the_slit() {
+    let ball = |at: [f64; 3], r: f64| {
+        with_cx(|cx| {
+            let f = frame(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            scx_make::sphere(&f, mm(r), cx).unwrap().body
+        })
+    };
+    let (sn, cs) = fmath::sin_cos(15.0_f64.to_radians());
+    let bar = with_cx(|cx| {
+        let o = [-0.55 * cs + 0.02 * sn, -0.55 * sn - 0.02 * cs, 10.05];
+        let f = frame(o, [0.0, 0.0, 1.0], [cs, sn, 0.0]);
+        scx_make::block(&f, [mm(1.1), mm(0.04), mm(0.04)], cx)
+            .unwrap()
+            .body
+    });
+    assert!((vol(&bar) - 0.001_76).abs() < 1e-12);
+    let voids = |b: &Brep| {
+        let inner = |r: &scx_brep::Region<'_>| !r.is_solid() && !r.is_outside();
+        b.regions().filter(inner).count()
+    };
+    let mut off = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let torus = leaning(0.0, true, 6.15, [5.0; 2], 15.0, proofs);
+        let straight = leaning(0.0, true, 6.15, [5.0; 2], 0.0, proofs);
+        let hollow = boolean_under(
+            &torus,
+            &ball([4.0, 0.0, 2.0], 0.5),
+            BooleanOp::Subtract,
+            proofs,
+        );
+        // the rim's top is at (2, 0, 10); over x 2.15 the bevel runs at z 9.94
+        let hole = with_cx(|cx| {
+            let f = frame([2.15, 0.0, 9.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            scx_make::cylinder(&f, mm(0.08), mm(2.0), cx).unwrap().body
+        });
+        let holed = boolean_under(
+            &leaning(0.0, false, 8.0, [45.0; 2], 0.0, proofs),
+            &hole,
+            BooleanOp::Subtract,
+            proofs,
+        );
+        for (what, picked, other, at, s) in [
+            ("a bar over it", &torus, &bar, [0.0, 0.0, 10.07], 0.6),
+            ("a bar, past s*", &torus, &bar, [0.0, 0.0, 10.07], 1.5),
+            ("a bar, untilted", &straight, &bar, [0.0, 0.0, 10.07], 0.6),
+            ("a bar and a void", &hollow, &bar, [0.0, 0.0, 10.07], 0.6),
+            (
+                "in the opening",
+                &torus,
+                &ball([0.0, 0.0, 8.5], 0.05),
+                [0.0, 0.0, 8.5],
+                0.6,
+            ),
+            (
+                "in a void",
+                &hollow,
+                &ball([4.0, 0.0, 2.0], 0.2),
+                [4.0, 0.0, 2.0],
+                0.6,
+            ),
+            (
+                "in a hole",
+                &holed,
+                &ball([2.15, 0.0, 9.97], 0.02),
+                [2.15, 0.0, 9.97],
+                0.3,
+            ),
+        ] {
+            let what = format!("{what} {proofs:?}");
+            let body = boolean_under(picked, other, BooleanOp::Union, proofs);
+            assert_eq!(body.lumps().count(), 2, "{what}");
+            let without = chamfer_under(picked, &rims(picked), s, proofs);
+            let with = chamfer_under(&body, &rims(&body), s, proofs);
+            let ((without, _), (with, _)) = match (without, with) {
+                (Ok(a), Ok(b)) => (a, b),
+                (a, b) => {
+                    let said = [a, b].map(|r| r.err().map(|e| e.to_string()));
+                    off.push(format!("{what}: {said:?}"));
+                    continue;
+                }
+            };
+            let extra = vol(&with) - vol(&without) - vol(other);
+            let at = Point3::new(at[0], at[1], at[2]);
+            let inside =
+                scx_bodyq::classify_point(&with, at, &mut Budget::unlimited(), &Stop::new());
+            let held =
+                matches!(inside, Ok(scx_bodyq::PointClass::In(r)) if with.lumps().any(|l| l == r));
+            let (n, v) = (
+                with.lumps().count(),
+                [voids(&with), voids(&without), voids(picked)],
+            );
+            if extra.abs() > 1e-7 || n != 2 || !held || v != [v[2]; 3] {
+                off.push(format!(
+                    "{what}: {extra} over, {n} solids, voids {v:?}, {inside:?}"
+                ));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
 /// As above, under Sample.
