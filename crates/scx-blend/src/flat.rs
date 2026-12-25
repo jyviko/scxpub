@@ -418,6 +418,37 @@ pub(crate) fn cover(f: Face<'_>) -> Option<Extent2d> {
     f.uv_cover().and_then(|b| clipped(f.surface(), b))
 }
 
+/// The uv box of `f` with nothing of the face left out, neither at the cut of a closed net
+/// ([`Face::uv_cover`]) nor past an open end, where the surface runs on by its end piece: a side
+/// past an end is put on it only where every use is proved on the near side of it
+/// ([`scx_brep::UseGeom::stays`]; the face lies within its loops). So a box that passes an end is
+/// a face that may, and [`cover`] of it is not the whole face (row `PF7720`).
+pub(crate) fn whole(f: Face<'_>) -> Option<Extent2d> {
+    let over = f.uv_cover()?;
+    let domain = f.surface().domain();
+    let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
+        let ParamDomain::Bounded(d) = d else {
+            return (lo, hi);
+        };
+        let on = |k: f64, above: bool| f.uses().all(|u| u.geom().stays(axis, k, above));
+        (
+            if lo < d.min() && on(d.min(), true) {
+                d.min()
+            } else {
+                lo
+            },
+            if hi > d.max() && on(d.max(), false) {
+                d.max()
+            } else {
+                hi
+            },
+        )
+    };
+    let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max());
+    let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max());
+    Extent2d::from_bounds(u0, v0, u1, v1)
+}
+
 /// The patch of the NURBS surface of `face` the face lies on, proved within `acc` of a plane
 /// as [`proved_plane`] proves it, for a caller that reads the plane off the patch itself.
 /// `None` where none is proved, or for another surface.

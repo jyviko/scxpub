@@ -7,13 +7,15 @@
 //! looked for in the net. The plane is made here from the body's own points, a vertex or an
 //! edge's line and the face's other vertices, and the net is only measured against it.
 
-use scx_brep::{Brep, EdgeShape, FaceId, UvSide};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::hull::Hull;
 use scx_surface::{Plane, Surface};
 
 /// The points of a curved edge taken with a face's vertices, as shares of its range.
@@ -96,18 +98,7 @@ fn spanned(
 }
 
 /// How the net of `face` stands to the plane its own vertices span through `at` ([`spanned`]),
-/// within `tol`. `None` for a face that is no net, or whose corners span no plane.
-///
-/// On it where the control points of the net's knot spans over the face's uv box are, by the
-/// hull property, their rounding counted; along a direction the net repeats in, over the box
-/// as the net is read there, past its cut on both sides of it
-/// ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]), however little the face passes it
-/// ([`Face::uv_cover`](scx_brep::Face::uv_cover)). Off it only where a point proved inside the face's
-/// loops is, so a net that leaves the plane outside its face is not called curved: that is
-/// [`OwnPlane::Untold`].
-///
-/// perf: one pass over a net's control points, and up to [`TRIED`] squared points of a face not
-/// held; nothing for any other surface.
+/// within `tol` ([`measured`]). `None` for a face that is no net, or whose corners span no plane.
 pub(crate) fn of_net(
     body: &Brep,
     face: FaceId,
@@ -117,26 +108,71 @@ pub(crate) fn of_net(
     tol: f64,
 ) -> Option<OwnPlane> {
     let f = body.face(face)?;
-    let s = f.surface();
-    let Surface::Nurbs(net) = s else {
+    let Surface::Nurbs(net) = f.surface() else {
         return None;
     };
     let normal = spanned(body, face, at, along, toward)?;
-    let Some(over) = crate::flat::cover(f) else {
-        let seen = false;
-        return Some(OwnPlane::Untold { at, normal, seen });
+    Some(measured(f, net, at, normal, tol))
+}
+
+/// The parts of `whole` past the open ends of its surface, `inside` being what of it is not: none
+/// where the face ends within them.
+fn past_ends(whole: &Extent2d, inside: Option<&Extent2d>) -> Vec<Extent2d> {
+    let Some(i) = inside else {
+        return vec![*whole];
     };
-    let [nx, ny, nz] = [normal.x, normal.y, normal.z].map(Ivl::from);
-    let height = |x: Ivl, y: Ivl, z: Ivl| nx * x + ny * y + nz * z;
-    let base = height(Ivl::from(at.x), Ivl::from(at.y), Ivl::from(at.z));
+    let (w, mut out) = (whole, Vec::new());
+    let mut add = |on: bool, [u0, v0, u1, v1]: [f64; 4]| {
+        out.extend(on.then(|| Extent2d::from_bounds(u0, v0, u1, v1)).flatten());
+    };
+    let (w0, w1) = (w.y_min(), w.y_max());
+    add(w.x_min() < i.x_min(), [w.x_min(), w0, i.x_min(), w1]);
+    add(i.x_max() < w.x_max(), [i.x_max(), w0, w.x_max(), w1]);
+    let (i0, i1) = (i.x_min(), i.x_max());
+    add(w0 < i.y_min(), [i0, w0, i1, i.y_min()]);
+    add(i.y_max() < w1, [i0, i.y_max(), i1, w1]);
+    out
+}
+
+/// How the net `net` of the face `f` stands to the plane through `at` square to the unit
+/// `normal`, within `tol`.
+///
+/// On it where the control points of the net's knot spans over the face's uv box are, by the
+/// hull property, their rounding counted; along a direction the net repeats in, over the box
+/// as the net is read there, past its cut on both sides of it
+/// ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]), however little the face passes it
+/// ([`Face::uv_cover`]). A face not proved to end within the net's open ends
+/// ([`crate::flat::whole`]) runs on over the end piece continued, which no hull holds: what of
+/// the box lies there is enclosed as well ([`Surface::range_along`]), or the face is not
+/// proved. Off it only where a point proved inside the face's
+/// loops is, so a net that leaves the plane outside its face is not called curved: that is
+/// [`OwnPlane::Untold`].
+///
+/// perf: one pass over a net's control points, 64 enclosures for each open end the face is not
+/// proved within, and up to [`TRIED`] squared points of a face not held.
+fn measured(f: Face<'_>, net: &NurbsSurface<3>, at: Point3, normal: Vec3, tol: f64) -> OwnPlane {
+    let s = f.surface();
+    let Some(over) = crate::flat::whole(f) else {
+        let seen = false;
+        return OwnPlane::Untold { at, normal, seen };
+    };
+    let base = height(normal, [at.x, at.y, at.z].map(Ivl::from));
     // the unit normal's own rounding
     let most = tol * (1.0 - 8.0 * f64::EPSILON);
-    let held = net.visit_hulls_over(&over, |hull| {
-        let off = hull.range_along(normal) - base;
-        (-most <= off.lo && off.hi <= most).then_some(())
+    let within = |off: Ivl| -most <= off.lo && off.hi <= most;
+    let inside = crate::flat::clipped(s, over);
+    let held = inside.as_ref().is_none_or(|i| {
+        let near = |hull: &Hull| within(hull.range_along(normal) - base).then_some(());
+        net.visit_hulls_over(i, near).is_some()
     });
-    if held.is_some() {
-        return Some(OwnPlane::On { at, normal });
+    let runs_on = |part: Extent2d| {
+        crate::carried_end::cells(part).is_some_and(|cells| {
+            let near = |c| s.range_along(normal, c).is_some_and(|h| within(h - base));
+            cells.into_iter().all(near)
+        })
+    };
+    if held && past_ends(&over, inside.as_ref()).into_iter().all(runs_on) {
+        return OwnPlane::On { at, normal };
     }
     let least = tol * (1.0 + 8.0 * f64::EPSILON);
     let part = |i: u32, lo: f64, hi: f64| lo + (hi - lo) * (f64::from(i) + 0.5) / f64::from(TRIED);
@@ -152,25 +188,57 @@ pub(crate) fn of_net(
                 continue;
             }
             tried += 1;
-            let Some(b) = Extent2d::from_bounds(u, v, u, v).and_then(|uv| s.box_over(uv)) else {
+            let Some(off) = Extent2d::from_bounds(u, v, u, v).and_then(|uv| rise(s, uv, normal))
+            else {
                 continue;
             };
-            let (lo, hi) = (b.min(), b.max());
-            let off = height(
-                Ivl::new(lo.x, hi.x),
-                Ivl::new(lo.y, hi.y),
-                Ivl::new(lo.z, hi.z),
-            ) - base;
+            let off = off - base;
             if off.lo > least || off.hi < -least {
-                return Some(OwnPlane::Off { at, normal });
+                return OwnPlane::Off { at, normal };
             }
-            if -most <= off.lo && off.hi <= most {
+            if within(off) {
                 near += 1;
             }
         }
     }
     let seen = tried > 0 && near == tried;
-    Some(OwnPlane::Untold { at, normal, seen })
+    OwnPlane::Untold { at, normal, seen }
+}
+
+/// `p` along `n`.
+fn height(n: Vec3, p: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = p;
+    Ivl::from(n.x) * x + Ivl::from(n.y) * y + Ivl::from(n.z) * z
+}
+
+/// The box of `s` over `uv` along `n`; `None` where it is not enclosed.
+fn rise(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
+    let b = s.box_over(uv)?;
+    let (lo, hi) = (b.min(), b.max());
+    let sides = [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)];
+    Some(height(n, sides.map(|(a, b)| Ivl::new(a, b))))
+}
+
+/// Whether a point of `f`'s own loops, an end or the middle of a use read on the surface, is proved
+/// farther than `tol` from the plane through `at` square to `n`: a narrow face may hold none
+/// of the points [`measured`] tries.
+fn leaves(f: Face<'_>, at: Point3, n: Vec3, tol: f64) -> bool {
+    let base = height(n, [at.x, at.y, at.z].map(Ivl::from));
+    let least = tol * (1.0 + 8.0 * f64::EPSILON);
+    let off = |uv: Extent2d| {
+        rise(f.surface(), uv, n).is_some_and(|h| {
+            let h = h - base;
+            h.lo > least || h.hi < -least
+        })
+    };
+    f.uses().any(|u| match u.geom() {
+        UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y).is_some_and(off),
+        UseGeom::Pcurve { curve, interval } => [0.0, 0.5, 1.0].into_iter().any(|k| {
+            let t = interval.evaluate(k);
+            let p = curve.enclose_over(t, t);
+            Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi).is_some_and(off)
+        }),
+    })
 }
 
 /// How a face stands to a plane through one of its vertices ([`flush`]).
@@ -186,20 +254,26 @@ pub(crate) enum Flush {
 }
 
 /// Whether `face` lies on the plane through its vertex `at` square to the unit `n`: a plane by its
-/// normal ([`crate::corner::flush_with`]), a net by the plane its corners span and the net's
-/// measured distance from it ([`of_net`]). No other surface does.
+/// normal ([`crate::corner::flush_with`]), a net by its distance from that very plane over the
+/// whole face ([`measured`]). No normal of the net is compared: a turn no sine tells from rounding
+/// takes a long face out of the zone, 2.5e-5 at the end of 50000 mm for 5e-10. No other surface
+/// does.
 pub(crate) fn flush(body: &Brep, face: FaceId, at: Point3, n: Vec3, tol: f64) -> Flush {
-    let Some(own) = of_net(body, face, at, None, n, tol) else {
+    let net = body.face(face).and_then(|f| match f.surface() {
+        Surface::Nurbs(net) => Some((f, net)),
+        _ => None,
+    });
+    let Some((f, net)) = net else {
         return if crate::corner::flush_with(body, face, n) {
             Flush::On
         } else {
             Flush::Not
         };
     };
-    if n.cross(own.plane().1).length() > crate::corner::FLUSH {
+    if leaves(f, at, n, tol) {
         return Flush::Not;
     }
-    match own {
+    match measured(f, net, at, n, tol) {
         OwnPlane::On { .. } => Flush::On,
         OwnPlane::Off { .. } => Flush::Not,
         OwnPlane::Untold { seen, .. } => Flush::Untold { seen },
@@ -224,7 +298,7 @@ pub(crate) mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_nurbs_surface::{Net, ParamAxis};
     use scx_testkit::bodies::made;
 
     use super::*;
@@ -470,6 +544,125 @@ pub(crate) mod tests {
         assert_eq!(read(strip(0.0), tilted), Flush::Not);
         let bowed = closed([10.0; 3], ParamAxis::U, 0.0, Some((0, 1e-3)));
         assert_eq!(read(bowed, Vec3::Z), Flush::Not);
+    }
+
+    /// The top of a block `[0, 2] x [0, 1] x [0, 1]` on the one Bézier piece over `[0, 1]` squared of
+    /// `(u, v, 1 + by u^8 (2 - u) v (1 - v))`, `u` along `axis`, the trims those of `u` to `to`:
+    /// with 2 the face runs on as far past the piece's open end as it lies before it, all four of
+    /// its sides on the plane. With 1 the block is as wide.
+    fn past_the_end(axis: ParamAxis, to: f64, by: f64) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let size = match axis {
+            ParamAxis::U => [to, 1.0, 1.0],
+            ParamAxis::V => [1.0, to, 1.0],
+        };
+        let block = made::block(&Frame::WORLD, size.map(mm), &doc).unwrap().body;
+        let body = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
+        let id = top(&body, 1.0);
+        // the heights' factors in Bernstein form: u^8 (2 - u) is 2/9 B8 + B9, v (1 - v) is B1 / 2
+        let along = |i: usize| (i as f64 / 9.0, [0.0, 2.0 / 9.0, 1.0][i.saturating_sub(7)]);
+        let across = |j: usize| (j as f64 / 2.0, [0.0, 0.5, 0.0][j]);
+        let point = |i, j| {
+            let ((u, a), (v, b)) = (along(i), across(j));
+            let z = 1.0 + by * a * b;
+            match axis {
+                ParamAxis::U => [u, v, z],
+                ParamAxis::V => [v, u, z],
+            }
+        };
+        let clamped = |p: usize| {
+            let ends = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            KnotVector::new(p, ends).unwrap()
+        };
+        let (long, short) = (clamped(9), clamped(2));
+        let net = match axis {
+            ParamAxis::U => {
+                let points = (0..10).flat_map(|i| (0..3).map(move |j| point(i, j)));
+                let net = Net::new(10, 3, points.collect()).unwrap();
+                NurbsSurface::new(long, short, net, None)
+            }
+            ParamAxis::V => {
+                let points = (0..3).flat_map(|j| (0..10).map(move |i| point(i, j)));
+                let net = Net::new(3, 10, points.collect()).unwrap();
+                NurbsSurface::new(short, long, net, None)
+            }
+        };
+        let was = body.face(id).unwrap().surface().clone();
+        let mut d = body.into_draft();
+        let face = d.face_mut(id).unwrap();
+        face.surface = Surface::Nurbs(Arc::new(net.unwrap()));
+        for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!("a side of the face");
+            };
+            // the corner's own x and y are its parameters
+            let [a, b] = [interval.min(), interval.max()].map(|t| {
+                let p = was.point(curve.point(t));
+                Point2::new(p.x.round(), p.y.round())
+            });
+            let run = interval.length();
+            let along = Vec2::new((b.x - a.x) / run, (b.y - a.y) / run);
+            *curve = Curve2::Line(Line2::new(a - along * interval.min(), along).unwrap());
+        }
+        (d.finish(&doc).unwrap().0, id)
+    }
+
+    /// Row `PF7720` (t2 1288Z): a face that runs on past an open end of its net is read there too.
+    /// The net's own piece has its control points 4e-6 off and the face is 4.4e-5 off past the end,
+    /// at (1.75, 0.5), its four sides on the plane all the same. A face that ends with the net is
+    /// not charged with what the net would do past it, and a flat net carried on is flat.
+    #[test]
+    fn a_face_past_the_open_end_of_its_net_is_read_there() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let read = |to, by| {
+                let (body, id) = past_the_end(axis, to, by);
+                let f = body.face(id).unwrap();
+                let at = f.uses().next().unwrap().edge().start().point();
+                let own = of_net(&body, id, at, None, Vec3::Z, tol()).unwrap();
+                let off = crate::carried_end::departs(f, at, Vec3::Z).unwrap();
+                (own, flush(&body, id, at, Vec3::Z, tol()), off)
+            };
+            let on = |own| matches!(own, OwnPlane::On { .. });
+            let (own, flat, off) = read(2.0, 8e-6);
+            let what = format!("{axis:?}: {own:?} {flat:?} {off}");
+            assert!(matches!(own, OwnPlane::Off { .. }), "{what}");
+            assert_eq!(flat, Flush::Not, "{what}");
+            assert!(off > 4.39e-5, "{what}");
+            // the same net's face on the piece alone, one carried on flat, and one that stays
+            // within the zone past the end, 1.7e-6 off at most
+            for (to, by) in [(1.0, 8e-6), (2.0, 0.0), (2.0, 3e-7)] {
+                let (own, flat, off) = read(to, by);
+                let what = format!("{axis:?} to {to} by {by}: {own:?} {flat:?} {off}");
+                assert!(on(own) && flat == Flush::On && off <= tol(), "{what}");
+            }
+        }
+    }
+
+    /// Row `PF7720` (t2 1288Z): a flat net is held against the plane asked for, not its normal
+    /// against that plane's: a sine of 5e-10 is 2.5e-5 at the far end of 50000 mm, and one of
+    /// 2e-8 is nothing over 8.
+    #[test]
+    fn a_nets_tilt_counts_over_its_reach() {
+        let doc = Document::default();
+        for (long, sine, on) in [
+            (50_000.0, 5e-10, false),
+            (50_000.0, 5e-11, true),
+            (8.0, 2e-8, true),
+            (8.0, 2e-6, false),
+        ] {
+            let block = made::block(&Frame::WORLD, [long, 8.0, 8.0].map(mm), &doc);
+            let body = scx_bodyq::nurbs_twin(&block.unwrap().body, &[])
+                .unwrap()
+                .body;
+            let id = top(&body, 8.0);
+            for n in [Vec3::new(sine, 0.0, 1.0), Vec3::new(-sine, 0.0, -1.0)] {
+                for u in body.face(id).unwrap().uses() {
+                    let got = flush(&body, id, u.edge().start().point(), n, tol());
+                    let want = if on { Flush::On } else { Flush::Not };
+                    assert_eq!(got, want, "{long} {sine} {n:?}");
+                }
+            }
+        }
     }
 
     /// A face over the cut of a closed net is read on both sides of the cut, along either
