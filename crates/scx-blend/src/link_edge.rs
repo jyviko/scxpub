@@ -182,7 +182,10 @@ impl<'a> LinkEdge<'a> {
     pub(crate) const fn named(&self) -> EdgeId {
         match self {
             Self::One(e) => *e,
-            Self::Joined(j) => j.parts[0].edge,
+            Self::Joined(j) => {
+                let [first, _] = j.parts;
+                first.edge
+            }
         }
     }
 
@@ -256,7 +259,10 @@ impl<'a> LinkEdge<'a> {
     pub(crate) const fn at_end(&self, end: usize) -> EdgeId {
         match self {
             Self::One(e) => *e,
-            Self::Joined(j) => j.parts[if end == 0 { 0 } else { 1 }].edge,
+            Self::Joined(j) => {
+                let [first, last] = j.parts;
+                if end == 0 { first.edge } else { last.edge }
+            }
         }
     }
 
