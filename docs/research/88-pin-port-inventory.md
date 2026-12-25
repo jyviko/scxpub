@@ -164379,3 +164379,33 @@ it was, for walls of any kind; this reads the crossings of an edge with a wall, 
 - **Pin** (d917cbe37f): of 11 of these it refuses 5, builds 3 at the integral's volume and 3 wrong (docs/12 `rods-on-nearly-one-axis-refused`). No function ported.
 - **Open.** Leans 1.25e-6 to 1.307e-6 (PF8412).
 - sampled: none new (a turn's sampled spans only refuse). retries: none. slow-downs: the curve searches of `turns_under` on each traced section of two cylinders on nearly one axis, and ten samples of each of its spans. Against that search with its one answer asked, the operation's CPU time in Sample is 1.03 times at the median of 60 bodies at x 2000 (1.14 at worst, 4.1 to 4.7 ms) and 1.00 of 20 at the origin; the search itself, new for pairs with no seam taken up, is not measured against the code before.
+## PF8602 as built (12-25): two tapered walls that touch join at closer fits of their nets
+
+- **What broke.** Two ovals tapered alike touch on one line. From the touch the foot rim of the one runs
+  beside the other's wall, at most about 0.0125 mm off it. A rim at a draft `a` is `1 / cos a` as far from the
+  curve as its wall is, so the stretch leaves the rim before it leaves the wall: 0.9e-5 mm along it at 3 degrees,
+  2.4e-5 at 5. `left_at_rim` asked that the two places be one within 1e-5, true under about 3.2 degrees only. At today's fit
+  the window of stage 2 was wide enough that the test was not reached; with walls fitted to a tenth or a
+  hundredth of it, 10 and 6 of 24 joins were left, the rest refused `LooseSpan`.
+- **The pin's rule in its place** (`CurveClassification::ends_on_edge`, `tangent_to_edge_at_ends`), for all input:
+  `ends_along`, asked at the last place on the wall. Its foot is inside the edge, within the band (the sum
+  of the two zones, 2e-5); it is farther than the band from both vertices; the curve is parallel to the
+  edge at both ends of the piece, within half a degree. The other end is held by the merge. The piece between is
+  proved within the band by the pin and sampled here: `RunAlongSampled`.
+- **A stub at a vertex is on the edge** (`leaves_at_vertex`). The pin has such an end classified to the vertex
+  before it asks the three tests. Here the last places within the distance read of the edge and of the face are
+  one within the coincidence, as before this row, and both are at the same vertex: the first within the distance
+  read, the second within the band. Without it a stub 1e-5 long, square to the edge at its vertex, was refused by
+  a rounding of 4e-14 (`rails_off_faces`, the cubic strip's top edge). A piece that crosses the edge at its vertex
+  and stays by the face, 2.326e-5 off where it leaves it, is no stub (control in `tests/face_face.rs`).
+- **The last place on the face is looked for back along the piece** where the last beside the edge is not on it:
+  that one is within the distance read of the face only. With no place on the face the piece is not taken.
+- **On the wall is within the coincidence, not within the distance read.** Stage 2's window closes anywhere
+  between the coincidence and that plus the wall net's gap. An end there counted as still on the wall, and two
+  joins at -5 degrees and a tenth of the fit stayed refused. So an end the reading puts a hair outside may
+  truly be inside, by at most twice the net's gap. No end of 624 was (measured apart from the code, to 5e-12).
+  Read so, the pin's three tests on the edge decide it alone.
+- **Still refused, `LooseSpan`:** where the last eighth of the piece begins past the distance read from the rim
+  the rule is not asked (`ends_beside`, `from`). At leans off the asked table and a hundredth of the fit or
+  closer (2.25 to 7 degrees; -15, -20, -30) that refuses some joins whose end is within 1.01e-5 of the rim.
+- **Not ported:** `end_exits_face_domain`.
