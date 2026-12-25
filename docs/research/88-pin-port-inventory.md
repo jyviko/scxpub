@@ -161127,6 +161127,7 @@ Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx 
 - `Exchange::ends_early` says on which line it ends and how many references name a record that is not there. A shell that nothing lists is
   a surface in such a file, never material: the solid it belongs to, and that solid's voids, may be missing.
 - Ours: the import's report says it too, `ImportWarning::EndsEarly`, first.
+- PF8684 (PR #490, maxwxyz): of two REFERENCE sections the last counts, as the exchange keeps it; the names of the first are forgotten.
 - Not covered (by reading): an operand of a constructed solid whose own record is missing comes in as the whole solid it is, and a component
   whose assembly occurrence is missing is a part of its own, at its own origin. The warning is what tells.
 - Tests: `cut_off` in `scx-p21` and in `scx-step`.
