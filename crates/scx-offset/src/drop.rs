@@ -51,6 +51,7 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, identify, stored_supports};
+use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
@@ -106,6 +107,8 @@ pub(crate) fn collapsing(
             .as_ref()
             .is_some_and(|s| s.contains(&f))
     };
+    // Whether a rail was read tangent by the definition of a round whose net has no proved bound.
+    let mut measured = false;
     for &f in &dropped {
         let Some(face) = body.face(f) else {
             continue;
@@ -135,13 +138,15 @@ pub(crate) fn collapsing(
             if fins != 2 {
                 return Ok(BTreeSet::new());
             }
-            let by_definition = body.edge(e).is_some_and(|x| {
-                x.fins()
-                    .map(|n| n.face)
-                    .filter(|&g| g != f)
-                    .any(|g| own.as_ref().is_some_and(|s| s.contains(&g)) || lists(g, f))
+            // the round whose definition names the other as a support
+            let by_definition = body.edge(e).and_then(|x| {
+                x.fins().map(|n| n.face).filter(|&g| g != f).find_map(|g| {
+                    let named = own.as_ref().is_some_and(|s| s.contains(&g));
+                    (named.then_some(f)).or_else(|| lists(g, f).then_some(g))
+                })
             });
-            if by_definition {
+            if let Some(round) = by_definition {
+                measured |= only_measured(body, round);
                 // a stored round is procedural, never a ruling (`rules`), so it names no rail
                 continue;
             }
@@ -185,7 +190,20 @@ pub(crate) fn collapsing(
             return Ok(BTreeSet::new());
         }
     }
+    if measured && !dropped.is_empty() {
+        cx.scratch.rest_on(Owed::TraceAtSeam);
+    }
     Ok(dropped)
+}
+
+/// Whether the stored blend `f`'s net was fitted by samples and claims no bound
+/// ([`scx_surface::blend::BlendNet::sampled`]): its rails are tangent to its supports only as
+/// far as the samples show.
+fn only_measured(body: &Brep, f: FaceId) -> bool {
+    let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    matches!(p.definition(), Definition::Blend(b) if !b.bound().is_finite() && b.base().sampled().is_some())
 }
 
 /// The supports of `f` when it is a blend by its stored definition
