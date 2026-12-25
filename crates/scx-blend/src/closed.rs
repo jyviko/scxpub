@@ -288,12 +288,15 @@ impl<'a> Rims<'a> {
         }
     }
 
-    /// These rims with the plan's asked chains and their asks ([`AskedChain`]).
+    /// These rims with the plan's asked chains and their asks ([`AskedChain`]). Every
+    /// edge of a link finds it: a neighbour's corner may stand at any of them (row `PF7118`).
     pub(crate) fn asked_chains(mut self, chains: Vec<AskedChain>) -> Self {
         for c in chains {
             let c = Arc::new(c);
             for (k, link) in c.chain.links().iter().enumerate() {
-                self.chains.insert(link.sole(), (Arc::clone(&c), k));
+                for e in link.pieces().iter() {
+                    self.chains.insert(e, (Arc::clone(&c), k));
+                }
             }
         }
         self
