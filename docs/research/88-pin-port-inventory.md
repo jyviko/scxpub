@@ -161557,3 +161557,49 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+### PF8722 and PF8691 as built (12-25)
+
+**PF8722: closed shells 0.1 inward that solidcore builds and scx refused.** Four saved bodies, asked with no work limit:
+
+| body | before | now | solidcore d917cbe37f |
+|---|---|---|---|
+| 3755-offset-block-top-rim b18 | built, 36 faces, 1104.08406 | the same | 1104.08368 |
+| 5413-join-rib b18 | built, 64 faces, 1259.84288 | the same | 1259.84288 |
+| 3c22d65739d8992e b0 | `Section`, `Uncertified`, edge 97 | built, 82 faces, 788.42395 | 788.42395 |
+| 22186-inside-round b0 | `Collapsed`, edge 85 | built, 88 faces, 2031.65980 | 2031.65980 |
+
+The first two had ended only at a limit of 5M units. The first differs from solidcore's volume by 3.8e-4; which is nearer was not worked out.
+
+- **Rounds of one outline that touch to a rounding (3c22d65739d8992e).** A boss's outline runs from a round of radius 1 into one of 6; their
+  centres stand 5e-13 off where the two are tangent. The closed form reads the touch midway across that and says how far it stands off
+  (`IntersectionCurve::near`). The replacement took only curves with no such distance and gave the pair to the general trace, which
+  cannot certify two walls that touch. A touch's line proved within the approximation tolerance of both walls is
+  now taken as it is, and its edge records how far it stands off them (`line_off`, `Claim::CurveOnSurfaces`): proved of the line as it is
+  stored, over the run it keeps. `near` alone is not enough: it is read before the line's point is rounded in the world, and with the
+  axes at x = 2^23 and one step more than 5 apart it says 9.3e-10 where the line stands 1.9e-9 off (`touching_rounds`). This holds only where the input's two walls
+  touch too, in that one edge: a bore moved until 1e-7 of its opening is left still has two lines 1.5e-3 apart, and they are traced, as are a
+  crossing with a `near` and a touch farther off.
+- **A socket's corner on the lowest point of a ball (22186-inside-round).** The socket's walls stand on the lines where the foot's rounds
+  turn level, so five faces meet at each corner: two walls, two rounds and the ball between them. The socket grows and the ball shrinks about
+  its centre: its lowest point is left in the air, and the ball ends on both walls. The vertex becomes three, with an edge of the ball and
+  each wall between them (`replace/socket_corner.rs`, two of `split.rs`'s splits). Read from the walls' new planes alone: the ball's point
+  in the air of both, each outer corner in the air of the other wall. An outer corner in the other wall's solid is refused, as is an opening
+  so wide that a wall's whole circle on the ball is read (`held_piece`: a closed piece has two ways between the corners). A corner whose ball has its pole there loses the pole's edge; one whose
+  pole lies elsewhere is the same corner. Truth for 22186: the two prisms' closed forms less the round under the grown socket, 2031.6597958.
+- An edge that a vertex split makes now records what a sampled section of it owes; it recorded nothing before.
+- Pin, from its source, not traced on this body: `curved_corner_split` takes four faces only, so these five are left to `close_loop_gaps`, which
+  joins each face's loop where its edges part, on a plane by the section (`plane_section_bridge`). It records no edge at a pole.
+- Tests: scx-offset `touching_rounds` (seam on either round, 0 to 1e-7 off, two walls and an outward move, volume from the outline's integral),
+  `socket_through_rounded_foot` (a square block, two walls, volume worked out apart; a leaning wall that cuts off the other wall's corner is refused); scx-difftest `hollowed_saved_bodies`. All Full clean.
+- retries: none. perf: the faces beside a touch that stands off its walls have fitted pcurves, as those beside any recorded edge, and each such line has
+  two certified gaps a wall; not measured.
+
+**PF8691: a blend made again keeps its two ends apart (`blends.rs`, `restore`).** The flat of a round post, 9 off its axis, has a chamfer
+along its foot whose two ends both run out on the round wall. Moved, the new end edges were matched to the old ones by the wall alone, so
+each was both. With a small round on one end, the edge that round goes back on then read as the old edge at the other end, one that was never
+blended, and the round was refused `NoEdge`. Two end edges on one face are now told apart by which support's rail comes before them round the
+blend, read with the body on one side. Test: `direct::meet::a_chamfer_with_both_ends_on_one_wall_keeps_them_apart`. The row's own body needs
+PR #398's third layer, which is not on this base; with both together, flats at 9 and 8 moved by 0.2 either way give the volume of the part
+made there afresh. Still open on that PR: a flat moved out from 7 or nearer, where the chamfer first reaches the wall beside the post's side
+round, gets the far end's small round there too (1.5e-4 of volume too little).
