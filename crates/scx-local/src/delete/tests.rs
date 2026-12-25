@@ -1859,3 +1859,52 @@ fn bezier2(points: &[[f64; 2]]) -> Curve2 {
         NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
     ))
 }
+
+/// A net of part of a turn has room past each end for half the rest of the turn, or up to an end
+/// piece of 170 degrees where that is less; a whole turn has none, and a flat net does not turn.
+#[test]
+fn a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn() {
+    use core::f64::consts::TAU;
+    let wall = Surface::Cylinder(Cylinder::new(upright(), mm(5.0), Sense::Forward).unwrap());
+    // whole quarters, a piece each: the 170 degrees halved between the ends of the one piece, an
+    // end piece's own 80, half the rest of the turn, and none
+    for (quarters, want) in [(1.0, 40.0_f64), (2.0, 80.0), (3.0, 45.0), (4.0, 0.0)] {
+        // `u` is a length along the wall
+        let over = Extent2d::from_bounds(0.0, 0.0, 0.25 * quarters * TAU * 5.0, 20.0).unwrap();
+        let net = wall.to_nurbs(&over).unwrap();
+        let s = Surface::Nurbs(Arc::new(net.clone()));
+        let (axis, room) = super::turn_room(&s, &net).unwrap();
+        assert_eq!(axis, ParamAxis::U);
+        if want == 0.0 {
+            assert_eq!(room, [0.0; 2]);
+            continue;
+        }
+        let want = want.to_radians();
+        let d = net.domain();
+        let to = Extent2d::from_bounds(
+            d.min().x - room[0],
+            d.min().y,
+            d.max().x + room[1],
+            d.max().y,
+        );
+        let grown = scx_surface::extend(&s, to.unwrap()).unwrap().surface;
+        let e = grown.domain();
+        let at = |u: f64| {
+            let p = grown.point(Point2::new(u, d.min().y));
+            Vec3::new(p.x, p.y, 0.0)
+        };
+        for (end, own) in [
+            (d.min().x - room[0], d.min().x),
+            (d.max().x + room[1], d.max().x),
+        ] {
+            assert!(e.u.holds(end));
+            let (p, q) = (at(end), at(own));
+            let by = fmath::atan2(p.cross(q).length(), p.dot(q));
+            assert!((by - want).abs() < 1e-9, "{quarters}: {by} for {want}");
+        }
+    }
+    let flat = Surface::Plane(Plane::new(upright()));
+    let flat = flat.to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 4.0, 3.0).unwrap());
+    let flat = flat.unwrap();
+    assert!(super::turn_room(&Surface::Nurbs(Arc::new(flat.clone())), &flat).is_none());
+}

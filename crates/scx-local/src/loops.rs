@@ -129,10 +129,7 @@ pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
         return None;
     };
     let (origin, z, within) = Implicit::planar(s, &net.domain())?.plane()?;
-    if !(within <= tol) {
-        return None;
-    }
-    Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y])
+    (within <= tol).then(|| Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y]))?
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read

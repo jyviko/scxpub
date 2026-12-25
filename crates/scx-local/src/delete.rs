@@ -11048,7 +11048,7 @@ fn can_rewrite_joint(
 /// same parameters ([`scx_surface::extend`]). A side run past by no more than the rounding
 /// [`uses_within`] allows stays where it is: a span that narrow is a pole of the net. `None`
 /// for any other surface, or where the net is not continued so.
-fn continued_to_uses(loops: &[scx_brep::LoopRecord], own: &Surface) -> Option<Surface> {
+fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
     let Surface::Nurbs(n) = own else {
         return None;
     };
@@ -11269,7 +11269,7 @@ fn turn_room(s: &Surface, n: &scx_nurbs_surface::NurbsSurface<3>) -> Option<(Par
     let on = |end: f64, inner: f64| {
         let (arc, half) = (angle(end, inner), angle(0.5 * (end + inner), inner));
         let by = rest.min(share * (WIDEST_PIECE - arc));
-        if !(by > 0.0) {
+        if by <= 0.0 {
             return 0.0;
         }
         // 1 / tan(half the angle) is `m / u + c` at `u` piece lengths from the inner end

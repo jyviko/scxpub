@@ -161623,3 +161623,30 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
 - **Tests.** `acid_shells::a_drum_s_bores_of_nets_are_shelled_as_their_own_faces_are` (two and three bores), `a_net_that_closes_smoothly_is_not_grown_past_its_seam`, `a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period`, `a_box_round_the_whole_of_a_skewed_net_holds_nothing`,
   `a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease`,
   `a_net_of_a_cylinder_or_a_plane_gives_the_frame_it_would`; the ring is the lab's.
+### PF8819 as built (2026-12-25): a rim's rounds come off faces that are nets
+- **Case.** Acid test 7 with its rounds, every face a net, geometry promotion off, Sample: the shell refused, first `WallTooThin`, then
+  `MixedLoops`. With its own faces it builds (PF7688).
+- **The rounds are asked for** (`scx_offset::drop`, `rules_net`). A round held as a net is a revolution turned along `u`; an edge whose pcurve holds `v`
+  runs along it, as a torus's parallel does. Without that reading its end on the next round's side was not taken for a rail.
+- **The band** (`scx_local::delete`, `band_try`). Four things stood in the way on nets:
+  - *The cap.* Where a side takes several stretches the cap had to be a `Surface::Plane`, for the region gate. It may be a flat net too: `loops::flat_net` reads the
+    plane its control points lie in, within the tolerance, and `plane_region_loops` reads the loop along that plane's normal. The net stays the
+    face's surface.
+  - *The side's continuation.* `continue_nurbs` grows a net by twice its size each way, as the pin does. A hole's wall of most of a turn has no such room: an end
+    piece's weights do not stay positive past a half turn, `extend` refused, and the wall was left short of the cap along its rulings too. `turn_room` now stops
+    the turn at half of what is left of it, or at an end piece of 170 degrees.
+  - *Stretches apart.* Two stretches of one net's section were asked to have boxes apart, which a cone's round the rim never have. They must
+    share no parameters of the section; crossings are left to the region gate, which refuses any on the cap once built.
+  - *What the face keeps.* The whole continuation of a cone's net runs through its apex, and the shell's offset of it is not certified (`Uncertified`). A continued
+    net now keeps only as much as its face uses (`continued_to_uses`); its pcurves are fitted again on it.
+- **Built now:** `rounds_nurbs` 202861.597289 and `rounds_pocket_nurbs` 288338.050208, solidcore's volumes to 1e-6, with its counts of faces, edges and vertices.
+- **By wall, Sample, the nets against the body's own faces:** 0.6: 61145.823946 both; 1: 101795.749226 both; 2: 202861.597289 both; 3: 302901.818804 both; 2 with a
+  hole's seam in its arc: 202861.597289 both (42 faces for 41). Before, every net body there was refused. 0.4, under the rounds' radius, is refused with either
+  (`FacesUndecided`), as before. The bodies with their own faces are the same as before to the last digit, at the same work.
+- **Under Prove** the lab's body of nets has the same volume at wall 2, and its Full check leaves 6 decisions undecided (none with its own faces). The same cone made in the test, from plain
+  blends, checks clean under Prove as nets, before the shell, after the rounds come off, and shelled. What the 6 are was not looked at.
+- **The pin** takes no round off (PF7688 as built); it mates the collapsed rounds' neighbours across them. The source of the cavity is the same body.
+- **Open.** Drums of nets with holes through the rim: with their sharp edges some refuse `FacesUndecided` (`Ceiling`) or `LoopCrossesItself`, by where the holes stand
+  to the drum's seam, and then with rounds too. The rounds come off all of them.
+- **Tests.** `rim_through_holes::a_rim_s_rounds_come_off_faces_that_are_nets`, `stretches_that_would_cross_on_a_flat_net_are_refused`, the cone with one hole as nets;
+  `a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn`; the lab holds acid-7 itself.
