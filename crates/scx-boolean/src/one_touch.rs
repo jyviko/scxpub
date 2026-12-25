@@ -9,25 +9,30 @@
 //! two points with an edge between them. The next Boolean then read a wall 1.6e-11 mm thick along
 //! that edge and refused the body.
 //!
-//! **The proof.** Take `u` along the edges, `w` across, in the direction their curvatures differ, and `v`
-//! square to both. As long as each edge goes on along `u`, the two at one place `x` along it differ by
-//! `f(x) w + g(x) v`, and a function whose second derivative is at most `k` in size stays within
-//! `k L^2 / 8` of the straight run between its values at the two hits, `L` apart. The two are one touch
-//! where all of this is shown:
+//! **The rule.** The two contacts give way to one, at a representative: the middle of the two places on
+//! each curve. It stands for both only where all of this is shown, with either curve read over the
+//! other's stretch as well (so the operands' order does not matter), and what is not shown stays two:
 //!
-//! - **Nothing meets between them.** `f` has one sign at both hits and is more than its `k L^2 / 8` there,
-//!   so it keeps that sign. Two edges that cross at a hit have no gap there: two crossings stay two,
-//!   however shallow the dip between them (two circles that overlap by a zone cross 0.015 mm apart, and
-//!   the build needs both).
-//! - **They are near all the way.** `f` and `g` together stay within the contacts' reach over the whole
-//!   stretch. Near only about each hit and apart in between, as an arc and a chord of it can be, they are
-//!   near twice.
-//! - **One event.** Where the edges bend away from each other (`f f'' > 0`), `f f''` is more than
-//!   `|g g''|`, so the squared distance is strictly convex and they are nearest once. Where they bend
-//!   toward each other they overlap in `w`, and the claim is less: not that one place is the nearest
-//!   (between the two hits they stand farthest apart), but that both hits lie in one unbroken stretch
-//!   within the reach, no deeper than it, with no meeting between them. A contact says two edges are
-//!   within the reach at a place, and one says it for that stretch. The bore's rims are this case.
+//! - **A bounded move.** Each contact's point on each curve is within the contacts' reach of the
+//!   representative's point on it, and the representative's two points are within it of each other: the
+//!   merge would join either contact with it. However alike a longer stretch is, its two ends are two.
+//! - **Nothing meets between them.** Take `u` along the edges, `w` across, in the direction their
+//!   curvatures differ, and `v` square to both. As long as each edge goes on along `u`, the two at one
+//!   place `x` along it differ by `h(x) = f(x) w + g(x) v`, and a function whose second derivative is at
+//!   most `k` in size stays within `k L^2 / 8` of the straight run between its values at the two hits, `L`
+//!   apart. `f` has one sign at both hits and is more than its `k L^2 / 8` there, so it keeps that sign.
+//!   Two edges that cross at a hit have no gap there: two crossings stay two, however shallow the dip
+//!   between them (two circles that overlap by a zone cross 0.015 mm apart, and the build needs both).
+//!   Nor is there a crossing recorded between them.
+//! - **They are near all the way.** `f` and `g` together stay within the reach over the whole stretch.
+//! - **No second nearest place.** The squared distance of `a` at `x` and `b` at `y` is
+//!   `F = (x - y)^2 + |h|^2`, `h` the difference of their heights. Where the edges bend away from each other
+//!   (`h.h'' > 0`) `F` is shown strictly convex over the stretch: one nearest pair. Its second derivative
+//!   along `(1 + d, 1)` is at least `2 (h.h'' - 2 m d + (1 - m) d^2)` with `m >= |h| |a''|`, so
+//!   `h.h'' > m^2 / (1 - m)` does. Where they overlap, bending toward each other, `|h'|^2 + h.h'' < 0`
+//!   at every pair: along `(1, 1)` `F` bends down, so no pair of the stretch, its two ends included, is a
+//!   nearest one, and none is lost. Both contacts are then of the overlap's one deep stretch. The bore's
+//!   rims are this case. Where neither is shown, two nearest places can stand there, and stay two.
 //!
 //! Two edges running along each other have no sign of `f''`, and keep both ends.
 //!
@@ -45,7 +50,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use crate::contact::{Contact, On, Refusal, Sampling};
+use crate::contact::{Contact, Member, On, Refusal, Sampling};
 use crate::error::BooleanError;
 use crate::geom::{Operands, Side, recorded};
 use crate::one_crossing::curve_of;
@@ -65,20 +70,24 @@ fn touch(ops: Operands<'_>, c: &Contact) -> Option<([EdgeId; 2], [f64; 2])> {
     inside.then_some(([a, b], [ta, tb]))
 }
 
-/// `contacts` with each touch of two edges kept once (see the module): the contact whose two
-/// members are nearest each other, the first of equals, owing what either did.
+/// `contacts` with two places of one touch of two edges made one contact at their
+/// representative (see the module), owing what either did. A contact stands for two at most.
 pub(crate) fn without_twin_touches(
     ops: Operands<'_>,
     mut contacts: Vec<Contact>,
     sampling: &mut Sampling,
 ) -> Result<Vec<Contact>, BooleanError> {
-    // perf: the edges' curvatures are enclosed only where two tangent contacts of one pair of
-    // edges stand farther apart than the merge joins.
-    let touches: Vec<_> = contacts.iter().map(|c| touch(ops, c)).collect();
-    let apart = |c: &Contact| {
-        let [a, b] = c.members;
-        a.point.distance(b.point)
-    };
+    // perf: one pass over the contacts; the pairs are of tangent contacts of two edges only, and
+    // the edges' curvatures are enclosed only where two of one pair of edges stand past the
+    // merge's reach and within twice it.
+    let touches: Vec<_> = contacts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| touch(ops, c).map(|(edges, at)| (i, edges, at)))
+        .collect();
+    if touches.len() < 2 {
+        return Ok(contacts);
+    }
     // Whether either edge is held as a fitted curve.
     let fitted = |edges: &[EdgeId; 2]| {
         Side::BOTH.into_iter().zip(edges).any(|(s, &e)| {
@@ -96,27 +105,41 @@ pub(crate) fn without_twin_touches(
         };
         Side::BOTH.into_iter().zip(edges).flat_map(of).collect()
     };
-    let mut gone = vec![false; contacts.len()];
-    let mut owing: Vec<(usize, usize)> = Vec::new();
-    for (j, (c, of)) in contacts.iter().zip(&touches).enumerate() {
-        let Some((edges, at)) = of else { continue };
-        for (i, (d, other)) in contacts.iter().zip(&touches).enumerate().take(j) {
-            let Some((theirs, near)) = other else {
+    // Whether a contact of the two edges that is no touch stands between two places on either.
+    let between = |edges: [EdgeId; 2], [p, q]: [[f64; 2]; 2]| {
+        contacts.iter().any(|c| {
+            let [On::Edge { edge: a, t: ta }, On::Edge { edge: b, t: tb }] =
+                c.members.map(|m| m.on)
+            else {
+                return false;
+            };
+            let in_it = |t: f64, s: f64, e: f64| s.min(e) < t && t < s.max(e);
+            [a, b] == edges
+                && touch(ops, c).is_none()
+                && (in_it(ta, p[0], q[0]) || in_it(tb, p[1], q[1]))
+        })
+    };
+    let mut done = vec![false; touches.len()];
+    let mut joined: Vec<(usize, usize, Contact)> = Vec::new();
+    for (n, &(j, edges, at)) in touches.iter().enumerate() {
+        for (m, &(i, theirs, near)) in touches.iter().enumerate().take(n) {
+            let free = |k: usize| done.get(k) == Some(&false);
+            let (Some(c), Some(d)) = (contacts.get(j), contacts.get(i)) else {
                 continue;
             };
-            let kept = |k: usize| gone.get(k) == Some(&false);
             let reach = c.reach.min(d.reach);
-            if theirs != edges
-                || !kept(i)
-                || !kept(j)
-                || c.mid().distance(d.mid()) <= reach
-                || !one_touch(ops, *edges, [*near, *at], reach)
-            {
+            if theirs != edges || !free(m) || !free(n) || c.mid().distance(d.mid()) <= reach {
+                continue;
+            }
+            let Some(members) = one_touch(ops, edges, [near, at], reach) else {
+                continue;
+            };
+            if between(edges, [near, at]) {
                 continue;
             }
             // Of exact edges proved, in every mode. Of a fitted one the Prove arm answers no, and the
             // two contacts stay two; the sampled arm takes the curve as held.
-            let held = fitted(edges);
+            let held = fitted(&edges);
             let one = sampling.proofs().fork_decision_when(
                 DecisionSite::OneTouchHeld,
                 &mut (),
@@ -125,24 +148,34 @@ pub(crate) fn without_twin_touches(
                 |(), ()| Ok::<_, Refusal>(!held),
                 |(), l, ()| sampled::touch_as_held(l),
             );
-            if !sampling.keep(one, || faces(edges))? {
+            if !sampling.keep(one, || faces(&edges))? {
                 continue;
             }
-            let (keep, drop) = if apart(c) < apart(d) { (j, i) } else { (i, j) };
-            if let Some(g) = gone.get_mut(drop) {
-                *g = true;
+            for k in [m, n] {
+                if let Some(x) = done.get_mut(k) {
+                    *x = true;
+                }
             }
-            owing.push((keep, drop));
+            let ([a, b], [x, y]) = (c.sampled, d.sampled);
+            let one = Contact {
+                members,
+                reach,
+                sampled: [a.or(x), b.or(y)],
+                ..*d
+            };
+            joined.push((i, j, one));
         }
     }
-    for (keep, drop) in owing {
-        let Some(theirs) = contacts.get(drop).map(|c| c.sampled) else {
-            continue;
-        };
-        if let Some(c) = contacts.get_mut(keep) {
-            for (mine, other) in c.sampled.iter_mut().zip(theirs) {
-                *mine = mine.or(other);
-            }
+    if joined.is_empty() {
+        return Ok(contacts);
+    }
+    let mut gone = vec![false; contacts.len()];
+    for (i, j, one) in joined {
+        if let Some(c) = contacts.get_mut(i) {
+            *c = one;
+        }
+        if let Some(g) = gone.get_mut(j) {
+            *g = true;
         }
     }
     let mut gone = gone.into_iter();
@@ -150,13 +183,34 @@ pub(crate) fn without_twin_touches(
     Ok(contacts)
 }
 
-/// Whether edge `a` of `ops.a` and `b` of `ops.b` are proved to touch once over the stretch between
-/// the two parameter pairs `at`, near each other within `reach` all along it (see the module).
-fn one_touch(ops: Operands<'_>, [a, b]: [EdgeId; 2], [p, q]: [[f64; 2]; 2], reach: f64) -> bool {
-    let (Some(ca), Some(cb)) = (curve_of(ops.a, a), curve_of(ops.b, b)) else {
-        return false;
+/// The representative of two contacts of edge `a` of `ops.a` and `b` of `ops.b`, at the parameter
+/// pairs `at`, where they are proved one touch (see the module).
+fn one_touch(
+    ops: Operands<'_>,
+    [a, b]: [EdgeId; 2],
+    [p, q]: [[f64; 2]; 2],
+    reach: f64,
+) -> Option<[Member; 2]> {
+    let (ca, cb) = (curve_of(ops.a, a)?, curve_of(ops.b, b)?);
+    let [s, t] = one_place(ca, [p[0], q[0]], cb, [p[1], q[1]], reach)?;
+    let on = |edge: EdgeId, c: &Curve, t: f64| Member {
+        on: On::Edge { edge, t },
+        point: c.point(t),
     };
-    curves_touch_once(ca, [p[0], q[0]], cb, [p[1], q[1]], reach)
+    Some([on(a, ca, s), on(b, cb, t)])
+}
+
+/// [`one_touch`] on the curves, `ta` and `tb` the two places' parameters on each: the
+/// representative's.
+fn one_place(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f64) -> Option<[f64; 2]> {
+    let mid = |[s, t]: [f64; 2]| 0.5 * (s + t);
+    let (s, t) = (mid(ta), mid(tb));
+    let (p, q) = (a.point(s), b.point(t));
+    let moved = p.distance(q) <= reach
+        && ta.iter().all(|&t| a.point(t).distance(p) <= reach)
+        && tb.iter().all(|&t| b.point(t).distance(q) <= reach);
+    // each curve read over the other's stretch
+    (moved && one_event(a, ta, b, tb, reach) && one_event(b, tb, a, ta, reach)).then_some([s, t])
 }
 
 /// A curve over a stretch as two heights, along `w` and along `v`, over its place along `u`,
@@ -169,8 +223,9 @@ struct Heights {
     length: Ivl,
 }
 
-/// [`one_touch`] on the curves, `ta` and `tb` the two places' parameters on each.
-fn curves_touch_once(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f64) -> bool {
+/// Whether `a` and `b` stay near each other over `a`'s stretch between the two places, with no
+/// meeting and no second nearest place in it (see the module).
+fn one_event(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f64) -> bool {
     // Read as far again past either place: the two hits of one place stand a little apart along
     // the edges, and each edge is read over the other's stretch.
     let wide = |[s, t]: [f64; 2]| {
@@ -241,16 +296,28 @@ fn curves_touch_once(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f6
         let k = Ivl::from(k.mag());
         (k * ha.length * ha.length).hi / 8.0
     });
-    let clear = f.iter().all(|x| x.lo > 0.0);
-    let over = f.iter().all(|x| x.hi < 0.0);
-    // the least `|f|` over the stretch, if it keeps its sign, and the most of both
+    // the least `|f|` over the stretch where it keeps its sign, and the most of both
+    let signed = f.iter().all(|x| x.lo > 0.0) || f.iter().all(|x| x.hi < 0.0);
     let low = f[0].mig().min(f[1].mig()) - sag_f;
     let most = |x: [Ivl; 2], sag: f64| x[0].mag().max(x[1].mag()) + sag;
-    let (high_f, high_g) = (most(f, sag_f), most(g, sag_g));
     // the three directions are square to rounding
-    let near = fmath::hypot(high_f, high_g) * (1.0 + 1e-12) <= reach;
-    let once = over || (clear && low * bends[0].lo > high_g * bends[1].mag());
-    bends[0].lo > 0.0 && low > 0.0 && near && once
+    let near = fmath::hypot(most(f, sag_f), most(g, sag_g)) * (1.0 + 1e-12) <= reach;
+    if !(signed && low > 0.0 && near) {
+        return false;
+    }
+    // `h` of `a` at any place of the stretch and `b` at any other: `b` climbs between them.
+    let any = |x: [Ivl; 2], sag: f64, slope: Ivl| {
+        let slip = (Ivl::from(slope.mag()) * Ivl::from(ha.length.mag())).hi;
+        x[0].hull(x[1]) + Ivl::new(-sag, sag) + Ivl::new(-slip, slip)
+    };
+    let h = [any(f, sag_f, slope_w), any(g, sag_g, slope_v)];
+    let bent = h[0] * bends[0] + h[1] * bends[1];
+    let tilt = [ha.slope[0] - hb.slope[0], ha.slope[1] - hb.slope[1]];
+    let size = |x: [Ivl; 2]| (x[0].square() + x[1].square()).sqrt();
+    let m = Ivl::from((size(h) * size(ha.second)).hi);
+    let one_nearest = m.hi < 1.0 && (bent - m.square() / (Ivl::from(1.0) - m)).lo > 0.0;
+    let none_nearest = (tilt[0].square() + tilt[1].square() + bent).hi < 0.0;
+    one_nearest || none_nearest
 }
 
 #[cfg(test)]
@@ -260,7 +327,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::curves_touch_once;
+    use super::one_place;
 
     /// One reach, in mm.
     const REACH: f64 = 1e-5;
@@ -278,6 +345,72 @@ mod tests {
         Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
     }
 
+    /// Whether the two places are one, asked in both orders of the curves and of the places; the
+    /// four agree.
+    fn joined(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2]) -> bool {
+        let back = |[s, t]: [f64; 2]| [t, s];
+        let all = [
+            one_place(a, ta, b, tb, REACH).is_some(),
+            one_place(b, tb, a, ta, REACH).is_some(),
+            one_place(a, back(ta), b, back(tb), REACH).is_some(),
+            one_place(b, back(tb), a, back(ta), REACH).is_some(),
+        ];
+        assert_eq!(all, [all[0]; 4], "{ta:?} {tb:?}");
+        all[0]
+    }
+
+    /// The line `x`, `z` along y.
+    fn along_y(x: f64, z: f64) -> Curve {
+        let from = Point3::new(x, 0.0, z);
+        Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap())
+    }
+
+    /// The unit circle `(b sin t, c sin t, h - cos t)`, `c^2 = 1 - b^2`, and its y at `t`.
+    fn leaning(b: f64, h: f64) -> (Curve, f64) {
+        let c = (1.0 - b * b).sqrt();
+        let z = Vec3::new(0.0, 0.0, -1.0);
+        let frame = Frame::new(Point3::new(0.0, 0.0, h), z.cross(Vec3::new(b, c, 0.0)), z).unwrap();
+        let round = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        (Curve::Circle(round), c)
+    }
+
+    /// t2's control in 1288W: a circle leaning `b` off the plane over a line, nearest it at two
+    /// places, `t = +-acos((1 - a) / c^2)`, and farthest between them. The common normals are true
+    /// ones, so the two places are two whatever their distance: 3.5e-3 mm apart, and 1.4e-5, where
+    /// the move alone would let them be one.
+    #[test]
+    fn two_nearest_places_stay_two_however_close() {
+        let a: f64 = 6e-6;
+        // t^2 is 2 (a - b^2) to first order
+        for b2 in [0.75 * a, a - 0.5 * (7e-6 * 7e-6)] {
+            let (round, c) = leaning(b2.sqrt(), 1.0 - a);
+            let t = scx_num::fmath::acos((1.0 - a) / (c * c));
+            assert!(t > 6e-6, "{t}");
+            let (on, y) = ([-t, t], c * scx_num::fmath::sin(t));
+            let line = along_y(0.0, 0.0);
+            // nearer than the reach at both, and no farther than between them, to rounding
+            let off = |t: f64, y: f64| round.point(t).distance(line.point(y));
+            assert!(off(t, y) < 1e-5 && off(t, y) <= off(0.0, 0.0) + 1e-15);
+            assert!(!joined(&round, on, &line, [-y, y]), "{b2}");
+        }
+    }
+
+    /// t2's second control in 1288W: two radial feet of one circle and a line, taken with the
+    /// circle first and refused with the line first, whose own stretch leaves the reach
+    /// (10.03e-6 at y = 0.1). Not shown on both stretches, so two in either order.
+    #[test]
+    fn the_order_of_the_operands_does_not_matter() {
+        let h = 0.99_f64.sqrt() - 10.03e-6;
+        let (round, _) = leaning(0.0, h);
+        let ys = [0.1, 0.100_015];
+        let on = ys.map(|y: f64| scx_num::fmath::atan2(y, h));
+        let line = along_y(0.0, 0.0);
+        for (t, y) in on.into_iter().zip(ys) {
+            assert!(round.point(t).distance(line.point(y)) < REACH);
+        }
+        assert!(!joined(&round, on, &line, ys));
+    }
+
     /// An arc below its chord line, 9e-6 from it at 0.003 mm either way and 1.35e-5 in the middle,
     /// past the reach of 1e-5: the two are near twice, not once (t2's control on PF8742). So are
     /// two that bend apart and pass the reach at the hits, and two that stand apart sideways,
@@ -285,27 +418,23 @@ mod tests {
     /// beside it is one touch still.
     #[test]
     fn two_curves_near_twice_or_apart_sideways_are_no_one_touch() {
-        let line = |x: f64| {
-            let from = Point3::new(x, 0.0, 0.0);
-            Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap())
-        };
         let once = |round: &Curve, x: f64, ends: [f64; 2]| {
             let way = round.point(1e-3).y.signum();
             let on = ends.map(|y| way * scx_num::fmath::asin(y));
-            let line = line(x);
-            let one = curves_touch_once(round, on, &line, ends, REACH);
-            let other = curves_touch_once(&line, ends, round, on, REACH);
-            assert_eq!(one, other, "{x} {ends:?}");
-            one
+            joined(round, on, &along_y(x, 0.0), ends)
         };
         let wide = [-0.003, 0.003];
         for ends in [wide, [0.003, -0.003]] {
             assert!(!once(&circle(1.0, true, -1.35e-5), 0.0, ends));
             assert!(!once(&circle(1.0, false, 1.35e-5), 0.0, ends));
             assert!(!once(&circle(1.0, true, 9e-6), 0.0, ends));
-            // the same places no deeper than the reach in the middle are one overlap
-            assert!(once(&circle(1.0, true, -9.5e-6), 0.0, ends));
+            // near all the way, and still 600 reaches apart
+            assert!(!once(&circle(1.0, true, -9.5e-6), 0.0, ends));
         }
+        assert!(once(&circle(1.0, true, -9.5e-6), 0.0, [-7e-6, 7e-6]));
+        // each contact moves by half the stretch, no farther than the reach
+        assert!(once(&circle(1.0, true, 3.3e-7), 0.0, [-9.9e-6, 9.9e-6]));
+        assert!(!once(&circle(1.0, true, 3.3e-7), 0.0, [-1.01e-5, 1.01e-5]));
         let short = [0.0, 1.5e-5];
         for x in [1.2e-5, -1.2e-5] {
             assert!(!once(&circle(1.0, true, 3.3e-7), x, short));
@@ -332,39 +461,22 @@ mod tests {
                 let round = circle(r, above, up * off);
                 for ends in [[0.0, s], [s, 0.0], [-0.5 * s, 0.5 * s]] {
                     let on = ends.map(at);
-                    assert!(
-                        curves_touch_once(&round, on, &line, ends, REACH),
-                        "{r} {off}"
-                    );
-                    assert!(
-                        curves_touch_once(&line, ends, &round, on, REACH),
-                        "{r} {off}"
-                    );
+                    assert!(joined(&round, on, &line, ends), "{r} {off}");
                     let beside = ends.map(|y| y + 1e-7);
-                    assert!(
-                        curves_touch_once(&round, on, &line, beside, REACH),
-                        "{r} {off}"
-                    );
+                    assert!(joined(&round, on, &line, beside), "{r} {off}");
                 }
             }
-            for deep in [1e-7, 1e-5] {
+            for deep in [1e-11, 1e-7, 1e-5] {
                 let round = circle(r, above, -up * deep);
                 let cross = (2.0 * r * deep).sqrt();
                 for ends in [[-cross, cross], [0.0, cross], [cross, 0.0]] {
                     let on = ends.map(at);
-                    assert!(
-                        !curves_touch_once(&round, on, &line, ends, REACH),
-                        "{r} {deep}"
-                    );
-                    assert!(
-                        !curves_touch_once(&line, ends, &round, on, REACH),
-                        "{r} {deep}"
-                    );
+                    assert!(!joined(&round, on, &line, ends), "{r} {deep}");
                 }
             }
             let round = circle(r, above, 0.0);
             let on = [0.0, at(s)];
-            assert!(!curves_touch_once(&round, on, &round, on, REACH), "{r}");
+            assert!(!joined(&round, on, &round, on), "{r}");
         }
     }
 }
