@@ -1052,10 +1052,30 @@ fn the_crease_is_born_where_the_ball_first_folds() {
     creased(16.0, 1.2315, 1.2315, 7512.57335);
 }
 
-/// Toward the largest ball that stands at the corner, 1.049 at half 16.5. At 0.9 the round is
-/// cut; at 0.95 its crease is not on the net to the tolerance, and it is refused by name.
+/// Toward the largest ball that stands at the corner, 1.0503 at half 16.5 and 1.2732 at 16.25
+/// (`(25 - sqrt 2 half) / (3 - sqrt 2)`), the centre bends ever more sharply on the diagonal and
+/// the crease reaches almost from foot to foot (row `PF8731`). Read through too few stations, or
+/// with another ball's cover told by a derivative's sign, sound creases were refused from 0.95 on.
+/// The volumes are the integral's over the round cut at the plane.
 #[test]
-fn a_crease_the_net_does_not_carry_is_refused_with_a_size_that_builds() {
-    creased(16.5, 0.9, 0.9, 6974.11928);
-    refused_with_a_size_that_builds(16.5, 0.95);
+fn a_crease_near_the_largest_ball_that_stands_is_cut() {
+    for (half, r, truth) in [
+        (16.25, 1.2, 7221.19446),
+        (16.25, 1.24, 7211.48211),
+        (16.25, 1.26, 7206.19467),
+        (16.5, 0.9, 6974.11928),
+        (16.5, 0.95, 6965.73200),
+        (16.5, 1.04, 6947.52899),
+    ] {
+        creased(half, r, r, truth);
+    }
+}
+
+/// Just under that size the crease is not on the net to the tolerance; past it no ball stands on
+/// the diagonal and the rounds of the two sides meet round a neck (row `PF7132`). Both are refused
+/// by name, with a smaller size that builds.
+#[test]
+fn a_ball_at_or_past_the_largest_that_stands_is_refused_with_a_size_that_builds() {
+    refused_with_a_size_that_builds(16.25, 1.27);
+    refused_with_a_size_that_builds(16.25, 1.3);
 }
