@@ -12,7 +12,11 @@ use scx_brep::op::Cx;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
-use super::{Part, WriteError, WriteOptions, Written, product_name, r, reached, refs, s, write};
+use super::pmi::first;
+use super::{
+    Part, Plan, WriteError, WriteOptions, Written, plan, plan_with, product_name, r, reached, refs,
+    s, write, write_with,
+};
 use crate::external::join::walked;
 use crate::external::{ExternalFile, Location, device};
 use crate::pmi::Pmi;
@@ -185,10 +189,32 @@ pub struct Files {
     pub parts: Vec<PartFile>,
 }
 
+/// What [`write_files`] takes and leaves out ([`plan_files`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct FilesPlan {
+    /// The structure file's.
+    pub structure: Plan,
+    /// Each part's file's, in the order of [`Files::parts`].
+    pub parts: Vec<PartPlan>,
+}
+
+/// What the file of one part takes and leaves out.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PartPlan {
+    /// The part's index in the list of parts.
+    pub part: usize,
+    /// The plan of its file, where the part is index 0, as in [`PartFile::written`].
+    pub plan: Plan,
+}
+
 /// Writes the part tree under `root` as a structure file and one file per part with bodies,
 /// named by `names`. What a part has on its bodies (names, colours, layers, materials, PMI,
 /// validation properties) is in its own file, and `opts` holds for every file; the
-/// `FILE_NAME` record's name is each file's own.
+/// `FILE_NAME` record's name is each file's own. So is the edition where `opts` names none
+/// ([`EditionChoice`](super::EditionChoice)): the lowest that holds what is in that file. What is
+/// left out is in [`Written::omitted`] of the file it would be in; [`plan_files`] gives it before.
 ///
 /// # Errors
 ///
@@ -201,56 +227,119 @@ pub fn write_files(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Files, WriteError> {
-    if root >= parts.len() {
-        return Err(WriteError::Nothing);
-    }
-    let reach = reached(parts, root)?;
-    let mut taken = Taken::default();
-    let mut plain = |from: &str, name: &str| is_file(name) && taken.insert(from, name);
-    if !plain("", &names.structure) {
-        return Err(WriteError::FileName { part: None });
-    }
-    let from = split(&names.structure).0;
-    let mut external: BTreeMap<usize, &str> = BTreeMap::new();
-    for (pi, p) in parts.iter().enumerate() {
-        let faces = p.bodies.iter().any(|b| b.body.faces().len() > 0);
-        if !faces || reach.get(pi) != Some(&true) {
-            continue;
-        }
-        let name = names.parts.get(pi).map_or("", String::as_str);
-        if !plain(from, name) {
-            return Err(WriteError::FileName { part: Some(pi) });
-        }
-        external.insert(pi, name);
-    }
-    if external.is_empty() {
-        return Err(WriteError::Nothing);
-    }
-    let mut files = Vec::with_capacity(external.len());
-    for (&pi, &name) in &external {
-        let Some(p) = parts.get(pi) else { continue };
-        let alone = Part {
-            children: Vec::new(),
-            ..p.clone()
-        };
-        let mut own = opts.clone().named(name);
-        own.face_names.retain(|n| n.part == pi);
-        for n in &mut own.face_names {
-            n.part = 0;
-        }
-        let written = write(&[alone], 0, &own, cx).map_err(|e| of_part(e, pi))?;
+    let split = Split::new(parts, root, names, opts)?;
+    let mut files = Vec::with_capacity(split.external.len());
+    for (&part, &name) in &split.external {
+        let (alone, own) = split.alone(part, name);
+        let written = write(&alone, 0, &own, cx).map_err(|e| of_part(e, part))?;
         files.push(PartFile {
-            part: pi,
+            part,
             name: name.to_owned(),
             written,
         });
     }
-    // A part with no file keeps what it has, so that a fault in it is refused as `write` does.
-    let bare: Vec<Part<'_>> = parts
-        .iter()
-        .enumerate()
-        .map(|(pi, p)| {
-            if external.contains_key(&pi) {
+    let (bare, own) = split.structure();
+    Ok(Files {
+        structure: write_with(&bare, root, &split.external, &own, &first, cx)?,
+        parts: files,
+    })
+}
+
+/// What [`write_files`] with the same input and options takes and leaves out, and no file: for a
+/// caller to show before anything is saved.
+///
+/// # Errors
+///
+/// As [`write_files`].
+pub fn plan_files(
+    parts: &[Part<'_>],
+    root: usize,
+    names: &FileNames,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<FilesPlan, WriteError> {
+    let split = Split::new(parts, root, names, opts)?;
+    let mut plans = Vec::with_capacity(split.external.len());
+    for (&part, &name) in &split.external {
+        let (alone, own) = split.alone(part, name);
+        let plan = plan(&alone, 0, &own, cx).map_err(|e| of_part(e, part))?;
+        plans.push(PartPlan { part, plan });
+    }
+    let (bare, own) = split.structure();
+    Ok(FilesPlan {
+        structure: plan_with(&bare, root, &split.external, &own, cx)?,
+        parts: plans,
+    })
+}
+
+/// An assembly as the files [`write_files`] gives.
+struct Split<'a, 'b> {
+    parts: &'b [Part<'a>],
+    names: &'b FileNames,
+    opts: &'b WriteOptions,
+    /// The parts with a file, and its name.
+    external: BTreeMap<usize, &'b str>,
+}
+
+impl<'a, 'b> Split<'a, 'b> {
+    fn new(
+        parts: &'b [Part<'a>],
+        root: usize,
+        names: &'b FileNames,
+        opts: &'b WriteOptions,
+    ) -> Result<Self, WriteError> {
+        if root >= parts.len() {
+            return Err(WriteError::Nothing);
+        }
+        let reach = reached(parts, root)?;
+        let mut taken = Taken::default();
+        let mut plain = |from: &str, name: &str| is_file(name) && taken.insert(from, name);
+        if !plain("", &names.structure) {
+            return Err(WriteError::FileName { part: None });
+        }
+        let from = split(&names.structure).0;
+        let mut external = BTreeMap::new();
+        for (pi, p) in parts.iter().enumerate() {
+            let faces = p.bodies.iter().any(|b| b.body.faces().len() > 0);
+            if !faces || reach.get(pi) != Some(&true) {
+                continue;
+            }
+            let name = names.parts.get(pi).map_or("", String::as_str);
+            if !plain(from, name) {
+                return Err(WriteError::FileName { part: Some(pi) });
+            }
+            external.insert(pi, name);
+        }
+        if external.is_empty() {
+            return Err(WriteError::Nothing);
+        }
+        Ok(Self {
+            parts,
+            names,
+            opts,
+            external,
+        })
+    }
+
+    /// The part `pi` alone, as its file `name` has it, and that file's options.
+    fn alone(&self, pi: usize, name: &str) -> (Vec<Part<'a>>, WriteOptions) {
+        let alone = self.parts.get(pi).map(|p| Part {
+            children: Vec::new(),
+            ..p.clone()
+        });
+        let mut own = self.opts.clone().named(name);
+        own.face_names.retain(|n| n.part == pi);
+        for n in &mut own.face_names {
+            n.part = 0;
+        }
+        (alone.into_iter().collect(), own)
+    }
+
+    /// The parts as the structure file has them, and its options.
+    fn structure(&self) -> (Vec<Part<'a>>, WriteOptions) {
+        // A part with no file keeps what it has, so that a fault in it is refused as `write` does.
+        let bare = self.parts.iter().enumerate().map(|(pi, p)| {
+            if self.external.contains_key(&pi) {
                 Part {
                     bodies: Vec::new(),
                     pmi: Pmi::default(),
@@ -259,14 +348,11 @@ pub fn write_files(
             } else {
                 p.clone()
             }
-        })
-        .collect();
-    let mut own = opts.clone().named(&names.structure);
-    own.face_names.clear();
-    Ok(Files {
-        structure: super::write_with(&bare, root, &external, &own, &super::pmi::first, cx)?,
-        parts: files,
-    })
+        });
+        let mut own = self.opts.clone().named(&self.names.structure);
+        own.face_names.clear();
+        (bare.collect(), own)
+    }
 }
 
 /// The fault `e` of a part written alone, as part `pi`'s.

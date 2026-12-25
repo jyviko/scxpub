@@ -19,7 +19,9 @@
 //!   components of its own takes only the bodies of the file's product, not its components, for
 //!   the same reason.
 //! - **Of several files of one part that were read, one**: the first that says it is the part's
-//!   shape ([`ExternalFile::defines_shape`]), else the first.
+//!   shape ([`ExternalFile::defines_shape`]), else the first ([`JoinWarning::NotTheShape`] where
+//!   another is said to be). Each other one with the same claim is said
+//!   ([`JoinWarning::AlsoRead`]).
 //!
 //! What cannot be joined is left out and said, never the whole assembly: a file that was not
 //! read, files that name each other, more files inside files, or more levels of components across
@@ -109,10 +111,26 @@ pub struct JoinedBody {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum JoinWarning {
-    /// None of the files that define the part was read: it is in the assembly with no body.
+    /// None of the files the part names was read: it is in the assembly with no body.
     Missing {
         /// The part, whose [`Part::external_files`] names them.
         part: In,
+    },
+    /// The file is joined to the part as its shape, but the part says that another, which was not
+    /// read, is: this one may be only about the part.
+    NotTheShape {
+        /// The part.
+        part: In,
+        /// The file joined.
+        file: usize,
+    },
+    /// The part names this file too, with no less claim to be its shape than the one taken. Only
+    /// one file is taken for a part, so this one is not joined to it.
+    AlsoRead {
+        /// The part.
+        part: In,
+        /// The file not joined.
+        file: usize,
     },
     /// The part has bodies in its own file, so the file it names is not joined to it.
     OwnBodies {
@@ -424,6 +442,8 @@ struct Choice {
     root: Option<usize>,
     /// Whether any file the part names is stated to define its shape.
     defined: bool,
+    /// Whether `file` is.
+    defines: bool,
 }
 
 struct Join<'a, W> {
@@ -605,22 +625,30 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         if let Some(&chosen) = self.chosen.get(&at) {
             return chosen;
         }
-        let mut file: Option<(bool, usize)> = None;
+        let mut read: Vec<(bool, usize)> = Vec::new();
         for f in &part.external_files {
             let Some(i) = (self.which)(at.file, f).filter(|i| *i < self.files.len()) else {
                 continue;
             };
-            if file.is_none_or(|(defines, _)| f.defines_shape && !defines) {
-                file = Some((f.defines_shape, i));
+            read.push((f.defines_shape, i));
+        }
+        let first = read.iter().find(|f| f.0).or_else(|| read.first()).copied();
+        let file = first.map(|f| f.1);
+        for &(defines, other) in &read {
+            if first.is_some_and(|(d, i)| d == defines && i != other) {
+                self.say(JoinWarning::AlsoRead {
+                    part: at,
+                    file: other,
+                });
             }
         }
-        let file = file.map(|f| f.1);
         let choice = Choice {
             file,
             root: file
                 .and_then(|f| self.index(f))
                 .and_then(|index| index.root(part)),
             defined: part.external_files.iter().any(|f| f.defines_shape),
+            defines: first.is_some_and(|f| f.0),
         };
         self.chosen.insert(at, choice);
         choice
@@ -651,6 +679,9 @@ impl<'a, W: FnMut(usize, &ExternalFile) -> Option<usize>> Join<'a, W> {
         };
         if bodies {
             return self.say(JoinWarning::OwnBodies { part: at, file });
+        }
+        if choice.defined && !choice.defines {
+            self.say(JoinWarning::NotTheShape { part: at, file });
         }
         if let Some(first) = open.iter().position(|o| o.file == file) {
             // Every name on the way round, this one last.

@@ -71,7 +71,7 @@ use crate::pmi::{On, Pmi};
 
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
-pub use files::{FileNames, Files, PartFile, write_files};
+pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -740,7 +740,18 @@ pub fn plan(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Plan, WriteError> {
-    let out = instances(parts, root, &BTreeMap::new(), opts, &pmi::first, cx)?.0;
+    plan_with(parts, root, &BTreeMap::new(), opts, cx)
+}
+
+/// [`plan`], with the parts of `external` defined by the files it names ([`files`]).
+fn plan_with(
+    parts: &[Part<'_>],
+    root: usize,
+    external: &BTreeMap<usize, &str>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    let out = instances(parts, root, external, opts, &pmi::first, cx)?.0;
     Ok(Plan {
         edition: out.edition,
         needing: out.needing,

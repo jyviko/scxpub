@@ -28,13 +28,15 @@ use scx_p21::{Exchange, parse};
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
 use scx_step::external::{ExternalFile, named};
 use scx_step::material;
-use scx_step::pmi::{self, Datum, Item, On, Pmi, Standard};
+use scx_step::pmi::{self, Datum, Dimension, Item, Measured, On, Pmi, Record, Size, Standard};
 use scx_step::presentation::presentation;
 use scx_step::write::{
-    Body, Child, Colour, FileNames, Files, Material, Part, WriteError, WriteOptions, write,
-    write_files,
+    Body, Child, Colour, FileNames, Files, Material, Omitted, Part, PmiCause, WriteError,
+    WriteOptions, plan_files, write, write_files,
 };
-use scx_step::{Import, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import};
+use scx_step::{
+    Import, ImportWarning, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import,
+};
 use scx_surface::Surface;
 
 type V = [f64; 3];
@@ -223,6 +225,11 @@ fn an_assembly_in_several_files_is_the_one_written_as_one() {
         ["Root-2.stp", "Sub.stp", "Brick_1.stp", "Pin.stp"]
     );
     let read = read_all(&split(&parts, &names), &names);
+    // What names a file is read, so no file holds anything unused.
+    for (name, i) in &read {
+        let unused = |w: &&ImportWarning| matches!(w, ImportWarning::Unused { .. });
+        assert_eq!(i.read.report.warnings.iter().find(unused), None, "{name}");
+    }
     let j = joined(&read);
     assert_eq!(j.warnings, []);
     assert_eq!(j.instances.len(), one.read.products.instances.len());
@@ -290,6 +297,66 @@ fn the_structure_file_has_no_body_and_names_the_files() {
     );
     assert!(named.defines_shape);
     assert!(i.read.products.parts[1].external_files.is_empty());
+}
+
+/// What a part's file leaves out is said before it is written as it is after, and only for that
+/// file; asked to refuse, both name the part by its place in the whole list.
+#[test]
+fn the_plan_of_the_files_is_what_the_write_leaves_out() {
+    let [plate, brick, pin] = solids();
+    let mut parts = assembly(&plate, &brick, &pin);
+    let face = brick.faces().next().unwrap().id();
+    // A size of 0 is none.
+    parts[2].pmi.dimensions.push(Dimension {
+        measured: Measured::Size {
+            size: Size::Thickness,
+            items: vec![On {
+                body: 0,
+                item: Item::Face(face),
+            }],
+        },
+        value: 0.0,
+        limits: None,
+        qualifier: None,
+        datum: None,
+    });
+    let names = FileNames::of_parts("root.stp", &parts);
+    let opts = WriteOptions::default();
+    let f = split(&parts, &names);
+    let planned = run(|cx| plan_files(&parts, 0, &names, &opts, cx)).unwrap();
+
+    let s = (&f.structure, &planned.structure);
+    let files = f.parts.iter().zip(&planned.parts);
+    for (w, p) in files.clone().map(|(w, p)| (&w.written, &p.plan)).chain([s]) {
+        assert_eq!(
+            (w.edition, &w.needing, &w.omitted),
+            (p.edition, &p.needing, &p.omitted)
+        );
+    }
+    let of: Vec<_> = files.map(|(w, p)| (w.part, p.part)).collect();
+    assert_eq!(of, [(0, 0), (2, 2), (3, 3)]);
+    let left: Vec<_> = planned.parts.iter().map(|p| p.plan.omitted.len()).collect();
+    assert_eq!((left, planned.structure.omitted.len()), (vec![0, 2, 0], 0));
+    let cause = PmiCause::NotALength { value: 0.0 };
+    let record = Record::Dimension(0);
+    let entry = Omitted::Pmi {
+        record,
+        cause: cause.clone(),
+    };
+    // It was all of the part's PMI, which is said first.
+    let whole = Omitted::WholePmi { records: 1 };
+    assert_eq!(planned.parts[1].plan.omitted, [(0, whole), (0, entry)]);
+
+    let refuse = opts.refusing_unwritable();
+    let error = WriteError::Pmi {
+        part: 2,
+        record,
+        cause,
+    };
+    let w = run(|cx| write_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
+    assert_eq!(w, error);
+    let p = run(|cx| plan_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
+    assert_eq!(p, error);
 }
 
 /// A file that was not read leaves its part in the assembly, placed and empty.
@@ -766,6 +833,26 @@ fn bodies_and_components_do_not_stand_twice() {
     );
 }
 
+/// Of two files that both say they are the part's shape one is joined, and the other is named.
+#[test]
+fn a_second_file_of_the_parts_shape_is_not_dropped_unsaid() {
+    let mut main = uses("model.stp", 2);
+    main.parts[1]
+        .external_files
+        .extend([external("other.stp", true), external("model.stp", true)]);
+    let j = join_trees(&[
+        ("a.stp", main),
+        ("model.stp", leaf("leaf")),
+        ("other.stp", leaf("leaf")),
+    ]);
+    assert!(j.bodies.len() == 2 && j.bodies.iter().all(|b| b.body.file == 1));
+    let said = JoinWarning::AlsoRead {
+        part: LEAF,
+        file: 2,
+    };
+    assert_eq!(j.warnings, [said]);
+}
+
 /// Of a drawing and a model, both read, the model that says it is the shape is joined.
 #[test]
 fn the_file_that_defines_the_shape_goes_first() {
@@ -781,7 +868,9 @@ fn the_file_that_defines_the_shape_goes_first() {
     ]
     .map(|(name, products)| ReadFile { name, products });
     let from = |j: &Joined| j.bodies.iter().map(|b| b.body.file).collect::<Vec<_>>();
-    assert_eq!(from(&join(&files, 0)), [2, 2]);
+    let j = join(&files, 0);
+    assert_eq!(from(&j), [2, 2]);
+    assert_eq!(j.warnings, []);
     // The caller's own rule is asked once for each file named, however often it is used.
     let mut asked = 0;
     let j = join_with(&files, 0, |from, f| {
@@ -791,6 +880,12 @@ fn the_file_that_defines_the_shape_goes_first() {
     });
     assert_eq!(asked, 2);
     assert_eq!(from(&j), [1, 1]);
+    // The sheet may be no shape of the part's: said, since the model was not read.
+    let said = JoinWarning::NotTheShape {
+        part: LEAF,
+        file: 1,
+    };
+    assert_eq!(j.warnings, [said]);
     // An index past the list is a file not read.
     let j = join_with(&files, 0, |_, _| Some(3));
     assert_eq!(j.warnings, [JoinWarning::Missing { part: LEAF }]);
