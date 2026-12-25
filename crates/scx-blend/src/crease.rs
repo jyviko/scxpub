@@ -7699,7 +7699,7 @@ fn ended_past_side(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
-        if crate::flat::line_of(curve, *interval, tol).is_none() {
+        if line_of(curve, *interval, tol).is_none() {
             continue;
         }
         let mut faces = edge.fins().map(|x| x.face);
