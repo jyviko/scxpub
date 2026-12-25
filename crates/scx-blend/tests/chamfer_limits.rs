@@ -686,7 +686,8 @@ fn the_rim_of_an_ellipse_cut_plate_is_chamfered() {
 /// A notch of half angle `t`, `tan t = 7 / 24`, in a block's side, its walls 5 long and in one or
 /// two pieces, both walls' top edges chamfered `d`. The two run on behind the apex to where they
 /// meet, `d / tan t`: `2 (5 d^2 / 2 + d^3 (24 / 7 + 7 / 24) / 6)` goes.
-/// In either order of the picks.
+/// In either order of the picks. On nets the mitre at the apex may be refused by name; what is built
+/// is the same.
 #[test]
 fn a_notch_s_two_walls_are_chamfered_to_where_they_meet() {
     let wall = |l: f64, s: f64| [12.0 + l * 0.96, s * l * 0.28];
@@ -712,15 +713,23 @@ fn a_notch_s_two_walls_are_chamfered_to_where_they_meet() {
                 tops.push([x, y, 10.0]);
             }
         }
-        let mut picks: Vec<EdgeId> = tops.iter().map(|&p| edge_at(&b, p)).collect();
-        for order in ["as listed", "the other way"] {
-            for d in [0.2, 1.5] {
-                let case = format!("{first} {d} {order}");
-                let o = chamfer(&b, &picks, d).unwrap_or_else(|e| panic!("{case}: {e:?}"));
-                let want = 5.0 * d * d + d * d * d / 3.0 * (24.0 / 7.0 + 7.0 / 24.0);
-                takes(&case, &b, &o, want, 1e-9);
+        let all: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin_of(&b, &all).unwrap().body;
+        for (kind, b) in [("planes", &b), ("nets", &nets)] {
+            let mut picks: Vec<EdgeId> = tops.iter().map(|&p| edge_at(b, p)).collect();
+            for order in ["as listed", "the other way"] {
+                for d in [0.2, 1.5] {
+                    let case = format!("{first} {d} {kind} {order}");
+                    let o = match chamfer(b, &picks, d) {
+                        Ok(o) => o,
+                        Err(InsertError::Mitre { .. }) if kind == "nets" => continue,
+                        Err(e) => panic!("{case}: {e:?}"),
+                    };
+                    let want = 5.0 * d * d + d * d * d / 3.0 * (24.0 / 7.0 + 7.0 / 24.0);
+                    takes(&case, b, &o, want, 1e-9);
+                }
+                picks.reverse();
             }
-            picks.reverse();
         }
     }
 }
