@@ -632,8 +632,9 @@ pub(crate) fn nets(
     Ok(Vec::new())
 }
 
-/// The boxes of the loops of `f` with no asked edge, where it has others: a boss's foot or the
-/// mouth of a hole or pocket.
+/// The boxes of the inner loops of `f` with no asked edge: a boss's foot or the mouth of a hole or
+/// pocket. The outer loop, a record's first, is none of these: an edge asked round a boss's foot
+/// or a basin's rim has it all round.
 fn inner_loops<'a>(
     body: &'a Brep,
     asks: &'a [BlendAsk],
@@ -642,8 +643,7 @@ fn inner_loops<'a>(
     let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     body.face(f)
         .into_iter()
-        .filter(|f| f.loops().count() > 1)
-        .flat_map(scx_brep::Face::loops)
+        .flat_map(|f| f.loops().skip(1))
         .filter(move |l| l.uses().all(|u| !asked(u.edge().id())))
         .filter_map(|l| {
             l.uses()
@@ -654,8 +654,7 @@ fn inner_loops<'a>(
 
 /// Whether the band of the asked line edge `e` may reach a loop inside one of its two faces `on`,
 /// planes facing out along the normals given: the loop's box comes within the band's width
-/// ([`overlap_on`]'s) of the edge's line. A box too large only puts nets on their planes that
-/// could have stayed.
+/// ([`overlap_on`]'s) of the edge, across it and past its ends.
 fn feature_in_band(
     body: &Brep,
     asks: &[BlendAsk],
@@ -663,7 +662,7 @@ fn feature_in_band(
     (on, [a, b]): ([FaceId; 2], [Vec3; 2]),
     tol: f64,
 ) -> Option<bool> {
-    let (at, t, _) = line(body, e, tol)?;
+    let (at, t, len) = line(body, e, tol)?;
     let width = tol
         + match pick_of(asks, e)? {
             Pick::Round(r) => r * half_turn_tan(a, b),
@@ -672,10 +671,11 @@ fn feature_in_band(
     Some([(on[0], a), (on[1], b)].into_iter().any(|(f, n)| {
         let across = n.cross(t);
         inner_loops(body, asks, f).any(|over| {
-            let off = over.corners().map(|p| (p - at).dot(across));
-            let least = off.iter().copied().fold(f64::INFINITY, f64::min);
-            let most = off.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            least < width && most > -width
+            let near = |along: Vec3, [lo, hi]: [f64; 2]| {
+                let at = over.corners().map(|p| (p - at).dot(along));
+                at.iter().any(|&x| x < hi + width) && at.iter().any(|&x| x > lo - width)
+            };
+            near(across, [0.0; 2]) && near(t, [0.0, len])
         })
     }))
 }
