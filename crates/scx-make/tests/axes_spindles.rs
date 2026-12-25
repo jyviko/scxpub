@@ -198,3 +198,16 @@ fn spindles_join_with_a_seam_beside_a_crossing() {
 fn spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle() {
     joined_at([1.0, 2.0, 3.0]);
 }
+
+/// The seams of the x and y spindles both a hair beside one touch, from 9e-5 to 4e-3 mm: where they
+/// cross the third pair's curves the survey leaves two seeds beside the touch, and a walk from a seed
+/// farther off passes one of them on its own way (row PF8658: the second union stalled there). As far
+/// from the touch on its other side too, and with the third seam as near.
+#[test]
+fn spindles_join_with_two_seams_a_hair_beside_one_touch() {
+    joined_at([0.01, 0.01, 0.0]);
+    joined_at([0.01, 0.01, 0.01]);
+    joined_at([0.001, 0.001, 0.0]);
+    joined_at([0.05, 0.05, 0.0]);
+    joined_at([0.01, 359.99, 0.0]);
+}

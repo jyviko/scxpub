@@ -8860,6 +8860,64 @@ mod start_tests {
         )
     }
 
+    /// A walk along the line `y = 0` that comes to a seed set aside beside a found end takes it: the
+    /// seed is on this walk's own curve, and on no end (row PF8658). One an arc already holds still
+    /// stops the walk: the curve would be traced twice.
+    #[test]
+    fn a_walk_takes_a_seed_that_was_only_set_aside() {
+        let s = floor_and_wall([0.0; 3]);
+        let whole = [
+            Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+            Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+        ];
+        for aside in [true, false] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut m = March::new(
+                [&s[0], &s[1]],
+                [&whole[0], &whole[1]],
+                &[],
+                TOL,
+                TOL,
+                None,
+                &mut budget,
+                &stop,
+            );
+            // The start, the seed on the way, and the two ends on the rims.
+            for (x, used, aside) in [
+                (0.3, true, false),
+                (0.6, true, aside),
+                (0.0, false, false),
+                (1.0, false, false),
+            ] {
+                let uv = [Point2::new(x, 0.0); 2];
+                let st = m.state(uv).unwrap();
+                m.seeds.push(SeedRec {
+                    point: st.p,
+                    uv,
+                    rim: m.seed_rim(&st),
+                    end: false,
+                    used,
+                    aside,
+                });
+            }
+            m.by_x = vec![2, 0, 1, 3];
+            let st = m.state([Point2::new(0.3, 0.0); 2]).unwrap();
+            let on = f64::copysign(1.0, frame(&st).unwrap().t.x);
+            let got = m.walk(st, on, Cut::Start, Some(0), None, &[]);
+            if aside {
+                let to = got.unwrap().last().unwrap().verts.last().unwrap().p.x;
+                assert!((to - 1.0).abs() < 1e-9, "{to}");
+                assert!(m.seeds[1].taken() && !m.seeds[1].aside);
+            } else {
+                match got {
+                    Err(SsiError::Stalled { at, .. }) => assert!((at.x - 0.6).abs() < 1e-9),
+                    Err(e) => panic!("{e:?}"),
+                    Ok(_) => panic!("a second arc over a seed an arc holds"),
+                }
+            }
+        }
+    }
+
     /// The line `y = 0` from one start in its middle: it leaves the floor at both ends where no
     /// seed is. Only a march from the pin's start points ends there, on the rim; one seeded at
     /// every crossing, sampled or only read, has lost its curve and refuses (row PF6772).
