@@ -1324,6 +1324,8 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         v_at: 0.0,
         swapped: false,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         net: None,
     };
     let at = super::Heights {
@@ -1627,6 +1629,8 @@ fn a_spent_search_is_not_asked_again() {
         v_at: 0.0,
         swapped: false,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         net: None,
     };
     let at = super::Heights {
@@ -1855,6 +1859,8 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             v_at: 0.0,
             swapped: false,
             off: 0.0,
+            held: 0.0,
+            read: 0.0,
             net: None,
         };
         let at = super::Heights {

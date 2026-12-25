@@ -276,7 +276,9 @@ pub struct IntersectionCurve {
     /// How far the curve as written may stand from either surface over its whole length, proved in
     /// intervals, where the closed form reads that apart from [`near`](Self::near): surfaces at a
     /// small angle meet far from a curve that is on both to a rounding. `None` where it does not:
-    /// `near` bounds this too. It says nothing of a pcurve, which may part from the curve along
+    /// `near` bounds this too. Where it is `near` itself, this distance is all that is proved: the
+    /// section may stand farther off (a line along an extrusion the plane cuts at a slope,
+    /// PF8537). It says nothing of a pcurve, which may part from the curve along
     /// the surface.
     pub on_surfaces: Option<Length>,
     /// The curve's pcurves where the closed form knows them, in the first and the second

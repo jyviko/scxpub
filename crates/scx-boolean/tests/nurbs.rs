@@ -2350,6 +2350,86 @@ fn a_cut_keeps_a_debt_that_states_a_length() {
     }
 }
 
+/// Row PF8537: a wall written as a net and dented by less than the zone crosses a leaning plane
+/// farther from the ideal section than it stands from its cylinder (twice at 60 degrees, near four
+/// times at 75), and the edge states that; along the axis, where only the distance from each face
+/// is proved, it claims no more.
+#[test]
+fn a_dented_wall_states_how_far_a_leaning_plane_crosses_it() {
+    use scx_brep::UseGeom;
+    use scx_num::cert::{Basis, Claim};
+    use scx_nurbs::Approach;
+    let doc = Document::default();
+    let half = 0.5 * doc.resolution().zone().mm();
+    let a = cyl([0.0, 0.0, -8.0], Z, X, 1.0, 16.0, doc);
+    let mut cuts = Vec::new();
+    for tilt in [0.0_f64, 30.0, 60.0, 75.0] {
+        // The block's bottom passes the dent, leaning over by the tilt.
+        let (s, c) = fmath::sin_cos(tilt.to_radians());
+        let o = [-1.0 - 30.0 * c, -30.0, 30.0 * s];
+        cuts.push((Some(tilt), frame(o, [s, 0.0, c], [c, 0.0, -s])));
+    }
+    for x in [-0.8, -0.9] {
+        cuts.push((None, frame([x, -30.0, 30.0], X, [0.0, 0.0, -1.0])));
+    }
+    for (tilt, at) in cuts {
+        let tool = made::block(&at, [mm(60.0); 3], &doc).unwrap().body;
+        for net in [false, true] {
+            let tool = if net {
+                twin(&tool, |_| true)
+            } else {
+                tool.clone()
+            };
+            let body = run(&dented(&a, 0.6 * half), &tool, BooleanOp::Subtract, doc).unwrap();
+            let mut seen = 0;
+            for e in body.edges() {
+                let (EdgeShape::Curve { curve, interval }, Some(r)) = (e.shape(), e.accuracy())
+                else {
+                    continue;
+                };
+                let on: Vec<_> = body
+                    .faces()
+                    .flat_map(|f| f.uses().map(move |u| (f, u)))
+                    .filter(|(_, u)| u.record().edge == e.id())
+                    .collect();
+                let [(f, _), (g, _)] = on[..] else { continue };
+                if f.id() == g.id() {
+                    continue;
+                }
+                let Basis::Certified(cert) = r.basis else {
+                    continue;
+                };
+                // Off each face, and off the crossing of the two faces' tangent planes there.
+                let (mut each, mut far) = (0.0_f64, 0.0_f64);
+                for k in 0..=256 {
+                    let t = interval.min() + interval.length() * f64::from(k) / 256.0;
+                    let [(n, a), (m, b)] = [on[0], on[1]].map(|(f, u)| {
+                        let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                            panic!("no pcurve");
+                        };
+                        let at = image.point(t);
+                        let n = f.surface().normal(at, [Approach::Above; 2]).unwrap();
+                        let n = n.as_vec();
+                        (n, (curve.point(t) - f.surface().point(at)).dot(n))
+                    });
+                    each = each.max(a.abs()).max(b.abs());
+                    let d = (a * a + b * b - 2.0 * a * b * n.dot(m)).max(0.0).sqrt();
+                    far = far.max(d / n.cross(m).length());
+                }
+                let acc = r.acc.length().mm() * 1.001 + 1e-12;
+                let tag = format!("{tilt:?} net {net} {:?}: {each:e} {far:e} {r:?}", e.id());
+                assert!(each <= acc, "{tag}");
+                if tilt.is_some() || cert.claim == Claim::CurveToIntersection {
+                    assert!(far <= acc, "{tag}");
+                }
+                seen += usize::from(each > 1e-6);
+            }
+            // Along the axis a curve may be traced on the net itself, to less than the dent.
+            assert!(seen > 0 || tilt.is_none(), "{tilt:?} net {net}");
+        }
+    }
+}
+
 /// How far `e` is from the crossing of its two faces in `body`, at most, to first order in its
 /// distances from them on their images of it.
 fn off_crossing(body: &Brep, e: scx_brep::EdgeId) -> Option<f64> {

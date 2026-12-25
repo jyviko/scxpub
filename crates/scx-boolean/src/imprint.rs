@@ -780,10 +780,15 @@ fn stated_record(cert: Cert) -> Result<Arc<Recorded>, BooleanError> {
 }
 
 /// What a closed form proves of a curve the section stands within `near` of
-/// ([`scx_ssi::analytic::IntersectionCurve::near`]), by interval arithmetic.
-const fn near_cert(near: Length) -> Cert {
+/// ([`scx_ssi::analytic::IntersectionCurve::near`]), by interval arithmetic: with `faces`, only
+/// that the curve is so near each of them.
+const fn near_cert(near: Length, faces: bool) -> Cert {
     Cert {
-        claim: Claim::CurveToIntersection,
+        claim: if faces {
+            Claim::CurveOnSurfaces
+        } else {
+            Claim::CurveToIntersection
+        },
         bound: near,
         method: Method::Interval,
         reads: Reads::NONE,
@@ -1692,7 +1697,7 @@ impl Build<'_> {
                 None => s
                     .stated
                     .map(|st| st.curve.cert(Reads::NONE))
-                    .or_else(|| (s.near > Length::ZERO).then(|| near_cert(s.near)))
+                    .or_else(|| (s.near > Length::ZERO).then(|| near_cert(s.near, s.near_faces)))
                     .map(stated_record)
                     .transpose()?,
             };
@@ -5321,6 +5326,69 @@ mod next_foot_tests {
         }
         assert!(normals[0].dot(normals[1]) < -0.999, "{normals:?}");
         assert!(normals[0].dot(normals[2]) > 0.999, "{normals:?}");
+    }
+}
+
+#[cfg(test)]
+mod slant_shift_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::Point3;
+
+    /// The figure holds of points taken on a moved plane and a moved wall, and is reached where the
+    /// plane is square to the axis or leans (row PF8537; [`forms_shift`] since row PF8483).
+    #[test]
+    fn a_leaning_plane_moves_its_ellipse_by_no_more() {
+        let (axis, r) = (Vec3::new(0.0, 0.0, 1.0), 1.0_f64);
+        for lean in [0.0_f64, 0.5, 1.0, 1.4] {
+            let (sin, cos) = scx_num::fmath::sin_cos(lean);
+            let n = Vec3::new(sin, 0.0, cos);
+            let mm = Length::from_mm;
+            let frame = |z: Vec3, x: Vec3| Frame::new(Point3::ORIGIN, z, x).unwrap();
+            let long = Vec3::new(cos, 0.0, -sin);
+            let plane = Surface::Plane(scx_surface::Plane::new(frame(n, long)));
+            let wall_of = scx_surface::Cylinder::new(frame(axis, Vec3::X), mm(r), Sense::Forward);
+            let round = Surface::Cylinder(wall_of.unwrap());
+            let curve = if lean == 0.0 {
+                let c = scx_curve::Circle::new(frame(n, long), mm(r), Sense::Forward);
+                Curve::Circle(c.unwrap())
+            } else {
+                let at = frame(n, long);
+                let e = scx_curve::Ellipse::new(at, mm(r / cos), mm(r), Sense::Forward);
+                Curve::Ellipse(e.unwrap())
+            };
+            let over = Extent1d::new(0.0, TAU).unwrap();
+            for [flat, wall] in [[0.0, 1e-3], [1e-3, 0.0], [2e-4, 1e-3]] {
+                let far = forms_shift([&plane, &round], &curve, over, [flat, wall]).unwrap();
+                let mut most = 0.0_f64;
+                for (e, d) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                    for k in 0..64 {
+                        let u = f64::from(k) * TAU / 64.0;
+                        let at = |r: f64, h: f64, u: f64| {
+                            let (su, cu) = scx_num::fmath::sin_cos(u);
+                            let x = r * cu;
+                            Vec3::new(x, r * su, (h - x * sin) / cos)
+                        };
+                        let q = at(r + e * wall, d * flat, u);
+                        let near = (-400..=400)
+                            .map(|j| (q - at(r, 0.0, u + f64::from(j) * 5e-5)).length())
+                            .fold(f64::INFINITY, f64::min);
+                        // The samples' own rounding.
+                        assert!(
+                            near <= far + 1e-14,
+                            "{lean} {flat} {wall}: {near:e} > {far:e}"
+                        );
+                        most = most.max(near);
+                    }
+                }
+                assert!(
+                    most >= 0.6 * far,
+                    "{lean} {flat} {wall}: {most:e} of {far:e}"
+                );
+            }
+        }
     }
 }
 

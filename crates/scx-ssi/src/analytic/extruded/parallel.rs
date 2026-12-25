@@ -116,11 +116,11 @@ pub(super) fn parallel(
     }
     let v_most = v0.abs().max(v1.abs());
     let w = v_most * n.dot(along).abs() + REL_SLACK * v_most * along.length();
-    let room = tol - w - sweep.off;
+    let room = tol - w - sweep.held;
     // (a NaN fails the comparison)
     // The search reads the generator alone: what it leaves out is `room` off the plane there, so off it
     // on all of a ruling only where the drift is less.
-    let roomy = room > w + sweep.off;
+    let roomy = room > w + sweep.held;
     if !roomy {
         return None;
     }
@@ -144,13 +144,13 @@ pub(super) fn parallel(
         pe,
         tol,
         room,
-        drift: w + sweep.off,
+        drift: w + sweep.held,
         loose: loose(sweep.generator),
         lean: lean(sweep, n),
         climb: climb(sweep, n),
         fine: None,
     };
-    if zeros.is_empty() && apart(sweep, n, p0, tol + w + sweep.off) {
+    if zeros.is_empty() && apart(sweep, n, p0, tol + w + sweep.held) {
         return Some(Intersection::Empty);
     }
     let close = at.close([u0, u1]);
@@ -329,7 +329,11 @@ pub(super) fn parallel(
             (Line::new(q, -along).ok()?, Extent1d::new(-vb, -va)?)
         };
         curves.push(IntersectionCurve {
+            // The heights over the plane, and the net's offset, say how far the line is from
+            // each surface; where the generator crosses the plane at a slope the section is
+            // farther (PF8537).
             near: Length::from_mm(near),
+            on_surfaces: Some(Length::from_mm(near)),
             ..IntersectionCurve::new(Curve::Line(line), span, contact)
         });
     }
@@ -428,8 +432,14 @@ pub(super) fn may_meet(
         origin: f.origin(),
         normal,
     };
+    // The surface as stored is up to `held` from the sweep: past the tolerance the sweep tells
+    // nothing of where they meet, and the search takes in the rest.
+    if sweep.held > tol {
+        return unknown();
+    }
     let mut budget = Budget::new(PIECE_BUDGET);
-    let Ok(zeros) = curve.property_zeros(range, prop, tol, &mut budget, &Stop::new()) else {
+    let within = tol + sweep.held;
+    let Ok(zeros) = curve.property_zeros(range, prop, within, &mut budget, &Stop::new()) else {
         return unknown();
     };
     let at = Heights {
@@ -439,7 +449,7 @@ pub(super) fn may_meet(
         pe,
         tol,
         room: tol,
-        drift: sweep.off,
+        drift: sweep.held,
         loose: loose(sweep.generator),
         lean: lean(sweep, *f.z()),
         climb: climb(sweep, *f.z()),
@@ -583,7 +593,7 @@ impl Heights<'_> {
     /// plane, to a piece in `2^CLOSE_HALVINGS`. One ends where `over` does, or at a ruling proved
     /// farther: next to it every ruling is.
     fn close(&self, over: [f64; 2]) -> Vec<[f64; 2]> {
-        let far = self.tol + self.sweep.off;
+        let far = self.tol + self.sweep.held;
         let mut open = vec![over];
         for k in 0..=CLOSE_HALVINGS {
             open.retain(|&x| self.place(x).height.mig() <= far);
@@ -957,7 +967,8 @@ impl Heights<'_> {
             let dx = part(e.x, axis.x) + part(e.y, axis.y) + part(e.z, axis.z);
             // along a side to rounding: kept whole up to the tolerance past it, as `clip_line`
             let slack = Ivl::new(-self.tol, self.tol);
-            let room = Ivl::new(l, h) - x;
+            // the surface's own ruling may be `held` to a side of the sweep's
+            let room = Ivl::new(l - self.sweep.held, h + self.sweep.held) - x;
             if dx.lo <= 0.0 && dx.hi >= 0.0 {
                 let reached = room + slack - dx * Ivl::new(a, b);
                 if reached.lo > 0.0 || reached.hi < 0.0 {
