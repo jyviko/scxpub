@@ -163433,7 +163433,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   the ball a sphere, took 40.605619 for 63.692195 (rim 9 from the side) and 30.808407 for 48.119018 (rim 4,
   open), silent. Since PF1992 it takes 63.692141 and 48.118987. 40.605619 is, to the last digit, the ring of
   the chord whose point stands 2 off each face, the old law by offsets, so the held law is read as the cure.
-- Test `a_ball_pocket_in_a_plate_of_nets_is_chamfered_as_in_planes`: sizes 0.5, 2 and 3.5, the ball upright and
+- Test `a_ball_pocket_kept_a_sphere_in_a_plate_of_nets_is_chamfered_as_in_planes`: sizes 0.5, 2 and 3.5, the ball upright and
   leaning two ways, Sample and Prove, within 2e-4 of discs summed over the depth.
 - The band stays a net owing `ChamferAlong`, 1e-4 mm3 or less short, where the planes give the exact cone.
 - At 3.5 with the rim open the chamfer is refused naming 3.2174: the ball's circle in the side is 3 deep, which
@@ -163453,6 +163453,14 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   14773.960953. The pin refuses both picks.
 - Of 99 rows of a size table (three posts, three heights, nine sizes) 20 refused ones build, none is lost, 5 move by
   8e-5 mm3 or less, Full clean; the 24 still refused include sizes that use the slanted face up, now named with the size that fits.
+  That size speaks of the slanted face alone: a smaller one can still be refused `Mitre`.
+- **Where each band ends** is held by the body's height at points either side of every change of band, at both
+  corners, with the crease picked and left out, within 2e-4 of the closed forms.
+- **One solid.** The cone's tool runs on past its feet, under the prism that is checked and beside the wall. It took
+  a loose block 0.6 clear of the post with no word. The ring is now built on the picked solid (with those it
+  touches) alone and the others are joined back as they were; another face of that solid whose box may stand in the
+  tool, run-on included, is refused by name first (`KeepError::Beside`). By boxes, so a flange or a slot between
+  one and one and a half times the chamfer's depth under the flat is refused though its body exists.
 - **Open.** Just under that size some corners are still refused `Mitre` (`Untraced`): 28 degrees, `h` 23 at
   0.005; 20 degrees, `h` 23 at 0.1 and 1; the cylinder, `h` 38 at 1. As on main; the pin was not asked.
 - perf: a revolve, a blend of the post's rim and one more Boolean, where the blend refused before.

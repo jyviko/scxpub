@@ -30,12 +30,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, Size, blend,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, KeepError, Size,
+    blend, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
-use scx_num::budget::Stop;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
@@ -690,8 +690,184 @@ fn the_flats_own_rim_picked_too() {
     }
 }
 
-/// Where the bands take the whole slanted face, all three picks are refused naming a size, and that
-/// size builds.
+/// Where each of the three bands ends: the height of the body left, at points about the axis, on
+/// the ray through the crease's old end and round the circle that crosses the mitre of the wall's
+/// band and the flat rim's, with the crease picked and left out, at both of its ends. A volume says
+/// what was taken and not where. The heights are the least of the flat, the wall's chord, the
+/// crease's plane and the rim's cone there, each by its own closed form or Newton's method; beside
+/// every change of band stands a point of each.
+#[test]
+fn a_section_through_each_corner_shows_where_the_bands_end() {
+    /// Radius, azimuth in degrees, the height with the crease picked and with it left out.
+    type Row = [f64; 4];
+    let cases: [(Post, f64, f64, &[Row]); 3] = [
+        (
+            Post::Cylinder,
+            37.6,
+            1.0,
+            &[
+                [8.7, -53.130, 39.687_997, 39.687_997],
+                [8.95, -53.130, 39.729_944, 39.747_997],
+                [9.3, -53.130, 39.546_376, 39.546_376],
+                [8.3, -75.0, 39.855_753, 40.0],
+                [9.65, -75.0, 39.35, 39.35],
+                [9.65, -58.0, 39.35, 39.35],
+                [9.65, -54.0, 39.291_607, 39.291_607],
+                [9.65, -20.0, 37.915_647, 37.915_647],
+            ],
+        ),
+        (
+            Post::Cylinder,
+            38.0,
+            3.0,
+            &[
+                [5.0, -41.810, 38.999_994, 38.999_994],
+                [6.7, -41.810, 39.236_798, 39.339_992],
+                [7.5, -41.810, 39.032_481, 39.032_481],
+                [8.95, -75.0, 38.05, 38.05],
+                [8.95, -51.0, 38.05, 38.05],
+                [8.95, -46.0, 37.957_617, 37.957_617],
+                [8.95, -20.0, 36.889_961, 36.889_961],
+            ],
+        ),
+        (
+            Post::Cone,
+            23.0,
+            3.0,
+            &[
+                [5.0, -37.704, 23.917_373, 23.917_373],
+                [7.4, -37.704, 24.245_468, 24.357_713],
+                [8.6, -37.704, 24.072_347, 24.072_347],
+                [9.851, -75.0, 23.634_416, 23.634_416],
+                [9.851, -51.0, 23.634_416, 23.634_416],
+                [9.851, -46.0, 23.561_854, 23.561_854],
+                [9.851, -20.0, 22.781_264, 22.781_264],
+            ],
+        ),
+    ];
+    for (post, h, d, rows) in cases {
+        let s = slanted(post, h, 0.3, 30.0);
+        let (picks, _) = s.all_round();
+        let crease = edges_at(&s.body, &[s.crease]);
+        let left_out: Vec<EdgeId> = (picks.iter().copied())
+            .filter(|e| !crease.contains(e))
+            .collect();
+        assert_eq!(left_out.len() + 1, picks.len());
+        for proofs in MODES {
+            for (column, edges) in [(2, &picks), (3, &left_out)] {
+                let name = format!("h {h} chamfer {d} column {column}");
+                let out = built(&name, &s.body, edges.clone(), flat(d), proofs);
+                for row in rows {
+                    let turn = row[1].to_radians();
+                    for side in [1.0, -1.0] {
+                        let (x, y) = (side * row[0] * fmath::cos(turn), row[0] * fmath::sin(turn));
+                        for (off, solid) in [(-2e-4, true), (2e-4, false)] {
+                            let p = Point3::new(x, y, row[column] + off);
+                            let is = holds(&out, p);
+                            assert_eq!(is, solid, "{name} {proofs:?} {row:?} side {side}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether `p` is in the material of `b`.
+fn holds(b: &Brep, p: Point3) -> bool {
+    let mut budget = Budget::unlimited();
+    match scx_bodyq::classify_point(b, p, &mut budget, &Stop::new()).unwrap() {
+        scx_bodyq::PointClass::In(r) => b.region(r).unwrap().is_solid(),
+        on => panic!("{p:?}: {on:?}"),
+    }
+}
+
+/// The body's other solids are not the picks': the cone's tool runs on past its band's feet, and a
+/// block of its own in its way went with no word (0.6 clear of the post, below the prism that was
+/// checked). It stays, faces and all, there and right over the flat.
+#[test]
+fn a_solid_beside_the_post_goes_through_untouched() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let (_, own) = s.all_round();
+    for (lo, hi) in [
+        ([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]),
+        ([-1.0, -9.0, 40.5], [1.0, -8.0, 41.5]),
+    ] {
+        let block = block(lo, hi);
+        let body = union(&s.body, &block);
+        assert_eq!(body.lumps().count(), 2);
+        let two = Slanted { body, ..s };
+        let (picks, rim) = two.all_round();
+        assert_eq!(rim.len(), own.len());
+        let beside: Vec<FaceId> = (two.body.faces())
+            .filter(|f| {
+                let b = f.bounding_box().unwrap();
+                (b.min().z > hi[2] - 1.5) && (b.max().z < hi[2] + 1e-3) && {
+                    let m = b.mid();
+                    (0..3).all(|i| {
+                        let m = [m.x, m.y, m.z][i];
+                        m > lo[i] - 1e-3 && m < hi[i] + 1e-3
+                    })
+                }
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(beside.len(), 6);
+        for proofs in MODES {
+            let name = format!("beside {lo:?} {proofs:?}");
+            let made = run(&two.body, picks.clone(), flat(1.0), proofs)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let out = &made.done.body;
+            sound(&name, out);
+            assert_eq!(out.lumps().count(), 2, "{name}");
+            near(&name, out, 11_776.638_879 + vol(&block), 1e-3);
+            for &f in &beside {
+                let now: Vec<FaceId> = (out.faces().map(scx_brep::Face::id))
+                    .filter(|&g| {
+                        let from = made.done.changes.faces.origins(g);
+                        from.map_or(g == f, |os| os.contains(Origin::Face(f)))
+                    })
+                    .collect();
+                assert_eq!(now.len(), 1, "{name}: {f:?} is {now:?}");
+                assert!(made.made.iter().all(|m| m.face() != now[0]), "{name}");
+            }
+        }
+    }
+}
+
+/// A block on the post's own wall, in what the cone's tool takes past its band and under the prism:
+/// refused naming a face of it. Lower down it is clear, and the band takes what it takes off the
+/// post alone.
+#[test]
+fn a_block_on_the_wall_beside_the_flats_rim_is_refused_or_clear() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let on_wall = |z: [f64; 2]| Slanted {
+        body: union(&s.body, &block([-0.2, -10.8, z[0]], [0.2, -9.5, z[1]])),
+        ..s
+    };
+    for proofs in MODES {
+        let near_rim = on_wall([38.65, 38.85]);
+        let refused = run(&near_rim.body, near_rim.all_round().0, flat(1.0), proofs);
+        let Err(InsertError::WholeRim {
+            cause: KeepError::Beside { face },
+            ..
+        }) = refused
+        else {
+            panic!("{proofs:?}: {:?}", refused.map(|m| vol(&m.done.body)));
+        };
+        let b = near_rim.body.face(face).unwrap().bounding_box().unwrap();
+        assert!(b.min().z > 38.6 && b.max().z < 38.9, "{b:?}");
+
+        let low = on_wall([38.0, 38.3]);
+        let out = built("low", &low.body, low.all_round().0, flat(1.0), proofs);
+        let (taken, alone) = (vol(&low.body) - vol(&out), vol(&s.body) - 11_776.638_879);
+        assert!((taken - alone).abs() < 1e-3, "{taken}, not {alone}");
+    }
+}
+
+/// Where the bands take the whole slanted face, all three picks are refused naming the size at which
+/// they just leave some of it, and here that size builds. It speaks of the slanted face alone: a
+/// smaller size may still be refused for a mitre elsewhere.
 #[test]
 fn the_size_named_with_the_flats_own_rim_builds() {
     let s = slanted(Post::Cone, 27.0, 0.3, 30.0);

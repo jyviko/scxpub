@@ -725,7 +725,7 @@ fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
 /// The volumes are the ring between the ball and the chord from `5 + d` on the top to the foot `d` of
 /// arc round the ball, cut off at the side: discs summed over the depth, apart from any kernel.
 #[test]
-fn a_ball_pocket_in_a_plate_of_nets_is_chamfered_as_in_planes() {
+fn a_ball_pocket_kept_a_sphere_in_a_plate_of_nets_is_chamfered_as_in_planes() {
     let axes = [[0.0, 0.0, 1.0], [0.3, -0.4, 0.86], [-0.5, 0.2, 0.7]];
     for (gap, d, truth) in [
         (9.0, 0.5, 3.979_316),
@@ -744,6 +744,14 @@ fn a_ball_pocket_in_a_plate_of_nets_is_chamfered_as_in_planes() {
                 .map(scx_brep::Face::id)
                 .collect();
             let nets = scx_bodyq::nurbs_twin(&plain, &sphere).unwrap().body;
+            // the plate's faces are the nets, the ball's is not
+            for f in nets.faces() {
+                match f.surface() {
+                    Surface::Sphere(_) => assert!(sphere.contains(&f.id())),
+                    Surface::Nurbs(_) => assert!(!sphere.contains(&f.id())),
+                    s => panic!("{s:?}"),
+                }
+            }
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let name = format!("gap {gap} d {d} axis {axis:?} {proofs:?}");
                 let settings = Settings::new().with_proofs(proofs);
