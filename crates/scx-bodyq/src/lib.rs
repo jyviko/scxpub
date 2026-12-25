@@ -128,6 +128,7 @@ mod crease;
 mod curvature;
 mod cylinder_extent;
 mod cylinder_wall;
+mod edge_beside;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;
@@ -225,6 +226,7 @@ pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
 };
+pub use edge_beside::{EdgeBeside, edge_beside};
 pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     ContactKind, EdgeContact, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, RunArc,
