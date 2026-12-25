@@ -10,13 +10,17 @@
 //! places of their own as far as they stand apart, as they do where a seam happens to part the
 //! edge between them. So the edge meets the wall at its two crossings where they are proved farther
 //! apart than the reach. Nearer than that, or where rounding explains the dip, the touch stands.
+//! The proof is of the places handed back, not of the exact roots alone: each at the edge's own
+//! parameter, a turn count and its rounding included, stands within half the reach of its root
+//! ([`PLACED`]), and the two farther apart than the reach. An edge whose parameters are too coarse
+//! for that keeps its touch.
 //!
 //! Asked only where the faces beside the edge cross the wall too: the edge's plane is square to
 //! the wall's axis, and its own wall is the other kind, a cylinder against a cone or a cone
 //! against a cylinder, not read as one touch with it ([`crate::crescent`]). Two cylinders side by
 //! side are one touch over a lens that thin, and their rims touch with them. Where a face is a
-//! NURBS face, the same is asked of the faces' normals at the crossings ([`parts`]), and on a
-//! NURBS wall both crossings are proved by the curve-net solve ([`on_net`]).
+//! NURBS face, the faces' normals at the crossings choose ([`parts`], which proves nothing), and
+//! on a NURBS wall both crossings are proved by the curve-net solve ([`on_net`]).
 //!
 //! The touch stands, too, where no section leads away from the crossings:
 //! - the edge's own wall comes back through the other as it leaves the edge ([`opens`]): the dip
@@ -34,13 +38,17 @@ use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{NetCrossing, Surface, SurfaceError};
 
 use crate::crescent;
 use crate::faceface::{LineDip, net_crossings};
+
+/// The share of the reach a crossing handed back may stand from its root. The other half is left
+/// to the section that ends there.
+const PLACED: f64 = 0.5;
 
 /// The parameters where the circle edge `ed` crosses `wall`, the surface the face `fc` is read
 /// as, either side of its touch at `at` (the module's doc). `None` where the touch stands.
@@ -86,9 +94,7 @@ pub(crate) fn crossings(
     if !(own || net) {
         return Ok(None);
     }
-    let Some(ts) = roots(c, wall, at, reach)
-        .and_then(|[lo, hi]| Some([on(*interval, lo)?, on(*interval, hi)?]))
-    else {
+    let Some(ts) = roots(c, *interval, wall, at, reach) else {
         return Ok(None);
     };
     let at = ts.map(|t| curve.point(t));
@@ -105,9 +111,10 @@ fn on(interval: Extent1d, t: f64) -> Option<f64> {
         .find(|&t| interval.min() < t && t < interval.max())
 }
 
-/// The circle `c`'s two crossings with `wall` about its parameter `at`, proved farther apart than
-/// `reach`.
-fn roots(c: &Circle, wall: &Surface, at: f64, reach: f64) -> Option<[f64; 2]> {
+/// The circle `c`'s two crossings with `wall` about its parameter `at`, as parameters inside
+/// `interval`. The points of `c` there are proved within [`PLACED`] of the reach of the crossings,
+/// which are on the wall, and farther apart than `reach`.
+fn roots(c: &Circle, interval: Extent1d, wall: &Surface, at: f64, reach: f64) -> Option<[f64; 2]> {
     let i = Ivl::from;
     let (frame, base, slope) = match wall {
         Surface::Cylinder(k) => (k.frame(), k.radius().mm(), 0.0),
@@ -157,7 +164,31 @@ fn roots(c: &Circle, wall: &Surface, at: f64, reach: f64) -> Option<[f64; 2]> {
     let half = 2.0 * fmath::asin(s.mid());
     let mid = c.sense().sign() * (fmath::atan2(py.mid(), px.mid()) + turn);
     let mid = mid + TAU * ((at - mid) / TAU).round();
-    ((at - mid).abs() < half).then_some([mid - half, mid + half])
+    let off = (at - mid).abs();
+    if off.is_nan() || off >= half {
+        return None;
+    }
+    let ts = [on(interval, mid - half)?, on(interval, mid + half)?];
+    // The places handed back, after the lift and its rounding, against the enclosed crossings:
+    // the direction above turned by the half angle, in the circle's own axes.
+    let places = ts.map(|t| c.point(t));
+    let (cos, sin) = (i(1.0) - i(2.0) * q, i(2.0) * s * (i(1.0) - q).sqrt());
+    let towards = if turn == 0.0 { i(1.0) } else { i(-1.0) };
+    let (ux, uy) = (towards * px / d, towards * py / d);
+    for (p, side) in places.into_iter().zip([-1.0, 1.0]) {
+        let v = p - c.frame().origin();
+        let turned = i(side * c.sense().sign()) * sin;
+        let off = [
+            dot(v, cx) - r * (ux * cos - uy * turned),
+            dot(v, cy) - r * (uy * cos + ux * turned),
+        ];
+        let off = norm3_upper([off[0].mag(), off[1].mag(), 0.0]) + slack;
+        if off.is_nan() || off > PLACED * reach {
+            return None;
+        }
+    }
+    let apart = places[1] - places[0];
+    (dot(apart, apart).sqrt().lo > reach).then_some(ts)
 }
 
 /// The unit normal of `s` at its point nearest `p`.
@@ -171,7 +202,9 @@ fn normal(
     Ok(s.normal(at, [Approach::Above; 2]).map(UnitVec3::as_vec))
 }
 
-/// Whether each face beside `ed` parts from `wall` by more than `reach` between the crossings `at`.
+/// Whether each face beside `ed` looks to part from `wall` by more than `reach` between the
+/// crossings `at`. This chooses between two readings from the normals at the crossings; it is no
+/// proof, least of all on a net, which may bend between them. The crossings are proved apart from it.
 /// Two arcs that cross at both ends of a chord `c`, at a small angle `a`, stand `c a / 4` apart at
 /// most. Under the reach the two faces are one touch over that lens, as two cylinders side by side
 /// are, and the edge touches with them.
@@ -234,6 +267,11 @@ pub(crate) fn on_net(
     let Some(LineDip::Two([x, y])) = dip else {
         return Ok(None);
     };
+    // Proved apart by more than the reach and both bounds; each must be near its root as well.
+    let far = x.bound.max(y.bound);
+    if far.is_nan() || far > PLACED * reach {
+        return Ok(None);
+    }
     let places = [x.point, y.point];
     Ok(parts((body, ed), wall, places, reach, budget, stop)?.then(|| vec![x, y]))
 }
@@ -316,4 +354,104 @@ pub(crate) fn opens(
 fn height(c: &Circle, g: Face<'_>) -> Option<f64> {
     let at = g.surface().point(g.uv_box()?.mid());
     Some((at - c.frame().origin()).dot(c.frame().z().as_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_surface::Cylinder;
+
+    use super::*;
+
+    const REACH: f64 = 1e-5;
+    const R: f64 = 10.0;
+    const WALL: f64 = 9.25;
+    const DIP: f64 = 1e-8;
+
+    /// A circle of radius 10 and a wall of radius 9.25 that it dips through by 1e-8, deepest at
+    /// the circle's parameter `t`.
+    fn rim(sense: Sense, t: f64) -> (Circle, Surface) {
+        let c = Circle::new(Frame::WORLD, Length::from_mm(R), sense).unwrap();
+        let out = (c.point(t) - Point3::ORIGIN) * (1.0 / R);
+        let at = Point3::ORIGIN + out * (R - WALL + DIP);
+        let axis = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let wall =
+            Surface::Cylinder(Cylinder::new(axis, Length::from_mm(WALL), Sense::Forward).unwrap());
+        (c, wall)
+    }
+
+    /// The crossings the two radii and the axes' distance give: half their chord.
+    fn half_chord() -> f64 {
+        let d = R - WALL + DIP;
+        let x = (d * d + (R - WALL) * (R + WALL)) / (2.0 * d);
+        ((R - x) * (R + x)).sqrt()
+    }
+
+    /// Both senses, plain and many turns on: two places on both circles, each its share of the
+    /// chord from the deepest point, in the order of the parameter.
+    #[test]
+    fn the_places_handed_back_are_the_crossings() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for t in [0.0, 0.7, 4.0, TAU * 1024.0, -TAU * 65536.0] {
+                let (c, wall) = rim(sense, t);
+                let whole = Extent1d::new(t - 1.0, t + 1.0).unwrap();
+                let ts = roots(&c, whole, &wall, t, REACH).unwrap();
+                assert!(ts[0] < t && t < ts[1], "{sense:?} {t}: {ts:?}");
+                let Surface::Cylinder(k) = &wall else {
+                    unreachable!()
+                };
+                for x in ts {
+                    let p = c.point(x);
+                    let on_wall = (p - k.frame().origin()).length() - WALL;
+                    assert!(
+                        on_wall.abs() < 1e-9,
+                        "{sense:?} {t}: {on_wall:e} off the wall"
+                    );
+                    let half = p.distance(c.point(t));
+                    assert!(
+                        (half - half_chord()).abs() < 1e-6,
+                        "{sense:?} {t}: {half:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The deepest point on the edge's own seam: one crossing is found a turn on, and is the same
+    /// place.
+    #[test]
+    fn a_crossing_past_the_seam_is_handed_back_a_turn_on() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let (c, wall) = rim(sense, 0.0);
+            let turn = Extent1d::new(0.0, TAU).unwrap();
+            let [lo, hi] = roots(&c, turn, &wall, 0.0, REACH).unwrap();
+            assert!(turn.max() - lo < 1e-3 && hi < 1e-3, "{sense:?}: {lo} {hi}");
+            let apart = c.point(lo).distance(c.point(hi));
+            assert!(
+                (apart - 2.0 * half_chord()).abs() < 1e-6,
+                "{sense:?}: {apart:e}"
+            );
+        }
+    }
+
+    /// 2^40 turns on, two neighbouring parameters stand 1e-2 mm apart, wider than the crossings:
+    /// none can be handed back. At 2^33 they stand 7.6e-5 apart, so two different ones would be
+    /// found, each farther from its crossing than half the reach may allow: still a touch.
+    #[test]
+    fn parameters_too_coarse_for_the_crossings_keep_the_touch() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for turns in [40, 33] {
+                let t = TAU * fmath::powi(2.0, turns);
+                let (c, wall) = rim(sense, t);
+                let near = Extent1d::new(t - 1.0, t + 1.0).unwrap();
+                let half = half_chord() / R;
+                assert_eq!(t - half == t + half, turns == 40);
+                assert_eq!(roots(&c, near, &wall, t, REACH), None, "{sense:?} {turns}");
+                // and with the crossings sought a turn on
+                let turn = Extent1d::new(t, t + TAU).unwrap();
+                assert_eq!(roots(&c, turn, &wall, t, REACH), None, "{sense:?} {turns}");
+            }
+        }
+    }
 }

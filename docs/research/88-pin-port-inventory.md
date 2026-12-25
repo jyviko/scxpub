@@ -161569,7 +161569,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   seams. On a net both are proved by the curve-net solve (`net_crossings`, the line's own, with the curve's bend in its starts). Where rounding explains the dip, the touch stands.
   Left as touches: two walls that are one touch over the lens between them (two cylinders side by side, a crescent pair); a dip that the rounding of the coordinates explains (630 m
   out, at contact); a dip that closes again as the walls leave the edge (a rod's foot 1e-5 inside a cone that narrows beside it); a wall that ends on its rim in the edge's plane with
-  the two walls on opposite sides of it (a boss over a frustum's rim). A cone held as a net that ends on its rim there is left as main reads it: not covered.
+  the two walls on opposite sides of it (a boss over a frustum's rim). A cone held as a net that ends on its rim there is left as main reads it: not covered (row PF8914).
+- The proof is of the places handed back: each, at the edge's own parameter, within half the reach of its enclosed root, and the two farther apart than the reach. An edge
+  whose parameters are too coarse for that (2^33 turns on) keeps its touch. `parts`, from the normals at the crossings, chooses between two readings and proves nothing.
 - Changed answers: `d` of 1e-10 and 1e-9 have two crossings with every seam, not one vertex with some. With both seams on the contact the body is as before and carries the
   `FeatureRemoved` warning the cone's seam alone already gave.
 - Checked: `d` 1e-12 to 1e-4, nine seam placements, both orders, subtraction and both parts of a split: Full clean, volumes within 1e-9 mm3 of an integral. 1 m and 100 m out, turned:
