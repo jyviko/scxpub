@@ -161431,8 +161431,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
     place is covered, and each is read by its chord. That the two are one whole number of periods apart all along is proved from the two lifts
     (`OnChart::periods_on`), and the chart's period has to be the face's; else both are followed as any other side. Read apart, each moved outward by its own bow, the
     finish refused the wall as wrapped (`FaceWraps`), which came out as `Unsupported(Nurbs, AfterFoot(Build))`.
-- Proof owed (Prove, one whole turn, radius 7.255): the full check leaves one pair undecided, the coil's wall and one of its own caps, at the allowance (depth 0 to 1.617e-5
-  for 1.0e-5). The branch traced along the cap's rim claims 1.04e-5, three times its bound of 3.5e-6. Volume and faces are right; the test names each open pair and its cause.
+- The body made under Prove passes the full check with nothing left open, at every size asked. On earlier bases one turn (radius 7.255) left the coil's wall and one of its own
+  caps undecided at the allowance (PF8432); on area-lab-joined-1263a the check settles that pair.
 - Cost, the op alone, G instructions, Sample / Prove / pin: 0.2 turns across 0.026 / 1.568 / 0.369, along 0.037 / 0.039 / 0.248; 0.9 across 0.132 / 3.734 / 3.871, along
   0.148 / 4.334 / 0.446; one turn 0.134 / 3.764 / 0.562; two turns 0.330 / 5.652 / 0.968. Sample is under the pin in every row. Prove is over twice the pin in four of the six.
 - The body made under Sample leaves up to three pairs undecided in the full check (Prove), all `ssi_procedural`, with no finding: the coil's wall with the rod's wall and with each

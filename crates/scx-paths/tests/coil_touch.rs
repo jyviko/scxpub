@@ -218,8 +218,7 @@ fn whole_turns_of_a_coil_are_cut_out_of_the_rod_they_touch() {
             3.804_976_417_991_938_3,
             1.0,
             [
-                // The coil's wall and one of its own caps, met along the cap's rim (PF8432).
-                &["coil, plane at 1.000: crossing AtAllowance"][..],
+                &[][..],
                 &[
                     "coil, plane at 1.000: ssi_procedural",
                     "coil, plane at 4.805: ssi_procedural",
