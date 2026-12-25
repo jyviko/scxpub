@@ -197,6 +197,22 @@ pub(crate) fn given(
     all
 }
 
+/// Whether the representation `rep` is of an alternative of the definition `d` (entity ids).
+pub(crate) fn is_alternative(
+    ps: &ProductStructure,
+    plain: &[Vec<usize>],
+    alternatives: &Alternatives,
+    d: u64,
+    rep: u64,
+) -> bool {
+    let Some(d) = ps.definitions.iter().find(|x| x.entity == d) else {
+        return false;
+    };
+    let is = |g: &Given| ps.representations.get(g.rep).map(|r| r.entity) == Some(rep);
+    let mut given = given(ps, d, plain, alternatives).into_iter();
+    given.any(|g| g.alternative && is(&g))
+}
+
 /// A number for each representation, by its place, that is another for two of one part where
 /// one is of the part's main shape and one of an alternative, or both of two alternatives. Two
 /// that are related as the same shape and have one number are one shape of every part.
