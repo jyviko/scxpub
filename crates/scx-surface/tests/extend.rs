@@ -2944,3 +2944,36 @@ fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
     let apex = -r / fmath::tan(half);
     assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
 }
+
+/// A cylinder's net from end to end that records no period is grown along the axis and not
+/// round it, where it would lie over itself; from a face short of its ends it is grown to them
+/// (row PF7739, the pin's `SideExtension::Closed`). Three quarters of it closes nowhere and is grown
+/// both ways.
+#[test]
+fn a_net_that_closes_smoothly_is_not_grown_past_its_seam() {
+    let c = Cylinder::new(frame(), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let net = |turn: f64| {
+        let over =
+            Extent2d::from_bounds(0.0, 0.0, turn * 20.0 * core::f64::consts::PI, 5.0).unwrap();
+        let n = Surface::Cylinder(c).to_nurbs(&over).unwrap();
+        let n = n.opened([true, true]);
+        Surface::Nurbs(Arc::new(n))
+    };
+    let whole = net(1.0);
+    let Surface::Nurbs(n) = &whole else { panic!() };
+    let d = n.domain();
+    assert!(n.closes_smoothly(ParamAxis::U) && !n.closes_smoothly(ParamAxis::V));
+    let g = scx_surface::grown_by(&whole, d, 2.0);
+    assert_eq!(g.x_interval(), d.x_interval());
+    assert!(g.y_min() < d.y_min() && g.y_max() > d.y_max());
+    let half = 0.5 * (d.x_min() + d.x_max());
+    let near = d.x_min() + 1e-3 * (d.x_max() - d.x_min());
+    let part = Extent2d::from_bounds(near, d.y_min(), half, d.y_max()).unwrap();
+    let g = scx_surface::grown_by(&whole, part, 2.0);
+    assert_eq!(g.x_min(), d.x_min());
+    assert!(g.x_max() > half && g.x_max() < d.x_max());
+    let open = net(0.75);
+    let Surface::Nurbs(n) = &open else { panic!() };
+    let g = scx_surface::grown_by(&open, n.domain(), 2.0);
+    assert!(g.x_min() < n.domain().x_min() && g.x_max() > n.domain().x_max());
+}

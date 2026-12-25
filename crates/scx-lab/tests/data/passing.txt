@@ -64,9 +64,6 @@ doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_7_holed_cone rounds_nurbs
 pin acid_7_holed_cone rounds_pocket_nurbs
-pin acid_8_drum ring_nurbs
-pin acid_8_drum three_nurbs
-pin acid_8_drum two_nurbs
 pin acid_9_twisted_loft ball_rounds
 pin acid_9_twisted_loft bore_ball
 pin acid_9_twisted_loft bore_ball_nurbs

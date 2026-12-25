@@ -378,7 +378,8 @@ fn grows(m: f64) -> f64 {
 
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
 /// least chord speed across the box in each direction, the same `scale` in both. A direction
-/// that repeats is grown to one period at most, and a side that is one point (a pole) is
+/// that repeats is grown to one period at most, a net that closes with no crease and records no
+/// period to its own ends at most (row PF7739), and a side that is one point (a pole) is
 /// not grown: past it the surface turns over itself; nor is a revolved line grown past its
 /// apex ([`crate::Revolution::line_apex`]).
 #[must_use]
@@ -441,9 +442,27 @@ pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent
         d.period()
             .map_or(f64::INFINITY, |p| (0.5 * (p - e.length())).max(0.0))
     };
+    // A net that closes with no crease and records no period goes on past either end as its own
+    // other end: it is grown to its ends at most, past which it would lie over itself (the pin
+    // leaves such a side, `SideExtension::Closed`, `surface/extend/analytic.rs`).
+    let within = |axis: ParamAxis, e: Extent1d, r: f64| match s {
+        Surface::Nurbs(n) if n.period(axis).is_none() && n.closes_smoothly(axis) => {
+            let own = n.domain();
+            let own = match axis {
+                ParamAxis::U => own.x_interval(),
+                ParamAxis::V => own.y_interval(),
+            };
+            (
+                (e.min() - own.min()).max(0.0),
+                (own.max() - e.max()).max(0.0),
+            )
+        }
+        _ => (r, r),
+    };
     let d = s.domain();
     let (su, sv) = (speed(u, v, false), speed(v, u, true));
-    let (ru, rv) = (room(d.u, u), room(d.v, v));
+    let ru = within(ParamAxis::U, u, room(d.u, u));
+    let rv = within(ParamAxis::V, v, room(d.v, v));
     let past = |side: Boundary, by: f64| if s.collapsed_side(side) { 0.0 } else { by };
     // a revolved line is grown in `v` to its apex at most: past it the surface turns over
     // itself, as past a pole (row `PF1766`)
@@ -460,10 +479,10 @@ pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent
         _ => (f64::INFINITY, f64::INFINITY),
     };
     Extent2d::from_bounds(
-        u.min() - past(Boundary::UMin, by(margins.u_min, su).min(ru)),
-        v.min() - past(Boundary::VMin, by(margins.v_min, sv).min(rv)).min(below),
-        u.max() + past(Boundary::UMax, by(margins.u_max, su).min(ru)),
-        v.max() + past(Boundary::VMax, by(margins.v_max, sv).min(rv)).min(above),
+        u.min() - past(Boundary::UMin, by(margins.u_min, su).min(ru.0)),
+        v.min() - past(Boundary::VMin, by(margins.v_min, sv).min(rv.0)).min(below),
+        u.max() + past(Boundary::UMax, by(margins.u_max, su).min(ru.1)),
+        v.max() + past(Boundary::VMax, by(margins.v_max, sv).min(rv.1)).min(above),
     )
     .unwrap_or(fb)
 }
