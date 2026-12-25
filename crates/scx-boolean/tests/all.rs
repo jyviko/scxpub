@@ -28,6 +28,7 @@ mod column_on_tangent_plane;
 mod cone_apex_hole;
 mod cone_beside_hole;
 mod cone_copies;
+mod cone_gap;
 mod cone_line_contact;
 mod cone_run_on;
 mod cone_tip_in_face;

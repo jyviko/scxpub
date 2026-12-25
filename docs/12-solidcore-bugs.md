@@ -5993,9 +5993,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: two cones on one base circle radius 5 at the origin, axis z, apexes at heights `H` and `H + dl` (`H` 10, `tan a = 1/2`); union, low first and high first.
 - Truth: the low cone lies inside the taller one, so the union is the taller cone, `pi (H + dl) 25 / 3`, either order. Their radii gap is `5 dl / H` at the taller apex, past the resolution (1e-5) from `dl` 2e-5.
 - solidcore (pin 5f720d856c): `dl` 2.1e-5: `Status(1001)` in both orders. `dl` 5e-6 to 2e-5 (one surface by `coaxial_cones_agree`): low first returns the low cone's copy (261.799387799, its tip dropped unnamed), high first the taller cone: two answers for one operation.
-- scx: `dl` 2.1e-5: the taller cone both orders, to 1e-9 of the closed form, nothing recorded. Under the gap scx reads the two as one surface as the pin does and keeps the copy that bounds the exact result, whichever operand comes first: the union is the taller cone and the intersection the low one, both orders, nothing recorded (12-17 ruling; before, scx kept the first operand's copy and recorded the dropped tip).
+- scx: `dl` 2.1e-5: the taller cone both orders, to 1e-9 of the closed form, nothing recorded. Under the resolution square to the walls (`dl` 2.23e-5; PF8382, D138) scx reads the two as one surface and keeps the copy that bounds the exact result, whichever operand comes first: the union is the taller cone and the intersection the low one, both orders, nothing recorded (12-17 ruling; before, scx kept the first operand's copy and recorded the dropped tip).
 - Row: PF5236.
-- Evidence: scx-boolean `tests/thin_wall.rs` (`a_cone_unioned_with_one_a_radii_gap_past_the_resolution_taller_is_the_taller`); a pin probe of the same inputs.
+- Evidence: scx-boolean `tests/thin_wall.rs` (`a_cone_unioned_with_one_taller_past_the_resolution_square_to_the_walls_is_the_taller`); a pin probe of the same inputs.
 
 ### `mitre-at-a-turned-reflex-corner`
 
@@ -8296,6 +8296,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF8382): builds all of them in both orders, 12 faces, clean under the Full check.
 - Row: none (scx right). Evidence: a probe of both programs on the same numbers; the shapes at 45 and 11 degrees, which both build, are in crates/scx-boolean/tests/leaning_gap.rs.
 
+### `cone-gap-under-the-resolution-stays`
+
+**solidcore leaves a gap thinner than the resolution between two coaxial cone walls, where it closes the same gap between flat ones; at a steep lean the union fails.**
+
+- Input: a cone in a conical hole of a block, the hole's radii larger by a constant, both ending at the block's level faces; the union. The gap square to the walls, in resolutions (1e-5 mm): 0.9 at a half angle of 45 degrees, 0.99 at 11, 0.9 at 72.
+- Truth: the whole gap lies within the resolution of the walls beside it, so it closes, as solidcore does for flat walls 45 degrees and 0.9 or 11 degrees and 0.99 apart: one body, 4800 mm3 at 45 and 11 degrees, 1600 at 72.
+- solidcore (d917cbe37f, every fix on, run): two bodies, 4799.998441 at 45 degrees and 4799.998991 at 11; `Status(1001)` at 72. It asks whether the radii agree, not how far apart the walls stand. A cone wall that thin is kept likewise, 0.72 to 1.0 thick at 45 degrees.
+- scx (PF8382, D138): measured square to the wall for flat and cone walls alike. The gap closes and is named; such a wall is gone.
+- Row: PF8382. Evidence: crates/scx-boolean/tests/cone_gap.rs, tests/thin_wall.rs; a probe of the pin on the same numbers.
 ### `square-corner-takes-more-than-the-ball`
 
 **Where a smaller round runs into two equal rounds of a rim square to it, solidcore's corner takes off more than the ball does.**

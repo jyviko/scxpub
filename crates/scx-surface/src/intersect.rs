@@ -204,16 +204,14 @@ pub fn intersect_curve(
 }
 
 /// The hits of a circle coaxial with the cone `s`, or a line in a plane through its axis,
-/// that stands off it by a radii gap past `res` (PF5236), `None` for any other pair or one
-/// within `res` (left to the general reading). Two coaxial cones are one surface when their
-/// radii agree within the tolerance at both ends along the axis, either nappe (the pin's
-/// `coaxial_cones_agree`, surface/surface/p8.rs), not when they stand within it square to
-/// their walls (`w cos a`); a rim or ruling of one is read against the other by the same
-/// radii gap, so while the cones are two it is not read lying on the other, and the wall
-/// between them is built, as the pin builds it. Such a circle keeps its gap all round and
-/// meets the cone nowhere; such a line meets it only where its radius crosses the cone's
-/// (a ruling through the shared apex, there), each crossing in closed form.
-fn off_cone_by_radii(
+/// that stands off it by a gap past `res`, `None` for any other pair or one within `res` (left to
+/// the general reading). The gap is measured square to the wall, the difference of the radii at a
+/// height times the cosine of the half angle, as two coaxial cones are told apart (D138, PF8382;
+/// PF5236 read the difference of the radii): a rim or ruling of one is read against the other by
+/// the same gap, so while the cones are two it is not read lying on the other. Such a circle keeps
+/// its gap all round and meets the cone nowhere; such a line meets it only where its radius crosses
+/// the cone's (a ruling through the shared apex, there), each crossing in closed form.
+fn off_coaxial_cone(
     c: &Curve,
     ce: &Extent1d,
     s: &Surface,
@@ -227,6 +225,8 @@ fn off_cone_by_radii(
     let (o, z): (Point3, Vec3) = (n.frame().origin(), *n.frame().z() * n.sense().sign());
     let (r, k) = (n.radius().mm(), n.slope());
     let tol = res.zone().mm();
+    // A gap of the radii over this stands `res` square to the wall.
+    let lean = fmath::hypot(1.0, k);
     match c {
         Curve::Circle(q) => {
             let off = q.frame().origin() - o;
@@ -242,7 +242,7 @@ fn off_cone_by_radii(
                 return None;
             }
             let gap = (q.radius().mm() - (r + k * h).abs()).abs();
-            (gap > tol + rounding).then(Vec::new)
+            (gap > tol * lean + rounding).then(Vec::new)
         }
         Curve::Line(l) => {
             let (a, b) = (l.point(ce.min()), l.point(ce.max()));
@@ -266,7 +266,8 @@ fn off_cone_by_radii(
             let (ca, cb) = (r + k * ha, r + k * hb);
             // Either nappe: the cone's section in the plane is the two lines `s = +-rc`.
             let within = |sign: f64| {
-                (sa - sign * ca).abs() <= tol + rounding && (sb - sign * cb).abs() <= tol + rounding
+                (sa - sign * ca).abs() <= tol * lean + rounding
+                    && (sb - sign * cb).abs() <= tol * lean + rounding
             };
             if within(1.0) || within(-1.0) {
                 return None;
@@ -347,7 +348,7 @@ pub fn intersect_curve_apart(
     if let Surface::Nurbs(n) = s {
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
     }
-    if let Some(hits) = off_cone_by_radii(c, ce, s, se, res) {
+    if let Some(hits) = off_coaxial_cone(c, ce, s, se, res) {
         return Ok(hits);
     }
     if let Surface::Procedural(q) = s

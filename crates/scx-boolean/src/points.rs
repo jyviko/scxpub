@@ -2362,10 +2362,44 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             On::Face { face, .. } => mm(of.face(face).and_then(scx_brep::Face::accuracy)),
         }
     };
+    let group: Vec<&Contact> = group.collect();
+    // PF8382: the vertices two cone walls' corners were joined at past any contact's reach
+    // ([`coincident_corners`]), each with its point. An edge that crosses at its own such end
+    // crosses there as that corner: the piece from it to another crossing here is of the gap
+    // between the walls, whose film records it where one is removed.
+    let on_a_cone = |side: Side, v: VertexId| {
+        let body = ops.of(side);
+        body.vertex(v).is_some_and(|v| {
+            (v.edges().flat_map(scx_brep::Edge::fins)).any(|fin| {
+                (body.face(fin.face)).is_some_and(|f| matches!(f.surface(), Surface::Cone(_)))
+            })
+        })
+    };
+    let corners: Vec<(Side, VertexId, Point3)> = (group.iter())
+        .filter(|c| !c.banded && c.members[0].point.distance(c.members[1].point) > c.reach)
+        .flat_map(|c| Side::BOTH.map(|side| (side, member(c, side))))
+        .filter_map(|(side, m)| match m.on {
+            On::Vertex(v) if on_a_cone(side, v) => Some((side, v, m.point)),
+            _ => None,
+        })
+        .collect();
+    let zero = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let at_corner = |side: Side, edge: EdgeId, p: Point3| {
+        (corners.iter()).any(|&(s, v, q)| {
+            s == side
+                && q.distance(p) <= zero
+                && ops
+                    .of(side)
+                    .edge(edge)
+                    .is_some_and(|e| e.ends().contains(&v))
+        })
+    };
     let mut by_edge: BTreeMap<(Side, EdgeId), Crossings> = BTreeMap::new();
-    for c in group.filter(|c| !c.tangent) {
+    for c in group.into_iter().filter(|c| !c.tangent) {
         for side in Side::BOTH {
-            if let On::Edge { edge, .. } = member(c, side).on {
+            if let On::Edge { edge, .. } = member(c, side).on
+                && !at_corner(side, edge, member(c, side).point)
+            {
                 let theirs = member(c, side.other());
                 by_edge.entry((side, edge)).or_default().push((
                     member(c, side).point,
@@ -2624,7 +2658,11 @@ pub(crate) fn coincident_corners(
             continue;
         };
         let (sa, sb) = (face_a.surface(), face_b.surface());
-        if !matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
+        let kinds = (sa, sb);
+        if !matches!(
+            kinds,
+            (Surface::Plane(_), Surface::Plane(_)) | (Surface::Cone(_), Surface::Cone(_))
+        ) {
             continue;
         }
         let (Some(ua), Some(ub)) = (face_a.uv_box(), face_b.uv_box()) else {
@@ -2679,16 +2717,15 @@ pub(crate) fn coincident_corners(
             else {
                 continue;
             };
-            let Some(Surface::Plane(wall)) =
-                ops.of(side.other()).face(g).map(scx_brep::Face::surface)
-            else {
+            let Some(wall) = ops.of(side.other()).face(g).map(scx_brep::Face::surface) else {
                 continue;
             };
-            let (o, n) = (wall.frame().origin(), wall.frame().z());
             for &v in &mine.vertices {
-                // A corner in the wall's own plane is past the reach of a rim only by a strip
+                // A corner on the wall's own surface is past the reach of a rim only by a strip
                 // past it: flush walls, nearly every pair, end here.
-                let h = (ops.of(side).vertex(v)).map_or(0.0, |v| (v.point() - o).dot(*n));
+                let h = (ops.of(side).vertex(v))
+                    .and_then(|v| height_over(wall, v.point()))
+                    .unwrap_or(0.0);
                 if h * h <= reach * reach * 1e-12 {
                     continue;
                 }
@@ -2698,22 +2735,121 @@ pub(crate) fn coincident_corners(
                         .filter_map(|&e| rests_on_rim(ops, side, (v, f), (e, g), reach)),
                 );
             }
+            if !matches!(wall, Surface::Cone(_)) {
+                continue;
+            }
+            for &s in &mine.edges {
+                for &e in &theirs.edges {
+                    let Some(c) = ruling_over_rim(ops, side, (s, f), e, reach) else {
+                        continue;
+                    };
+                    budget.charge(1)?;
+                    let met = |c: &Contact| {
+                        met_by(ops, side, s, member(c, side).on)
+                            && met_by(ops, side.other(), e, member(c, side.other()).on)
+                    };
+                    if !contacts.iter().chain(&out).any(met) {
+                        out.push(c);
+                    }
+                }
+            }
         }
     }
     Ok(out)
 }
 
-/// PF8382: the corner `v` of the plane wall `f` of `side`, on the straight rim `e` of the other
-/// side's plane wall `g` that `f` lies along within `reach`, where the two are farther apart
-/// than the reach. Walls that lean over the faces beside them stand a gap `h` apart square to
-/// them and their rims farther, along the face beside (`h` over the sine of the angle between
-/// the two). Closing the gap brings the rims together only where the strip of wall between
-/// them, `w` wide, is itself within the reach: read apart, that strip would be a face no body
-/// holds. A wider one is a shoulder of the wall and stays. So the two are one place where
+/// Whether the cone walls `f` of `side` and `g` of the other have their material on one side, as
+/// a tool's wall and the wall it cuts back to do; two walls either side of a gap have not.
+fn cones_face_alike(ops: Operands<'_>, side: Side, f: FaceId, g: FaceId) -> bool {
+    let from_axis = |s: Side, x: FaceId| {
+        let body = ops.of(s);
+        let Surface::Cone(_) = body.face(x)?.surface() else {
+            return None;
+        };
+        let away = crate::quadric::outward(body.face(x)?.surface())?;
+        Some(away == crate::classify::material_back(body, x).ok()?)
+    };
+    let (a, b) = (from_axis(side, f), from_axis(side.other(), g));
+    a.is_some() && a == b
+}
+
+/// Whether `on` is the edge `e` of `side` or a vertex at an end of it.
+fn met_by(ops: Operands<'_>, side: Side, e: EdgeId, on: On) -> bool {
+    match on {
+        On::Edge { edge, .. } => edge == e,
+        On::Vertex(v) => ops
+            .of(side)
+            .edge(e)
+            .is_some_and(|ed| ed.ends().contains(&v)),
+        On::Face { .. } => false,
+    }
+}
+
+/// PF8382: the seam `s` of the cone wall `f` of `side` where it passes the round rim `e` of the
+/// coaxial cone wall it lies along, within `reach` of it. The contact stage reads the seam only
+/// where it crosses the level face the rim ends at, and that is outside the face by the gap over
+/// the cosine of the half angle: past the reach though the seam is not. A flat wall has no such
+/// line: its straight edges end faces, which the other's rim crosses.
+fn ruling_over_rim(
+    ops: Operands<'_>,
+    side: Side,
+    (s, f): (EdgeId, FaceId),
+    e: EdgeId,
+    reach: f64,
+) -> Option<Contact> {
+    let (seam, rim) = (ops.of(side).edge(s)?, ops.of(side.other()).edge(e)?);
+    let (
+        EdgeShape::Curve {
+            curve: ruling @ Curve::Line(line),
+            interval: along,
+        },
+        EdgeShape::Curve {
+            curve: ring @ Curve::Circle(_),
+            interval: round,
+        },
+    ) = (seam.shape(), rim.shape())
+    else {
+        return None;
+    };
+    if !seam.fins().all(|fin| fin.face == f) {
+        return None;
+    }
+    // The seam lies in one half-plane of the axis, so each point of it has one foot on the rim.
+    let (p, t, _) = rim_foot(ring, round, line.point(along.mid()), reach)?;
+    let (q, u, _) = rim_foot(ruling, along, p, reach)?;
+    (q.distance(p) <= reach).then(|| {
+        let mine = Member {
+            on: On::Edge { edge: s, t: u },
+            point: q,
+        };
+        let theirs = Member {
+            on: On::Edge { edge: e, t },
+            point: p,
+        };
+        Contact::of(side, mine, theirs, reach, false)
+    })
+}
+
+/// PF8382: the corner `v` of the wall `f` of `side`, on the rim `e` of the other side's wall `g`
+/// that `f` lies along within `reach`, where the two are farther apart than the reach: two plane
+/// walls and a straight rim, or two cone walls and a round one. Walls that lean over the faces
+/// beside them stand a gap `h` apart square to them and their rims farther, along the face beside
+/// (`h` over the sine of the angle between the two). Closing the gap brings the rims together
+/// only where the strip of wall between them, `w` wide, is itself within the reach: read apart,
+/// that strip would be a face no body holds. A wider one is a shoulder of the wall and stays. So
+/// the two are one place where
 /// - `e` parts `g` from a plane face that a plane face of `v` lies in along the whole of `e`,
 ///   so both rims end at one face beside the walls;
-/// - `h` and `w`, square to `e`, are both within the reach: `v` is then within `sqrt(2)` of it
-///   from the line of `e`.
+/// - `h` and `w` are both within the reach: `v` is then within `sqrt(2)` of it from `e`.
+///
+/// Two cones whose material is on one side ([`cones_face_alike`]) have the flat faces at their
+/// rims over each other, so the strip is no face beside them but a part of the film: `w` does not
+/// count, as it does not for flat walls, whose corners [`joined`] makes one there. Only where `v`
+/// is within twice the reach, which the merge holds as one place, of the place on `e` it joins:
+/// past an end of `e` that is the end, farther off than `v`'s foot on the whole circle.
+///
+/// `h` and `w` are read at `v`'s foot on `e`, square to `e`: on a round rim in the half-plane of the
+/// cone's axis through `v`, where the wall is straight.
 fn rests_on_rim(
     ops: Operands<'_>,
     side: Side,
@@ -2727,38 +2863,43 @@ fn rests_on_rim(
         _ => None,
     };
     let (vx, ed) = (own.vertex(v)?, other.edge(e)?);
-    let EdgeShape::Curve {
-        curve: Curve::Line(line),
-        interval,
-    } = ed.shape()
-    else {
+    let p = vx.point();
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
     };
-    let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
-    let (along, p) = (hi - lo, vx.point());
-    let length = along.length();
-    let s = (p - lo).dot(along) / length;
-    // The foot, at the end itself where it is within the reach of one.
-    if !(s >= -reach && s <= length + reach) {
-        return None;
-    }
     // Read square to the rim: how far past its end the corner stands is no strip of wall.
-    let off = p - (lo + along * (s / length));
-    let s = s.clamp(0.0, length);
-    let foot = lo + along * (s / length);
-    let (_, wall) = plane(other, g)?;
+    let (foot, t, off) = rim_foot(curve, interval, p, reach)?;
+    let wall = match (other.face(g)?.surface(), curve) {
+        (Surface::Plane(w), Curve::Line(_)) => Vec3::from(w.frame().z()),
+        (Surface::Cone(w), Curve::Circle(_)) => {
+            // Its radius climbs by `slope` along `z`.
+            let z = w.frame().z().as_vec() * w.sense().sign();
+            let from = foot - w.frame().origin();
+            let out = *(from - z * from.dot(z)).normalized()?;
+            *(out - z * w.slope()).normalized()?
+        }
+        _ => return None,
+    };
     let h = off.dot(wall);
     let w = (off - wall * h).length();
-    if off.length() <= reach || h.abs() > reach || w > reach {
+    if off.length() <= reach || h.abs() > reach {
+        return None;
+    }
+    // At the rim's own end (two cones whose seams are in line) the two are corners of one place.
+    let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let round = matches!(curve, Curve::Circle(_));
+    let at_end = (ed.ends().into_iter().filter(|_| round))
+        .filter_map(|u| Some((u, other.vertex(u)?.point())))
+        .find(|(_, at)| at.distance(foot) <= rounding);
+    let apart = p.distance(at_end.map_or(foot, |(_, at)| at));
+    if w > reach && !(apart <= 2.0 * reach && cones_face_alike(ops, side, f, g)) {
         return None;
     }
     // The face beside `g` across `e`, and one of `v`'s in its plane.
     let beside = ed.fins().map(|fin| fin.face).find(|&x| x != g)?;
     let (o, n) = plane(other, beside)?;
-    // Both ends of the rim, so all of it: the height over a plane is affine along a line.
     let level = |x: FaceId| {
-        plane(own, x)
-            .is_some_and(|(q, m)| [lo, hi].iter().all(|&end| (end - q).dot(m).abs() <= reach))
+        plane(own, x).is_some_and(|at| rim_off(curve, interval, at).is_some_and(|d| d <= reach))
     };
     if (p - o).dot(n).abs() > reach {
         return None;
@@ -2766,7 +2907,6 @@ fn rests_on_rim(
     if !(vx.edges().flat_map(scx_brep::Edge::fins)).any(|fin| fin.face != f && level(fin.face)) {
         return None;
     }
-    let t = interval.min() + (interval.max() - interval.min()) * (s / length);
     Some(Contact::of(
         side,
         Member {
@@ -2774,12 +2914,88 @@ fn rests_on_rim(
             point: p,
         },
         Member {
-            on: On::Edge { edge: e, t },
+            on: at_end.map_or(On::Edge { edge: e, t }, |(u, _)| On::Vertex(u)),
             point: foot,
         },
         reach,
         false,
     ))
+}
+
+/// How far `p` stands off a plane or a cone wall, square to it and signed; `None` for any other
+/// surface, and on a cone's axis.
+fn height_over(wall: &Surface, p: Point3) -> Option<f64> {
+    match wall {
+        Surface::Plane(w) => Some((p - w.frame().origin()).dot(*w.frame().z())),
+        Surface::Cone(w) => {
+            let from = p - w.frame().origin();
+            let z = w.frame().z().as_vec() * w.sense().sign();
+            let up = from.dot(z);
+            let across = (from - z * up).length();
+            (across > 0.0).then(|| {
+                let slope = w.slope();
+                (across - w.radius().mm() - slope * up) / scx_num::fmath::hypot(slope, 1.0)
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The foot of `p` on a straight or a round rim, at the rim's end itself where it is past it by
+/// no more than `reach`, with its parameter and `p` from the whole line or circle; `None` past an end by more, or for any other curve.
+fn rim_foot(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    reach: f64,
+) -> Option<(Point3, f64, Vec3)> {
+    match curve {
+        Curve::Line(line) => {
+            let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
+            let along = hi - lo;
+            let length = along.length();
+            let s = (p - lo).dot(along) / length;
+            if !(s >= -reach && s <= length + reach) {
+                return None;
+            }
+            let off = p - (lo + along * (s / length));
+            let s = s.clamp(0.0, length);
+            let t = interval.min() + (interval.max() - interval.min()) * (s / length);
+            Some((lo + along * (s / length), t, off))
+        }
+        Curve::Circle(ring) => {
+            let r = ring.radius().mm();
+            // `invert` counts on from the interval's start: a foot just before it is a turn too far.
+            let at = ring.invert(p, Some(interval)).into_foot().at;
+            let turn = core::f64::consts::TAU;
+            let at = if at - interval.max() > interval.min() + turn - at {
+                at - turn
+            } else {
+                at
+            };
+            let t = at.clamp(interval.min(), interval.max());
+            // Past an end the foot is the end, `p` off it along the rim by its turn.
+            ((at - t).abs() * r <= reach).then(|| (ring.point(t), t, p - ring.point(at)))
+        }
+        _ => None,
+    }
+}
+
+/// The most a straight rim stands off the plane through `q` square to `m`, at an end, as the
+/// height over a plane is affine along it; or a round one's whole circle, its centre's height and
+/// its radius times the sine between the planes. `None` for any other curve.
+fn rim_off(curve: &Curve, interval: &Extent1d, (q, m): (Point3, Vec3)) -> Option<f64> {
+    let off = |p: Point3| (p - q).dot(m).abs();
+    match curve {
+        Curve::Line(line) => {
+            Some(off(line.point(interval.min())).max(off(line.point(interval.max()))))
+        }
+        Curve::Circle(ring) => {
+            let f = ring.frame();
+            Some(off(f.origin()) + ring.radius().mm() * f.z().cross(m).length())
+        }
+        _ => None,
+    }
 }
 
 /// A vertex where exactly three planar faces meet: its point, and each face with its
@@ -3011,6 +3227,118 @@ mod corner_tests {
                         .any(|m: &Member| matches!(m.on, On::Edge { edge: e, .. } if e == edge))
                 });
                 assert!(on_rim);
+            }
+        }
+    }
+
+    /// PF8382 (review 1281D): past the end of a trimmed round rim a corner joins the end, so what
+    /// counts is its distance from there, not from its foot on the whole circle. Two coaxial cones
+    /// of slope 2, both solid inward and level at `z = 0`, of radii 10 and 10 plus 1.9 of the reach
+    /// there, each a sector: the gap square to the walls is 0.85 of the reach, the strip 1.7. The
+    /// outer one's corner stands `past` the inner rim's end along it, at 0.9 of the reach 2.10 from
+    /// the end, at 0.5 1.96. Past either end: before the arc's start its foot is a turn away.
+    // The operands' geometry, not code under test.
+    #[allow(clippy::disallowed_methods)]
+    #[test]
+    fn a_corner_past_a_round_rims_end_joins_it_only_within_twice_the_reach_of_the_end() {
+        use super::rests_on_rim;
+        use crate::contact::On;
+        use crate::geom::Side;
+        use crate::{BooleanOp, boolean};
+        use scx_brep::EdgeShape;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_curve::Curve;
+        use scx_num::vector2d::Point2;
+        use scx_surface::Surface;
+        use scx_testkit::bodies::made::{Region, Segment, Span, cone, extrude};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let reach = doc.resolution().zone().mm();
+        let at = |r: f64, a: f64| Point2::new(r * a.cos(), r * a.sin());
+        // The cone wall of radius `r` at z = 0 between two angles, down to 2 above, its seam away.
+        let sector = |r: f64, [from, to]: [f64; 2]| -> Brep {
+            let away = -0.5 * (from + to);
+            let seam = Vec3::new(-away.cos(), away.sin(), 0.0);
+            let on = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
+            let round = cone(&on, [mm(r), mm(r - 4.0)], mm(2.0), &doc).unwrap().body;
+            let p = [Point2::new(0.0, 0.0), at(40.0, from), at(40.0, to)];
+            let segs = (0..3)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 3]))
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let low = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+            let wedge = extrude(&region, &low, Span::new(mm(0.0), mm(4.0)), &doc)
+                .unwrap()
+                .body;
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            boolean(&round, &wedge, BooleanOp::Intersect, &mut cx)
+                .unwrap()
+                .body
+        };
+        let wall = |b: &Brep| -> FaceId {
+            (b.faces().find(|f| matches!(f.surface(), Surface::Cone(_))))
+                .unwrap()
+                .id()
+        };
+        let inner = sector(10.0, [-1.0, 0.0]);
+        let rim = (inner.edges())
+            .find(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => (c.radius().mm() - 10.0).abs() < 1e-9,
+                _ => false,
+            })
+            .unwrap()
+            .id();
+        let r = 10.0 + 1.9 * reach;
+        for (past, joins) in [(0.9, false), (0.5, true)] {
+            let turn = past * reach / 10.0;
+            for (sides, corner, end) in [
+                ([turn, 1.0], turn, 0.0),
+                ([-2.0, -1.0 - turn], -1.0 - turn, -1.0),
+            ] {
+                let outer = sector(r, sides);
+                let point = |r: f64, a: f64| Point3::new(r * a.cos(), r * a.sin(), 0.0);
+                let near = |b: &Brep, q: Point3| {
+                    (b.vertices().find(|v| v.point().distance(q) < 1e-9))
+                        .unwrap()
+                        .id()
+                };
+                let (v, u) = (
+                    near(&outer, point(r, corner)),
+                    near(&inner, point(10.0, end)),
+                );
+                let of = ((v, wall(&outer)), (rim, wall(&inner)));
+                for (ops, side) in [
+                    (
+                        Operands {
+                            a: &outer,
+                            b: &inner,
+                        },
+                        Side::A,
+                    ),
+                    (
+                        Operands {
+                            a: &inner,
+                            b: &outer,
+                        },
+                        Side::B,
+                    ),
+                ] {
+                    let got = rests_on_rim(ops, side, of.0, of.1, reach);
+                    assert_eq!(got.is_some(), joins, "past {past} {end} {side:?}: {got:?}");
+                    let at_end = got.is_none_or(|c| {
+                        c.members
+                            .iter()
+                            .any(|m| matches!(m.on, On::Vertex(x) if x == u))
+                    });
+                    assert!(at_end, "past {past} {end} {side:?}");
+                }
             }
         }
     }

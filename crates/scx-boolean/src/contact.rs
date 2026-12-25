@@ -2654,36 +2654,6 @@ fn at_run(ops: Operands<'_>, side: Side, v: VertexId, run: impl Fn(EdgeId) -> bo
         .is_some_and(|vx| vx.edges().any(|e| run(e.id())))
 }
 
-/// Whether `p` stands off a cone face that the line edge `ed` (of `side`) bounds by a radii
-/// gap past `reach`: its distance from the cone's axis differs from the cone's radius at its
-/// height (either nappe) by more than the reach and the rounding of copies.
-fn off_cone_ruling(ops: Operands<'_>, side: Side, ed: Edge<'_>, p: Point3, reach: f64) -> bool {
-    if !matches!(
-        ed.shape(),
-        EdgeShape::Curve {
-            curve: Curve::Line(_),
-            ..
-        }
-    ) {
-        return false;
-    }
-    let rounding = rounding_of_copies(size_of(&[p])).mm();
-    ed.fins().any(|fin| {
-        let Some(face) = ops.of(side).face(fin.face) else {
-            return false;
-        };
-        let Surface::Cone(n) = face.surface() else {
-            return false;
-        };
-        let o = n.frame().origin();
-        let z = *n.frame().z() * n.sense().sign();
-        let h = (p - o).dot(z);
-        let radial = ((p - o) - z * h).length();
-        let rho = (n.radius().mm() + n.slope() * h).abs();
-        (radial - rho).abs() > reach + rounding
-    })
-}
-
 /// A vertex of `a` against a vertex of `b`: a distance, no work charged.
 fn vv(ops: Operands<'_>, touched: &Touched, va: VertexId, vb: VertexId) -> Option<Contact> {
     // PF6253: a seam's end apart from a wall is apart from that wall's vertices.
@@ -2784,15 +2754,6 @@ fn vertex_on_edge(
     else {
         return Ok(None);
     };
-    // PF5236: against a ruling of a cone (a line edge of a cone face), a vertex is on the edge
-    // only where its radius at its height is the cone's within the reach: the radii gap that
-    // tells two coaxial cones apart (the pin's `coaxial_cones_agree`) and a rim or ruling off
-    // a cone (`scx_surface::intersect_curve`). An inner cone's base corner a radii gap past
-    // the resolution from the outer one's is not cut into the outer seam, though it stands
-    // `w cos a` from it; the pin builds the wall between them whole.
-    if off_cone_ruling(ops, side.other(), ed, p, reach) {
-        return Ok(None);
-    }
     // PF2882: a sphere's pole apart from a face the edge lies on is apart from the edge.
     for fin in ed.fins() {
         if let Some(g) = ops.of(side.other()).face(fin.face)
