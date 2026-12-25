@@ -47,9 +47,7 @@ fn text(bodies: &[(&str, &Brep)], mode: Mode) -> Result<(String, f64, Vec<String
     let left_out = w
         .omitted
         .iter()
-        .map(|(_, why)| match why {
-            why => format!("no figures: {}", variant(why)),
-        })
+        .map(|(_, why)| format!("no figures: {}", variant(why)))
         .collect();
     Ok((w.into_parts().0.text, u, left_out))
 }
