@@ -28,6 +28,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::bowed_prism;
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 /// The wedge's length along x.
@@ -141,7 +142,7 @@ fn all(at: &str, p: &Pair, within: f64, warned: bool, failed: &mut Vec<String>) 
             let done = match boolean(a, b, op, &mut cx) {
                 Ok(done) => done,
                 Err(e) => {
-                    failed.push(format!("{at}: {e}"));
+                    failed.push(format!("{at}: refused: {e}"));
                     continue;
                 }
             };
@@ -270,5 +271,41 @@ fn a_shared_wall_turned_far_from_the_origin_or_a_net_answers_alike() {
         p.plate = net(&p.plate);
         all(&format!("both nets, {name}"), &p, within, true, &mut failed);
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// How far the bowed plate stands off its straight outline halfway up the bow.
+const BOW: f64 = 0.04;
+
+/// The plate's wall touches the wedge's at the wedge's two ends alone and bows up to [`BOW`] away
+/// between them, so the wedge's top leaves the plate through a section of its own, up to a quarter
+/// of a millimetre from the corner both its ends are beside. The ends' touches must not stand for
+/// that section: each operation is right or refused.
+#[test]
+fn a_wall_that_bows_off_the_wedges_between_its_ends_is_no_shared_wall() {
+    let (slope, gap) = (0.1584, 8e-6);
+    let mut failed = Vec::new();
+    for z in [[1.0, 4.0], [0.0, HIGH]] {
+        let mut p = pair(slope, gap, z, true, &flat());
+        let foot = -LONG * slope;
+        let outline = [
+            [-LONG, foot],
+            [0.0, 0.0],
+            [4.0, 4.0],
+            [4.0, 14.0],
+            [-14.0, 14.0],
+            [-14.0, foot],
+        ];
+        let doc = Document::default();
+        let plate = bowed_prism(&outline, HIGH, (BOW, z), &doc).unwrap();
+        p.plate = plate.finish(&doc).unwrap().0;
+        // over the heights, (deep - bow)^2 / (2 slope): the bow's own sums in closed form
+        let (deep, tall) = (LONG * slope - gap, z[1] - z[0]);
+        let (once, twice) = (BOW * 8.0 / 15.0, BOW * BOW * 128.0 / 315.0);
+        p.volumes[2] = tall * (deep * deep - 2.0 * deep * once + twice) / (2.0 * slope);
+        let at = format!("bowed, {z:?}");
+        all(&at, &p, within(slope, gap, z, LONG), false, &mut failed);
+    }
+    failed.retain(|e| !e.contains(": refused: "));
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

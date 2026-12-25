@@ -25,6 +25,7 @@ use crate::geom::{Operands, Side};
 use crate::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 
 mod apart;
+mod bowed_wall;
 mod chains;
 mod cleanup;
 mod contacts;

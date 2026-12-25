@@ -92,7 +92,7 @@ use crate::geom::{
 use crate::imprint::unbounded;
 use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::OwnCrossings;
-use crate::points::{Point, VertexTouch};
+use crate::points::{Point, SharedWall, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Readings, Touching};
 use crate::rim_touch;
@@ -446,6 +446,9 @@ pub(crate) struct FaceFace {
     /// out (PF3279, [`crate::points::face_touch_of_vertex`]): the sliver each would have cut
     /// is removed, recorded by the build.
     pub(crate) vertex_touches: Vec<VertexTouch>,
+    /// The corners among them read by a flat wall the operands share, each with the merged point
+    /// it is at ([`shared_corners`], PF8764).
+    pub(crate) shared_corners: Vec<(SharedWall, usize)>,
     /// The edges stage 3 shortened ([`crate::points::Shortened`], PF3679), for the build to
     /// name and record what each removed.
     pub(crate) shortened: Vec<crate::points::Shortened>,
@@ -7845,6 +7848,7 @@ fn pairs<'o>(
     let mut out = FaceFace {
         crossings: found.touched.apart().clone(),
         vertex_touches: found.touches.clone(),
+        shared_corners: shared_corners(&found.touches, &found.points),
         shortened: found.shortened.clone(),
         ..FaceFace::default()
     };
@@ -10824,13 +10828,17 @@ fn sections(
                     ));
                 }
                 // Both ends at crossings a shared wall read as corners (row `PF8764`,
-                // [`wall_corner`]): the piece is the edge between those corners.
+                // [`beside_shared_edge`]): the piece is the edge between those corners.
                 if ends == [None, None]
                     && !closed
-                    && let [Some(i), Some(j)] = [t.min(), t.max()].map(|at| {
-                        wall_corner(points, near, of, curve.point(at), reach, read_touches)
-                    })
-                    && i != j
+                    && beside_shared_edge(
+                        points,
+                        near,
+                        of,
+                        [t.min(), t.max()].map(|at| curve.point(at)),
+                        reach,
+                        read_touches,
+                    )
                 {
                     continue;
                 }
@@ -11133,39 +11141,77 @@ fn corner_of(
     })
 }
 
-/// Row `PF8764`: the merged point of the corner the crossing at `p`, an open end of a section of
-/// the pair `of`, was read as by a wall the two operands share
-/// ([`crate::points::VertexTouch::corner`]). The section is one operand's copy of that wall
-/// against the wall that leaves it at the corner; the other operand's own two walls meet along
-/// the corner's edge, which lies on the first copy. So a piece of the section from one such corner
-/// to another is that edge once more, the gap of the two copies over the sine of the angle
-/// away from it, and is no section of its own.
+/// Row `PF8764`: whether a section of the pair `of`, whose open ends are at `ends`, is an edge one
+/// operand has already, by a flat wall the two share ([`crate::points::SharedWall`]). The section is
+/// one operand's copy of that wall against a flat wall that leaves it along a straight edge of the
+/// other operand, whose own two walls meet along that edge. Each end is a crossing read as a
+/// corner on that same edge, by the same two copies, at two different merged points. The section of
+/// the planes runs beside the edge, the copies' gap over the sine of the angle away from it all along,
+/// so it is that edge once more. Ends read by two walls, or on two edges, say nothing of
+/// what is between them.
 // perf: a distance per crossing read as a touch; nothing where stage 2 read none.
-fn wall_corner(
+fn beside_shared_edge(
     points: [&[Point]; 2],
     near: &[usize],
     of: &[Of<'_>; 2],
-    p: Point3,
+    ends: [Point3; 2],
     reach: f64,
     touches: &[VertexTouch],
-) -> Option<usize> {
-    touches.iter().find_map(|vt| {
-        let mine = of.iter().find(|o| o.side == vt.side)?;
-        let other = of.iter().find(|o| o.side != vt.side)?;
-        if vt.corner.is_none()
-            || !vt.faces.contains(&other.face.id())
-            || vt.at.distance(p) > reach
-            || !mine.face.uses().any(|u| u.record().edge == vt.edge)
-        {
-            return None;
-        }
-        let k = usize::from(vt.side == Side::B);
-        near.iter().copied().find(|&i| {
-            merged(points, i)
-                .and_then(|q| q.on.get(k))
-                .is_some_and(|on| on.contains(&On::Vertex(vt.vertex)))
+) -> bool {
+    let read = |p: Point3| {
+        touches.iter().filter_map(move |vt| {
+            let shared = vt.corner.as_ref()?;
+            let k = usize::from(vt.side == Side::B);
+            let at = |i: usize| {
+                merged(points, i)
+                    .and_then(|q| q.on.get(k))
+                    .is_some_and(|on| on.contains(&On::Vertex(vt.vertex)))
+            };
+            (vt.at.distance(p) <= reach)
+                .then(|| near.iter().copied().find(|&i| at(i)))
+                .flatten()
+                .map(|i| (shared, i))
         })
+    };
+    let [p, q] = ends;
+    read(p).any(|(s, i)| {
+        let [Some(own), Some(copy)] = [s.corner, s.corner.other()]
+            .map(|side| of.iter().find(|o| o.side == side).map(|o| o.face))
+        else {
+            return false;
+        };
+        let [wall, twin] = match s.corner {
+            Side::A => s.walls,
+            Side::B => [s.walls[1], s.walls[0]],
+        };
+        copy.id() == twin
+            && own.id() != wall
+            && read(q).any(|(r, j)| {
+                i != j
+                    && r.corner == s.corner
+                    && r.walls == s.walls
+                    && s.edges
+                        .iter()
+                        .filter(|e| r.edges.contains(e))
+                        .any(|&e| own.uses().any(|u| u.record().edge == e))
+            })
     })
+}
+
+/// Each corner stage 2 read a crossing as by a flat wall the operands share, with the merged point
+/// of the corner's vertex: what the build keeps that wall by (`caps::corner_copies`).
+fn shared_corners(touches: &[VertexTouch], points: &[Point]) -> Vec<(SharedWall, usize)> {
+    let at = |vt: &VertexTouch| {
+        let k = usize::from(vt.side == Side::B);
+        let here = On::Vertex(vt.vertex);
+        points
+            .iter()
+            .position(|p| p.on.get(k).is_some_and(|on| on.contains(&here)))
+    };
+    touches
+        .iter()
+        .filter_map(|vt| Some((vt.corner.clone()?, at(vt)?)))
+        .collect()
 }
 
 /// Whether the piece of `curve` over `t`, both of whose ends [`corner_of`] put at one merged

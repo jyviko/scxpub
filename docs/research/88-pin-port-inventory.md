@@ -161558,21 +161558,27 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
 
-## PF8764 as built (2026-12-25): a wall the two bodies share decides a crossing beside its corner, at any heights
+## PF8764 as built (2026-12-25): a flat wall the two bodies share decides a crossing beside its corner, at any heights
 
-Second landing of PF7886; its module `corner_crossing` is gone, one rule in its place.
+Second landing of PF7886. Its module `corner_crossing` (a crossing of two straight edges, by a third edge that runs along one of them) stays as
+it was, for walls of any kind; this reads the crossings of an edge with a wall, and of flat walls alone.
 - **The case.** A wedge along a plate's slanted wall, `8e-6` lower. Its top leaves the corner they share at 9 degrees and crosses the
   plate's wall `5.1e-5` along. The plate's wall was cut there and the wedge's own long wall, which is the same place, was not: `Defect(Piece)` with
   flush caps, `Defect(Trace)`, `Defect(Build)` or `NonManifold` at other overlapping heights. A wedge standing on the plate built (PF7886).
-- **Stage 2** (`points::beside_one_wall`, read by `face_touch_of_vertex`). The pin's proof, on faces instead of pairs of
-  coincident line edges: where a face of one body is one at the corner with a face of the other, the wall that leaves it there meets
-  both at the corner alone. The crossing is that vertex's touch, however far along, where the piece up to it is proved within reach. The
-  touch is recorded and warned as every other one is (PF3279).
-- **Stage 4** (`faceface::wall_corner`). The section of the one copy of the shared wall with the wall that leaves it runs beside the
-  corner's edge from one such crossing to the next. It is that edge once more and is left out.
+- **Stage 2** (`points::beside_one_wall`, read by `face_touch_of_vertex`). Two walls are one where each is a plane, or a net proved to lie in one
+  to the rounding of copies, and the one lies within the coincidence of the other's plane over its whole box. The wall that leaves them is flat
+  too, along a straight edge at the corner. Its section with either copy is then that edge, moved by the gap over the sine of the angle and by the same
+  all along, so the crossing is that vertex's touch, however far along, where the piece up to it is proved within reach. The touch carries the
+  two copies, whose corner it is and the edge (`points::SharedWall`), and is recorded and warned as every other one is (PF3279).
+- **Curved walls** keep the bounds on the crossing's own error (`within_edge_crossing`, `within_crossing_uncertainty`). Such a wall may touch the other
+  at both ends of an edge and part between them: one that bows `0.04` off has a section `0.25` from the corner's edge
+  (`tests/bowed_wall.rs`).
+- **Stage 4** (`faceface::beside_shared_edge`). The section of the one copy with the wall that leaves it is left out where both its ends are
+  such crossings, by the same two copies, at the two ends of one straight edge of that wall: it is that edge once more.
 - **Build** (`caps::corner_copies`). In the common part the shared wall and the wall that leaves it meet at the corner's edge. The copy
-  whose own body has that corner stands: the other crosses its neighbour the same `5.1e-5` off the edge, past what the edge records. If each copy has
-  such a corner, `a`'s stands as before.
+  whose own body has that corner stands: the other crosses its neighbour the same `5.1e-5` off the edge, past what the edge records. The pieces are
+  those of the two copies the corner was read by, at its vertex, with the same edges used as often and the same way round; a piece without exactly one such
+  twin is left. If a piece has such a corner of each body, `a`'s stands as before.
 - **Flush caps** make no difference here. The pin keeps the crossing there (`flush_faces`), as its merge refuses some of those without it.
 - **Pin.** Its kernel call refuses most of these at overlapping heights and gaps of `3.5e-6` to `1.01e-5` (flush, through, out of the top: all six
   operations from `8e-6` on); SolidCraft 0.68 builds the flush case.
@@ -161584,4 +161590,4 @@ Second landing of PF7886; its module `corner_crossing` is gone, one rule in its 
   builds all of these plate-first cuts, valid. (4) No warning where one contact is read with nothing cut off: a wedge `1e-7` or `1e-6` lower or `8e-6`
   higher than the plate's wall is taken as on it, the volume off by up to the gap over the wall (4e-4 mm3 seen), as before. (5) A wedge written as a net against a
   plate of planes, wedge less plate, flush or inside: `ThinnerThanResolution`, where two planes or two nets build.
-- `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::points::beside_one_wall (whole)`; `flush_faces -> not needed`.
+- `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::corner_crossing` and `scx_boolean::points::beside_one_wall`; `flush_faces -> not needed`.

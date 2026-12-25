@@ -13,6 +13,7 @@ use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, Reading, classify};
 use crate::contact::{Contact, Refusal, Rests, Sampling, Span, Touched, interferences, note_taken};
+use crate::corner_crossing::without_corner_crossings;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -871,6 +872,8 @@ pub(crate) fn interfere_pairs(
     let mut contacts = found.contacts;
     let corners = coincident_corners(ops, &pairs, &found.touched, &contacts, budget, stop)?;
     contacts.extend(corners);
+    // A crossing of two edges beside a corner that can only be that corner (PF7886).
+    let contacts = without_corner_crossings(ops, contacts);
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
     let points = merged.points;
     let mut spans = found.spans;

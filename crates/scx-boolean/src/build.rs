@@ -1066,7 +1066,7 @@ fn selected(
         .collect();
     // PF8764: and `b`'s copy of a shared wall whose corner with the wall beside it is `b`'s.
     if common_only {
-        for one in caps::corner_copies(ops, &m, ff) {
+        for one in caps::corner_copies(&m, ff) {
             if parted_b.iter().all(|p| p.0 != one.0) {
                 parted_b.push(one);
             }
