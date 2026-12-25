@@ -164108,3 +164108,16 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
 - Corners of both convexities (rounds in the hollows, sharp edges standing out: PF5177's saddle) keep the n-sided fill: no surface there bends one way.
 - solidcore refuses a setback at every such corner.
 - Tests: `one_bend_corner.rs` (r 1, 2, 5, 10; unequal; walls at 60 to 135 degrees; drafted walls; the NURBS twin), `graph/tests.rs`, `health/tests.rs`.
+## PF8800 as built (12-25)
+
+- `scx_blend::blend_patched` opens a blend's set-back corners and fills each with `scx_repair::patch_loop`, one operation; the application did the two steps itself. `blend_patched_sizes` names setbacks that build where the ones asked are too short.
+- Why: `blend_open` cuts a corner with the blend's own G1 fill and takes it off again, so the setback it names is what that fill needs (1.187 r at a box's corner of three rounds). The G2 patch put in the hole misses its angle there (0.05 to 0.058 degrees for 0.05 allowed, up to 1.245 r).
+- A size is named only after the whole operation was built with it, every short corner raised together, and `scx_check` at `Scope::Feature` found no fault. Sizes are whole thousandths of a millimetre, rounded up. They are not claimed to be the least: the search bisects a predicate not proved monotone, on thousandths of the setbacks asked up to twice them or the room on their edges.
+- A corner may be raised twice, for its opening and for its patch: all corners open before any is patched.
+- `CornerPatchSpec::most_reported_jump` is a limit on the figure the patch reports, not on the surface: a patch's largest `jumps`, or a matched patch's curvature miss, which is read at the fill's own stations 15 per cent clear of the corners. A named size says which (`ReportedJump`: `Bounded` or `Sampled`, `None` where the patch reports none).
+- That figure leaves out 15 per cent of the run beside each corner of the hole, where the fill leaves the curvature free on purpose: the round and the plane that meet there ask two. A corner is a turn of more than a degree, so a run may be several edges.
+- A build or check that runs out of its budget, is cancelled or meets a defect ends the search with that error. It is never read as a size that does not build. `Unsound` is a finished check that found a fault.
+- A join cut by a later corner's patch is carried piece by piece; a hole's `edges` and `jumps` belong to the sheet it was filled in.
+- A patch face is recorded as made from the picked edges that meet at its corner and the vertex.
+- The search repeats whole builds, so it is a call of its own and `blend_patched` names no size.
+- The patch still refuses between the opening's size and its own (PF2047). Solidcore has the fault too: it names the opening's size.
