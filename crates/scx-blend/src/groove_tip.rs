@@ -544,7 +544,9 @@ pub(crate) fn chamfer_closing_groove(
     // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
-    if body.face(g.ball).is_some_and(|f| host::takes(f.surface())) {
+    let zone = body.resolution().zone().mm();
+    let host = body.face(g.ball);
+    if host.is_some_and(|f| host::takes(f.surface(), zone)) {
         return host::option_f(body, asks, &g, opts, cx);
     }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run

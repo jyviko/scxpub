@@ -899,12 +899,7 @@ fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
     let built: Vec<_> = (TURNED.into_iter())
         .filter(|&(tilt, s, _)| (tilt, s) != NEARLY_CLOSED)
         .collect();
-    turned_slits(
-        &built,
-        (Proofs::Sample, Proofs::Sample),
-        Some(1.41),
-        true,
-    );
+    turned_slits(&built, (Proofs::Sample, Proofs::Sample), Some(1.41), true);
 }
 
 /// The size of [`TURNED`] left out above, a hair past where the two chamfers pass each other.
@@ -1420,8 +1415,18 @@ fn chamfer_nets(
     s: f64,
     (promotes, proofs): (bool, Proofs),
 ) -> Result<Brep, InsertError> {
+    chamfer_told(body, edges, s, (promotes, proofs)).map(|(out, _)| out)
+}
+
+/// [`chamfer_nets`], with what it said.
+fn chamfer_told(
+    body: &Brep,
+    edges: &[EdgeId],
+    s: f64,
+    ways: (bool, Proofs),
+) -> Result<(Brep, Vec<Warning>), InsertError> {
     let size = Size::Chamfer(Chamfer::Equal(mm(s)));
-    blend_nets(body, edges, (size, Section::Chord), (promotes, proofs))
+    blend_told(body, edges, (size, Section::Chord), ways)
 }
 
 /// The blend of `edges` of this size and section under `proofs`, geometry promotion on or off.
@@ -1431,6 +1436,16 @@ fn blend_nets(
     (size, section): (Size, Section),
     (promotes, proofs): (bool, Proofs),
 ) -> Result<Brep, InsertError> {
+    blend_told(body, edges, (size, section), (promotes, proofs)).map(|(out, _)| out)
+}
+
+/// [`blend_nets`], with what it said.
+fn blend_told(
+    body: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    (promotes, proofs): (bool, Proofs),
+) -> Result<(Brep, Vec<Warning>), InsertError> {
     let doc = Document::default();
     let settings = Settings::new()
         .with_proofs(proofs)
@@ -1442,7 +1457,7 @@ fn blend_nets(
         size,
         section,
     };
-    blend(body, &[ask], &mut cx).map(|b| b.done.body)
+    blend(body, &[ask], &mut cx).map(|b| (b.done.body, b.done.report.warnings))
 }
 
 /// The slit torus of [`grooved`], its ring's axis up or down: its net runs the other way round
@@ -1697,13 +1712,20 @@ const RODS: [(f64, [f64; 2], f64, f64, f64); 20] = [
 
 /// Each of [`RODS`] cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
 /// run round just where they do, where the rims are nowhere over `2 s` apart: on the plain slit
-/// past `s* = (10 + zA) tan(half)`.
-fn rods_at_option_f(proofs: Proofs) {
+/// past `s* = (10 + zA) tan(half)`. With `nets`, every face on its NURBS image and geometry
+/// promotion off.
+fn rods_at_option_f(proofs: Proofs, nets: bool) {
     let mut off = Vec::new();
     for (z_a, leans, tilt, s, want) in RODS {
-        let what = format!("rod zA {z_a} walls {leans:?} tilt {tilt} s {s} {proofs:?}");
+        let what = format!("rod zA {z_a} walls {leans:?} tilt {tilt} s {s} {proofs:?} nets {nets}");
         let body = leaning(0.0, false, z_a, leans, tilt, proofs);
-        let (out, said) = match chamfer_under(&body, &rims(&body), s, proofs) {
+        let edges = rims(&body);
+        let made = if nets {
+            chamfer_told(&on_nets(&body), &edges, s, (false, proofs))
+        } else {
+            chamfer_under(&body, &edges, s, proofs)
+        };
+        let (out, said) = match made {
             Ok(made) => made,
             Err(e) => {
                 off.push(format!("{what}: {e}"));
@@ -1731,12 +1753,24 @@ fn rods_at_option_f(proofs: Proofs) {
 
 #[test]
 fn a_slit_rod_has_both_rims_chamfered_at_option_f() {
-    rods_at_option_f(Proofs::Sample);
+    rods_at_option_f(Proofs::Sample, false);
 }
 
 #[test]
 fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
-    rods_at_option_f(Proofs::Prove);
+    rods_at_option_f(Proofs::Prove, false);
+}
+
+/// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
+/// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
+#[test]
+fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
+    rods_at_option_f(Proofs::Sample, true);
+}
+
+#[test]
+fn a_slit_rods_nurbs_twin_is_chamfered_at_option_f_under_prove() {
+    rods_at_option_f(Proofs::Prove, true);
 }
 
 /// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either

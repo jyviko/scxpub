@@ -72,6 +72,11 @@
 //!   ([`scx_nurbs_surface::NurbsSurface::image_gap`]), its parameters' start included: a ring whose
 //!   start is off the bisector is united, as a turned slit is (row `PF7393`). The bound is of the
 //!   reflection as its map is stored, not of the map's own rounding from the ideal bisector;
+//! - a net that runs straight ([`Straight`]), as a rod's image does, is always united (row `PF6375`):
+//!   the union builds every size tried, mirrored or not, where the trim on the bisector is refused
+//!   on some under Prove and the blend's mitre on most turned ones. It is taken only where the
+//!   part is the grooved rod alone, its ends clear of both whole rims; beside anything else the
+//!   chamfer is the blend's;
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
 //!   the rim is a loop of the host's and the wall's edges alone. Trimmed on the bisector, the part
@@ -167,10 +172,14 @@ pub(super) fn option_f(
     else {
         return Ok(None);
     };
+    let straight = Straight::read(&host, zone);
     let ends = match &host {
         Surface::Cylinder(c) => {
             // the plain rod's walls are planes
-            let flat = |f: FaceId| body.face(f).is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
+            let flat = |f: FaceId| {
+                body.face(f)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+            };
             if !(flat(*w0) && flat(*w1)) {
                 return Ok(None);
             }
@@ -184,10 +193,24 @@ pub(super) fn option_f(
             if !mirrors(&host, n, t0, far, zone) && mitre_stops_them(c, t0, [a0, a1], s, zone) {
                 return Ok(None);
             }
-            let Some(long) = rod_ends(c, t0, [a0, a1], s) else {
+            let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+            let Some(long) = rod_ends((o, z, c.radius().mm()), t0, [a0, a1], s) else {
                 return Ok(None);
             };
             Some((c, long))
+        }
+        Surface::Nurbs(_) if straight.is_some() => {
+            let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+                return Ok(None);
+            };
+            let clear = |rod: &Straight| {
+                let long = rod_ends((rod.at, rod.z, rod.r), t0, [a0, a1], s)?;
+                rod.alone(body, [g.ball, *w0, *w1], long).then_some(())
+            };
+            if straight.as_ref().and_then(clear).is_none() {
+                return Ok(None);
+            }
+            None
         }
         _ => None,
     };
@@ -209,7 +232,7 @@ pub(super) fn option_f(
     let Some(reach) = whole.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
         return Ok(None);
     };
-    let mirrored = mirrors(whole_host, n, t0, reach, zone);
+    let mirrored = straight.is_none() && mirrors(whole_host, n, t0, reach, zone);
     let slit = Slit {
         body,
         whole,
@@ -222,7 +245,7 @@ pub(super) fn option_f(
         walls: &g.walls,
     };
     // two trims of one law, chosen by the slit's shape: on the bisector where it mirrors the
-    // host, by the union where it does not
+    // host, by the union where it does not, and on a straight net always
     let trim = if mirrored { Slit::halved } else { Slit::united };
     let Some(Trimmed {
         done,
@@ -749,13 +772,17 @@ fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64
     (to_axis.dot(w) + r * w.length() * fmath::cos(round)) * cos > 2.0 * s
 }
 
-/// How far along its axis from its frame's origin the rod `c` runs to hold every wall's whole
-/// rim, a chamfer `s` past it and its own radius more: the walls are the planes through `at` square
+/// How far along its axis `z` from its point `on_axis` a rod of radius `r` runs to hold every wall's
+/// whole rim, a chamfer `s` past it and its own radius more: the walls are the planes through `at` square
 /// to `axes`, each of which leaves the rod within `r h / up` of where it meets the axis, `up` and
 /// `h` its normal's parts along the axis and across it. `None` for a wall along the rod.
-fn rod_ends(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64) -> Option<[f64; 2]> {
-    let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
-    let from = at - c.frame().origin();
+fn rod_ends(
+    (on_axis, z, r): (Point3, Vec3, f64),
+    at: Point3,
+    axes: [Vec3; 2],
+    s: f64,
+) -> Option<[f64; 2]> {
+    let from = at - on_axis;
     let [mut lo, mut hi] = [from.dot(z); 2];
     for n in axes {
         let up = n.dot(z);
@@ -1246,9 +1273,102 @@ fn mirrors(host: &Surface, n: Vec3, at: Point3, reach: f64, zone: f64) -> bool {
     2.0 * ((centre - at).dot(n).abs() + turn * far) <= zone
 }
 
-/// Whether option F takes a groove's host on `s`: a rod, or a ring ([`rings`]).
-pub(super) fn takes(s: &Surface) -> bool {
-    matches!(s, Surface::Cylinder(_)) || rings(s)
+/// Whether option F takes a groove's host on `s`: a rod, a net that runs straight ([`Straight`]), or
+/// a ring ([`rings`]).
+pub(super) fn takes(s: &Surface, zone: f64) -> bool {
+    matches!(s, Surface::Cylinder(_)) || rings(s) || Straight::read(s, zone).is_some()
+}
+
+/// A net that is one closed curve moved along a line, as a rod's image is, whatever the curve (row
+/// `PF6375`).
+struct Straight {
+    /// A point its rows of control points stand round.
+    at: Point3,
+    /// The way it runs.
+    z: Vec3,
+    /// How far from the line through `at` along `z` it can be: its control points' farthest.
+    r: f64,
+}
+
+impl Straight {
+    /// `s` as one: it closes exactly one way round and not the other, records no period (row
+    /// `PF6703`), and its rows of control points across are the first moved along one line, each
+    /// point to within the `zone` and with the weight it has there. The surface is then within the
+    /// zone of its end curve moved along that line. `None` for anything else.
+    fn read(s: &Surface, zone: f64) -> Option<Self> {
+        let Surface::Nurbs(net) = s else {
+            return None;
+        };
+        let axes = [ParamAxis::U, ParamAxis::V];
+        if axes.iter().any(|&a| net.period(a).is_some()) {
+            return None;
+        }
+        let poles = net.points();
+        // the index of the `i`th point round the `j`th row across
+        let (round, rows, round_u) = match axes.map(|a| closed_exactly(net, a).is_some()) {
+            [true, false] => (poles.nrows(), poles.ncols(), true),
+            [false, true] => (poles.ncols(), poles.nrows(), false),
+            _ => return None,
+        };
+        let index = |i: usize, j: usize| if round_u { (i, j) } else { (j, i) };
+        let pole = |i: usize, j: usize| {
+            let (i, j) = index(i, j);
+            poles.get(i, j).map(|&p| Point3::from(p))
+        };
+        let weight = |i: usize, j: usize| {
+            let (i, j) = index(i, j);
+            net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())
+        };
+        let from = pole(0, 0)?;
+        let z = (pole(0, rows.checked_sub(1)?)? - from)
+            .normalized()?
+            .as_vec();
+        for j in 1..rows {
+            let step = z * (pole(0, j)? - from).dot(z);
+            for i in 0..round {
+                // (written so that a distance that is not a number is refused)
+                let near = (pole(i, j)? - pole(i, 0)? - step).length() <= zone;
+                if !near || weight(i, j)?.to_bits() != weight(i, 0)?.to_bits() {
+                    return None;
+                }
+            }
+        }
+        // the last point round is the first again
+        let ring: Vec<Vec3> = (1..round)
+            .map(|i| pole(i, 0).map(|p| p - from))
+            .collect::<Option<_>>()?;
+        let middle = ring.iter().fold(Vec3::ZERO, |a, &b| a + b) * (1.0 / ring.len() as f64);
+        let r = ring
+            .iter()
+            .map(|&p| (p - middle).cross(z).length())
+            .fold(0.0_f64, f64::max);
+        Some(Self {
+            at: from + middle,
+            z,
+            r: r + zone,
+        })
+    }
+
+    /// Whether `body` is this rod and the slit in it and nothing else: the faces `slit`, its side
+    /// first and then the two walls, and two ends of one loop each, whose edges are all the side's
+    /// and stand clear of `lo` to `hi` along the rod from `self.at`.
+    fn alone(&self, body: &Brep, slit: [FaceId; 3], [lo, hi]: [f64; 2]) -> bool {
+        let [side, ..] = slit;
+        let up = |p: Point3| (p - self.at).dot(self.z);
+        let clear = |e: EdgeId| {
+            let past = least(body, e, up).is_some_and(|(x, _)| x >= hi)
+                || least(body, e, |p| -up(p)).is_some_and(|(x, _)| -x <= lo);
+            past && faces_of(body, e).contains(&side)
+        };
+        let ends: Vec<_> = body.faces().filter(|f| !slit.contains(&f.id())).collect();
+        ends.len() == 2
+            && ends.iter().all(|f| {
+                f.loops().count() == 1
+                    && f.loops()
+                        .flat_map(|lp| lp.uses())
+                        .all(|u| clear(u.edge().id()))
+            })
+    }
 }
 
 /// Whether a groove's host on `s` is a ring that option F takes: an analytic torus, or a net that
