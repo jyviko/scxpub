@@ -491,7 +491,8 @@ impl Slit<'_> {
         let mut united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         if self.on_plain_rod() {
-            return self.off_the_part([one, other], united, made_by, tip, budget, cx);
+            let cuts = [&one.report.warnings, &other.report.warnings];
+            return self.off_the_part(cuts.map(Vec::as_slice), united, made_by, tip, budget, cx);
         }
         self.name_root(&united.body, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
@@ -556,14 +557,14 @@ impl Slit<'_> {
     }
 
     /// The part less what the plain rod's `united` walls' parts do not hold of it: the groove
-    /// again, and its two bevels. `cuts` are the two parts, for what their chamfers said.
+    /// again, and its two bevels. `cuts` is what the two parts' chamfers said.
     ///
     /// # Errors
     ///
     /// [`Self::less`]'s.
     fn off_the_part(
         &self,
-        cuts: [Done<scx_boolean::NoItems>; 2],
+        cuts: [&[Warning]; 2],
         united: Done<scx_boolean::NoItems>,
         made_by: Vec<Bevel>,
         tip: VertexId,
@@ -577,13 +578,8 @@ impl Slit<'_> {
             .less(self.body, &lost.body, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         let mut said = united.report.warnings;
-        for (cut, from) in cuts.iter().zip([None, tool]) {
-            said.extend(carried(
-                &cut.report.warnings,
-                from,
-                &united.changes,
-                &united.body,
-            ));
+        for (cut, from) in cuts.into_iter().zip([None, tool]) {
+            said.extend(carried(cut, from, &united.changes, &united.body));
         }
         said = carried(&said, tool, &lost.changes, &lost.body);
         said.extend(lost.report.warnings);
