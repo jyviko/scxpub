@@ -161557,7 +161557,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
-||||||| parent of a4f5e947be (PF8550: a flat top its one picked edge's blend takes whole goes, its walls meeting the blend)
 
 ## PF8550 as built (12-24, rim-sliver-1): a flat top its one picked edge's blend takes whole
 
