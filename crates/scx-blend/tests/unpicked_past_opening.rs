@@ -236,6 +236,47 @@ fn a_blend_into_a_ridge_behind_the_edge_is_the_undrilled_parts_less_the_bore() {
     }
 }
 
+/// The foot of a wall parted by a bore leaning 20 degrees, both pieces picked, the round wider than
+/// the bore's half: one round of the whole foot less the bore, wherever the seam lies (row
+/// PF8894). Before, refused (`blend_corner`, `geom_overflows_side_edge`) or, at seam -0.7, a body
+/// the check faults.
+#[test]
+fn both_pieces_of_a_foot_are_rounded_across_the_bore() {
+    let step = union(
+        &block([0.0; 3], [60.0, 30.0, 20.0]),
+        &block([0.0, 15.0, 0.0], [60.0, 15.0, 40.0]),
+    );
+    let (s, c) = (
+        fmath::sin(20.0_f64.to_radians()),
+        fmath::cos(20.0_f64.to_radians()),
+    );
+    for (seam, size) in [(0.0, 1.0), (0.0, 1.5), (1.0, 1.5), (-0.7, 1.5)] {
+        let (sin, cos) = (fmath::sin(seam), fmath::cos(seam));
+        let f = frame(
+            [30.0, 15.0 - 60.0 * c, 20.0 - 60.0 * s],
+            [0.0, c, s],
+            [cos, -sin * s, sin * c],
+        );
+        let bore = with_cx(|cx| {
+            scx_make::cylinder(&f, mm(BORE), mm(160.0), cx)
+                .unwrap()
+                .body
+        });
+        let body = cut(&step, &bore);
+        for proofs in MODES {
+            let case = format!("{proofs:?} seam {seam} size {size}");
+            let whole = blended(&step, &[[14.7, 15.0, 20.0]], round_ask, size, proofs).unwrap();
+            let truth = vol(&cut(&whole.done.body, &bore));
+            let picks = [[14.7, 15.0, 20.0], [45.3, 15.0, 20.0]];
+            let done = blended(&body, &picks, round_ask, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-5, "{case}: {v}, not {truth}");
+        }
+    }
+}
+
 /// Two bores 2 mm apart through the edge, only the two outer pieces picked: the short middle
 /// piece stays sharp (row PF8893; main blended it too, with no warning). Each outer piece's blend
 /// ends square at its bore, 29 - 0.602 long. Under Sample a prism that only touches the bore's

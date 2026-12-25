@@ -162525,6 +162525,10 @@ the bore. At some places of the bore wall's seam it was refused: `blend_trim` (l
 - **The whole blend is asked of the filled part** (`blend_step`), not only its rounding step: nothing has judged the undrilled part yet. A round
   deeper than the front ends on the front's lower edge, as on the plain block (two picks drop that rule, and on the filled part they are one
   edge again); a blend past the foot of a ridge runs into the ridge, where main refused 6, 8 and 28.
+- **Something standing in the opening** (a loose chip, an arm) near the gap ends the choice before it is made (`Parted::is_clear`), and the blend
+  at each end answers as before: `pin_c28_run_out` holds those answers. Read at each edge's ends, middle and nearest point, not proved.
+- **Concave edges too.** At a wall's foot parted by a bore the round of both pieces was refused at most sizes past the bore
+  (`geom_overflows_side_edge`, `blend_corner`), or two rounds met in the bore; now it is one round.
 - **Once chosen it is the answer.** A step that gives nothing is refused as `PastPartedEdge` (`blend_past_parted_edge`); a blend too large on
   the filled part is `TooLarge` on the pick, but one running into material loses its own name. A blind bore is still not planned and goes the old way.
 - **A size limit that was none.** The plan tests a point a quarter of the size past the pick's end for lying in the opening. From a size of

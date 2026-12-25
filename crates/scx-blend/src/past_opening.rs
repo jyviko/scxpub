@@ -1169,7 +1169,8 @@ fn plan_over(
 /// piece's blend ends on it and this gives `None`. Where one passes beside it, there is no end
 /// on the wall at all: which refusal the blend then meets, or which route, turned on where the
 /// wall's seam lies. The section's rails are read exactly between planes; beside a curved face
-/// the blend is taken to pass.
+/// the blend is taken to pass. Something standing in the opening there gives `None` too
+/// ([`Parted::is_clear`]).
 ///
 /// # Errors
 ///
@@ -1232,6 +1233,7 @@ pub(crate) fn parted_picks(
         for b in ends.iter().skip(i + 1) {
             if a.faces_across(b, body, near, whole)
                 && a.passes_beside(body, (&size, reach), near, cx)?
+                && a.is_clear(b, body, reach, near, cx)?
             {
                 return Ok(Some((a.edge, a.wall)));
             }
@@ -1285,6 +1287,56 @@ impl Parted {
             && self.onward.dot(b.onward) < 0.0
             && self.onward.cross(b.onward).length() <= near / size
             && ((same(f0, g0) && same(f1, g1)) || (same(f0, g1) && same(f1, g0)))
+    }
+
+    /// Whether nothing of the part stands in the opening between this end and `b` within
+    /// [`MARGIN`] of the blend's `reach`: no edge of it comes inside the wall there, read at its
+    /// ends, its middle and its point nearest the gap's middle. A blend of the whole edge would
+    /// run through what stands there (a loose chip, an arm), so the blend at each end answers.
+    /// One not read counts as standing there.
+    fn is_clear(
+        &self,
+        b: &Self,
+        body: &Brep,
+        reach: f64,
+        near: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let (origin, axis, radius) = self.axis;
+        let gap = b.at - self.at;
+        let mid = self.at + gap * 0.5;
+        let within = 0.5 * gap.length() + MARGIN * reach;
+        let stands = |p: Point3| {
+            p.distance(mid) <= within && (p - origin).cross(axis).length() < radius - near
+        };
+        let mut budget = cx.budget();
+        let mut clear = Ok(true);
+        for e in body.edges() {
+            let ends = e.ends().into_iter().filter_map(|v| body.vertex(v));
+            if ends
+                .map(scx_brep::Vertex::point)
+                .chain(edge_middle(body, e.id()))
+                .any(stands)
+            {
+                clear = Ok(false);
+                break;
+            }
+            match closest_to_point(body, &[], &[e.id()], mid, &mut budget, cx.stop) {
+                Ok(Some(n)) if !stands(n.point) => {}
+                Err(x) if stops(x.kind()) => {
+                    clear = Err(stopped(x.kind(), cx));
+                    break;
+                }
+                // a pole's edge has no curve; its end is read above
+                Ok(None) => {}
+                Ok(Some(_)) | Err(_) => {
+                    clear = Ok(false);
+                    break;
+                }
+            }
+        }
+        cx.scratch.note_charged(budget.used());
+        clear
     }
 
     /// Whether a line of the blend of `size` along the edge passes beside the wall
