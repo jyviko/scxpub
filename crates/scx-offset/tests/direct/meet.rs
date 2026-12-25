@@ -120,8 +120,13 @@ fn post([r, h, d]: [f64; 3], turn: f64, cx: &mut Cx<'_>) -> Brep {
 }
 
 /// The rim at `z = h` and the edge of the flat at `y > 0`.
-fn rim_and_side(b: &Brep, [r, h, d]: [f64; 3]) -> Vec<EdgeId> {
-    let y = (r * r - d * d).sqrt();
+fn rim_and_side(b: &Brep, at: [f64; 3]) -> Vec<EdgeId> {
+    rim_and_side_on(b, at, 1.)
+}
+
+/// The rim at `z = h` and the edge of the flat on the side of `y` that `sign` tells.
+fn rim_and_side_on(b: &Brep, [r, h, d]: [f64; 3], sign: f64) -> Vec<EdgeId> {
+    let y = sign * (r * r - d * d).sqrt();
     let corner = |p: Point3| (p.x + d).abs() < 1e-7 && (p.y - y).abs() < 1e-7;
     let rim =
         |p: Point3| (p.z - h).abs() < 1e-7 && (scx_num::fmath::hypot(p.x, p.y) - r).abs() < 1e-7;
@@ -472,37 +477,41 @@ fn a_chamfer_on_the_foot_of_the_flat_follows_with_both_meeting_rounds() {
     });
 }
 
+/// The post of radius 11, 17 high, its flat `d` off the axis, with rounds of 1 on its rim and on
+/// the flat's edge at `sign y > 0`, a chamfer of 0.4 along the flat's foot, and a round of 0.1 on
+/// the chamfer's end at `sign y < 0`. Gives the flat and the chamfer.
+fn four_blends(d: f64, sign: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+    let at = [11., 17., d];
+    let sharp = post(at, 0., cx);
+    let b = round(&sharp, rim_and_side_on(&sharp, at, sign), 1., cx);
+    let ids = [flat(&b, Vec3::X, -d), flat(&b, Vec3::Z, 0.)];
+    let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4)));
+    let edge = shared(&b, ids[0], ids[1]);
+    let (b, chamfer, [side, foot]) = put(&b, edge, (size, Section::Chord), ids, cx);
+    let end = b
+        .edges()
+        .find(|e| {
+            let on: Vec<_> = e.fins().map(|n| n.face).collect();
+            on.contains(&chamfer)
+                && !on.contains(&side)
+                && !on.contains(&foot)
+                && sign * e.start().point().y < 0.
+        })
+        .unwrap()
+        .id();
+    let size = (Size::Radius(mm(0.1)), Section::Circle);
+    let (b, _, ids) = put(&b, end, size, [side, chamfer], cx);
+    (b, ids)
+}
+
 /// A small round on the far end of that chamfer puts the two meeting rounds on the third
 /// layer (PR #398 with row PF7933). All four keep their sizes, there and back, as on a post cut
 /// at the new flat; the flat that is refused without the chamfer is refused by name here too.
 #[test]
 fn two_meeting_rounds_follow_as_the_third_layer() {
-    let made = |d: f64, cx: &mut Cx<'_>| {
-        let at = [11., 17., d];
-        let sharp = post(at, 0., cx);
-        let b = round(&sharp, rim_and_side(&sharp, at), 1., cx);
-        let ids = [flat(&b, Vec3::X, -d), flat(&b, Vec3::Z, 0.)];
-        let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4)));
-        let edge = shared(&b, ids[0], ids[1]);
-        let (b, chamfer, [side, foot]) = put(&b, edge, (size, Section::Chord), ids, cx);
-        let end = b
-            .edges()
-            .find(|e| {
-                let on: Vec<_> = e.fins().map(|n| n.face).collect();
-                on.contains(&chamfer)
-                    && !on.contains(&side)
-                    && !on.contains(&foot)
-                    && e.start().point().y < 0.
-            })
-            .unwrap()
-            .id();
-        let size = (Size::Radius(mm(0.1)), Section::Circle);
-        let (b, _, ids) = put(&b, end, size, [side, chamfer], cx);
-        (b, ids)
-    };
     modes(|cx| {
-        let (b, [side, chamfer]) = made(3., cx);
-        let (start, want) = (valid(&b, cx), valid(&made(3.2, cx).0, cx));
+        let (b, [side, chamfer]) = four_blends(3., 1., cx);
+        let (start, want) = (valid(&b, cx), valid(&four_blends(3.2, 1., cx).0, cx));
         let (mut body, mut on) = (b, [side, chamfer]);
         for (by, volume) in [(0.2, want), (-0.2, start)] {
             let done = direct::prepare_with_chamfers(&body, &on[..1], &on[1..], cx)
@@ -517,7 +526,7 @@ fn two_meeting_rounds_follow_as_the_third_layer() {
             on = on.map(|f| done.changes.faces.kept(f)[0]);
             body = done.body;
         }
-        let (b, [side, chamfer]) = made(0., cx);
+        let (b, [side, chamfer]) = four_blends(0., 1., cx);
         let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
             .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
             .unwrap_err();
@@ -582,4 +591,46 @@ fn a_chamfer_with_both_ends_on_one_wall_keeps_them_apart() {
             }
         }
     });
+}
+
+/// With the flat 7 off the axis the chamfer's end on the upright round just touches the wall;
+/// from there out it runs onto the wall as well. The small round is on the chamfer's other end
+/// and stays there alone: both ends are between the same two faces, the wall and the chamfer.
+/// Every move gives the volume of the post made at the new flat, on either side of the post.
+#[test]
+fn a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well() {
+    let moves = [
+        (7., 0.2),
+        (6.95, 0.25),
+        (7., 0.1),
+        (7.05, 0.15),
+        (7.3, -0.1),
+        (7.2, -0.25),
+        (9., 0.2),
+        (9., -0.2),
+        (8., 0.2),
+        (8., -0.2),
+    ];
+    let wrong = std::cell::RefCell::new(Vec::new());
+    for sign in [1., -1.] {
+        modes(|cx| {
+            for (d, by) in moves {
+                let (b, [side, chamfer]) = four_blends(d, sign, cx);
+                let want = valid(&four_blends(d + by, sign, cx).0, cx);
+                let got = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+                    .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+                    .map(|done| {
+                        let kept = b
+                            .faces()
+                            .all(|f| done.changes.faces.kept(f.id()).len() == 1);
+                        (valid(&done.body, cx), done.body.faces().len(), kept)
+                    });
+                eprintln!("LOOK {sign} {d} {by} want {want:.9} got {got:?}");
+                if !matches!(got, Ok((v, _, true)) if (v - want).abs() < 1e-6) {
+                    wrong.borrow_mut().push((sign, d, by));
+                }
+            }
+        });
+    }
+    assert!(wrong.borrow().is_empty(), "{wrong:?}");
 }
