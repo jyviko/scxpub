@@ -163164,3 +163164,26 @@ A Boolean returned a body that touches itself at one vertex without a word: two 
 - A grid of 3,600 proved meshes (a ring of tube 1, hole 0.2 to 1.5, and a rod across it, chords 0.1 to 0.4): none main makes is lost, 13 it refuses as `Doubled` are made, 4 are
   refused on both (`Duplicate`); 864,364 triangles for 3,387,764.
 - sampled: no new site. Tests: `tight_ring_mesh`, `tight_ring_slant_cut`, `the_sag_bounded_apart_holds_a_torus_with_a_narrow_hole` (the author's), `ring_and_rod_coarse` (ours).
+## `PF8675` as built (2026-12-25): a tilted profile swept along one line is the exact oblique prism
+
+- The case: a circle of radius 1 leaning by an angle a from square to a line, swept 20 along it, joined to the ball of radius 1 at the line's
+  end. At half a degree and one the union had no answer in minutes; at two it was refused after seconds.
+- Two causes:
+  - The slow solve (`scx-ssi` `general::loops::IsoTouch::halve`). The touch system's fourth unknown, `lambda`, is the offset along the other
+    surface's normal. Beside a ball's pole that normal is nearly nothing and `lambda` spans the gap over it, 5e4 for a ball of radius 1. The
+    sides were measured by the system's columns, whose `lambda` terms then outweigh the partials, so the solve halved `v` alone, for ever, its
+    box 1.5e-5 long in the line's own direction and the floor 1e-5. They are now measured by the surfaces' own partials, which is what sets
+    the box's size. On the fitted wall the unions at 0.1, 0.5, 1 and 2 degrees are then refused in 3 to 5 s. No budget is added.
+  - The wall (`scx-make` `sweep::from_start`). A plain profile not square to the path went to the procedural walls, whose net is a fit: up to
+    3e-6 off here, so the rim that lies on the ball stood off it. Along one straight line it now takes the plain walls, the exact oblique
+    prism, as the pin's linear sweep of the profile's own form does (`walls_along`, a line piece) and as a profile kept parallel already did
+    (`PF4240`, `PF4644`). A path with an arc, a law or a pinch is as before.
+  - Only a path of one line piece takes it. The line as given is asked whether it crosses the profile's plane, before it is moved to the
+    profile: moved to a disc 1024 off, a line lying in the disc's plane rounds to one that seems to leave it. Lines that join into one stay
+    on the procedural walls, where each has to cross; their one wall is now named for each of them. A leaning tube along such a run is still
+    refused at a ball on its end, by name, in seconds.
+- Now: 0.3 to 10 degrees, both orders and both modes at 0.5 and up, three faces, the closed-form volume to 1e-13. The test asks 1e-9 at 0.5,
+  1, 2 and 5.
+- Open: 0.003 to 0.2 degrees are refused in under a second (`PF8719`: the pcurve writer; at 0.003 the imprint's walk). At 0.001 the body is
+  built, 5.5e-12 off, and its Full check does not end in a minute with the tube first (`PF8720`). The Full check leaves the wall and the ball
+  undecided where they are tangent, at 5 degrees and less (`PF8498`).

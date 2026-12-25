@@ -288,6 +288,7 @@ mod thread_tip_ease;
 mod tight_pipe_mesh;
 mod tight_ring_mesh;
 mod tilted_hole_boundary_ends;
+mod tilted_sweep_ball;
 mod torus_profiles;
 mod touch_not_joined;
 mod tp_kernel_d;
