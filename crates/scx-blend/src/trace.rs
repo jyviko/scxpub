@@ -66,7 +66,7 @@ mod sections;
 mod sheet_foot;
 pub(crate) use ball_regular::section_at as ball_section_at;
 use end_ball::{End, NoEnd, NoSpine};
-pub(crate) use joined_run::{JoinedRun, joined_run};
+pub(crate) use joined_run::{JoinedRun, NextLink, joined_run};
 pub(crate) use past_end::{EXTENSION, past_end};
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
@@ -5062,6 +5062,7 @@ fn spine_past(
     let joint = if end == 0 { ta } else { tb };
     let [start, stop] = e.ends(body)?;
     let v = if end == 0 { start } else { stop };
+    let rim = rim.map(NextOn::Rim);
     Ok(join_link(
         body,
         e.at_end(end),
@@ -5076,6 +5077,89 @@ fn spine_past(
     .map(|(joined, _)| joined))
 }
 
+/// What [`join_link`] reads a link as in place of its edge's own curve, on the edge's parameter.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NextOn<'a> {
+    /// The measured curve two faces meet in ([`next_rim`]), over the edge's interval.
+    Rim(&'a Curve),
+    /// The link's ball's centres ([`centres_from`]), which start at the joint and may run on past
+    /// the link's far end.
+    Centres(&'a Curve),
+}
+
+/// The curve the ball of `run` has its centre on, from its edge's end `from` (0 its start) and as
+/// far as the run may go at the other, on the edge's parameter (row `PF7705`): the run's own spine
+/// where that is one, else marched as a run started on its centre curve has it ([`centre_spine`]).
+/// `None` where it is not found.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn centres_from(
+    body: &Brep,
+    run: &Run,
+    from: usize,
+    on_centres: bool,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve>, TraceError> {
+    let e = run.sole();
+    let (curve, ts) = curve_of(body, e)?;
+    let blend = &run.blend;
+    if on_centres {
+        let own = blend.spine().own();
+        let Curve::Nurbs(n) = own else {
+            return Ok(Some(own.clone()));
+        };
+        let d = n.domain();
+        let over = if from == 0 {
+            Extent1d::new(ts[0].max(d.min()), d.max())
+        } else {
+            Extent1d::new(d.min(), ts[1].min(d.max()))
+        };
+        return Ok(over.and_then(|over| own.restrict(over).ok()));
+    }
+    let seeds = |t: f64| blend.supports().each_ref().map(|s| s.rail().point(t));
+    let ([ta, tb], [la, lb]) = (ts, run.lims);
+    let (t, lim) = if from == 0 { (tb, lb) } else { (ta, la) };
+    budget.charge(2)?;
+    let (Ok(at), Ok(far)) = (
+        blend.station_from(ta, seeds(ta)),
+        blend.station_from(t, seeds(t)),
+    ) else {
+        return Ok(None);
+    };
+    // as far past the far end as the run goes, and the ball's own reach off the edge there
+    let end = curve.jet::<1>(t, Approach::Above);
+    let on = (lim - t).abs() * end.d[0].length() + 2.0 * (far.centre() - end.point).length();
+    let past = if from == 0 { [0.0, on] } else { [on, 0.0] };
+    // perf: PF7705: the centres of a link traced on its edge are marched here once more
+    let centres = centre_spine(
+        curve,
+        ts,
+        false,
+        blend.supports(),
+        at.uv(),
+        at.offsets(),
+        Some(past),
+        [None, None],
+        false,
+        e,
+        tol,
+        budget,
+        stop,
+    );
+    match centres {
+        Ok(c) => Ok(Some(c.spine)),
+        Err(_) if stop.is_set() => Err(TraceError::Stopped),
+        Err(_) => {
+            budget.charge(1)?;
+            Ok(None)
+        }
+    }
+}
+
 /// `own`, the spine of a smooth sequence that ends at link `e`'s vertex `v` at spine
 /// parameter `joint` (past its top where `after`, else past its bottom), run on along
 /// `next`, the link across `v`: the one
@@ -5087,7 +5171,7 @@ fn spine_past(
 /// edges' accuracies, or they turn there by #16627's first-order angle for a blend of `size`
 /// (mm) or more.
 ///
-/// `rim`: what `next` is read as in place of its own curve, on its parameter ([`next_rim`]).
+/// `on`: what `next` is read as in place of its own curve, on its parameter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn join_link(
     body: &Brep,
@@ -5097,7 +5181,7 @@ pub(crate) fn join_link(
     v: VertexId,
     after: bool,
     next: EdgeId,
-    rim: Option<&Curve>,
+    on: Option<NextOn<'_>>,
     size: f64,
 ) -> Result<Option<(Spine, f64)>, TraceError> {
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -5105,17 +5189,23 @@ pub(crate) fn join_link(
     if !edge.ends().contains(&v) || !other.ends().contains(&v) {
         return Ok(None);
     }
-    let (theirs, over) = curve_of(body, next)?;
-    let theirs = rim.unwrap_or(theirs);
-    let [na, nb] = over;
+    let (theirs, [na, nb]) = curve_of(body, next)?;
     let Some(over) = Extent1d::new(na, nb) else {
         return Ok(None);
+    };
+    let theirs = match on {
+        Some(NextOn::Rim(c) | NextOn::Centres(c)) => c,
+        None => theirs,
     };
     // perf: PF7288: links whose joined march stopped beside such a knot now make one group, whose
     // one net can cost more to prove than theirs did (the slit torus at the origin under Prove, 9
     // faces -> 5; figures in docs/research/88, `PF7288 as built`)
-    let own_part = edge_piece(body, &next.into(), theirs, [na, nb]);
-    let Some(theirs) = own_part.or_else(|| theirs.restrict(over).ok()) else {
+    let theirs = if matches!(on, Some(NextOn::Centres(_))) {
+        Some(theirs.clone())
+    } else {
+        edge_piece(body, &next.into(), theirs, [na, nb]).or_else(|| theirs.restrict(over).ok())
+    };
+    let Some(theirs) = theirs else {
         return Ok(None);
     };
     // the next edge read from the joint `v`: its start there runs forward away from it

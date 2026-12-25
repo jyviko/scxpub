@@ -1164,8 +1164,6 @@ point offset_xyz_round_0_1_nurbs
   param z 4.0
   pin {"area":2029.3991462306535,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.271717089927}
   expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point offset_xyz_far
   note The ball moved (6, 6, 6): 3 cube faces left and one sphere face (4604.093833).

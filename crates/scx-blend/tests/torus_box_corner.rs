@@ -464,8 +464,9 @@ fn cut_curves(b: &Brep) -> Vec<EdgeId> {
     edges
 }
 
-/// `edges` of `b` rounded 0.5 under Sample: Full-check clean, a solid of 15 faces, the
-/// pin's volume within 1e-6.
+/// `edges` of `b` rounded 0.5 under Sample: Full-check clean, a solid of 13 faces (the pin's
+/// 15, less the two rounds it splits at the torus's seam: row PF7705, docs/12
+/// `seam-split-blend-face`), the pin's volume within 1e-6.
 fn all_curves(b: &Brep, edges: Vec<EdgeId>) {
     let done = with_proofs(Proofs::Sample, |cx| {
         scx_blend::blend_with(
@@ -484,7 +485,7 @@ fn all_curves(b: &Brep, edges: Vec<EdgeId>) {
     let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(report.class, Class::Solid);
-    assert_eq!(body.faces().count(), 15);
+    assert_eq!(body.faces().count(), 13);
     let (v, pin) = (vol(&body), 7_578.000_837);
     assert!((v - pin).abs() < 1e-6 * pin, "{v} against the pin's {pin}");
 }
@@ -492,7 +493,7 @@ fn all_curves(b: &Brep, edges: Vec<EdgeId>) {
 /// All sixteen cut curves rounded 0.5, Sample (case lab `torus_box_corner` point `curves`):
 /// before row `PF5935` the mitre at `(-16, 16, -3.37)` was refused as untraced, its rib's end
 /// on the shared row `2.3e-15` short of it where the mirror-image corners' reach it. Now
-/// Full-check clean, a solid of 15 faces, the volume the pin's (7578.000837) within 1e-6 and
+/// Full-check clean, a solid of 13 faces, the volume the pin's (7578.000837) within 1e-6 and
 /// the rolling ball's (7578.02, integrated) within 1e-5.
 #[test]
 fn a_torus_box_with_all_cut_curves_rounded_builds() {

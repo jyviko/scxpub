@@ -531,7 +531,8 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
-/// evaluates as) and its domain.
+/// evaluates as) and its domain, of a net shared with the next faces ([`own_part`]) the
+/// face's own part.
 pub(crate) fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
     let bad = CornerError::NotNet { edge: f.lead() };
     let Surface::Procedural(p) = &f.surface else {
@@ -541,7 +542,39 @@ pub(crate) fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> 
         return Err(bad);
     };
     let net = p.net();
-    Ok((Surface::Nurbs(Arc::new(net.clone())), net.domain()))
+    Ok((
+        Surface::Nurbs(Arc::new(net.clone())),
+        own_part(f, net.domain()),
+    ))
+}
+
+/// Box `d` of face `f`'s net cut back to the face where it joins the next on the same net (row
+/// `PF7705`), as an end face's cut is (`own_part` in [`crate::geom`]): a group's net round a closed
+/// profile runs on past both its corners, so its two ends lie over each other there and the mitre
+/// at one corner was met on the other's part. A net of the face's own ends at its joins, so is
+/// left whole.
+fn own_part(f: &BlendFace, d: Extent2d) -> Extent2d {
+    let [r, _] = &f.rails;
+    let us = [r.over.min(), r.over.max()].map(|t| r.on_blend.point(t).x);
+    let (mut lo, mut hi) = (d.x_min(), d.x_max());
+    for (k, end) in f.ends.iter().enumerate() {
+        if !matches!(end, FaceEnd::Join { .. }) {
+            continue;
+        }
+        let (u, other) = if k == 0 {
+            (us[0], us[1])
+        } else {
+            (us[1], us[0])
+        };
+        if u < other {
+            lo = lo.max(u);
+        } else {
+            hi = hi.min(u);
+        }
+    }
+    Extent1d::new(lo, hi)
+        .filter(|x| x.length() > 0.0)
+        .map_or(d, |x| d.with_x_interval(x))
 }
 
 /// Net `s` continued over box `d`, each line past its end as its end piece's polynomial.
