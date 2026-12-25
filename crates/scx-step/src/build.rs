@@ -1051,11 +1051,17 @@ fn past_last_entity(ex: &Exchange) -> u64 {
 /// `EDGE_CURVE`s, each with its `ORIENTED_EDGE` orientation, `None` where that is not one. Each
 /// loop is read by itself, whatever else bounds the face. A reference the walk cannot follow is
 /// skipped; the build reads it and refuses it.
+///
+/// A face listed again is walked once, and a loop that bounds many faces is read only where
+/// `wanted`, given the face and the `EDGE_LOOP`, says so: a file names either again in a few
+/// bytes.
 fn each_edge_loop(
     ex: &Exchange,
     body: &ImportedBody,
+    mut wanted: impl FnMut(u64, u64) -> bool,
     mut on: impl FnMut(u64, &[(u64, Option<bool>)]),
 ) {
+    let mut faces = BTreeSet::new();
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
             .and_then(scx_p21::Param::as_list)
@@ -1065,6 +1071,9 @@ fn each_edge_loop(
             .collect::<Vec<_>>()
     };
     for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        if !faces.insert(plan.entity) {
+            continue;
+        }
         let Some(fp) = ex.get(plan.entity).and_then(|f| {
             f.record("ADVANCED_FACE")
                 .or_else(|| f.record("FACE_SURFACE"))
@@ -1076,7 +1085,9 @@ fn each_edge_loop(
                 let bp = be
                     .record("FACE_OUTER_BOUND")
                     .or_else(|| be.record("FACE_BOUND"))?;
-                ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
+                let lid = bp.get(1)?.as_ref_id()?;
+                let lp = ex.get(lid)?.record("EDGE_LOOP")?;
+                wanted(plan.entity, lid).then_some(lp)
             });
             let Some(lp) = lp else { continue };
             let uses: Vec<(u64, Option<bool>)> = list(lp, 1)
@@ -1101,7 +1112,10 @@ fn each_edge_loop(
 fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    each_edge_loop(ex, body, |_, uses| {
+    // A loop that bounds another face too has no edge not seen.
+    let mut loops = BTreeSet::new();
+    let first = |_, l| loops.insert(l);
+    each_edge_loop(ex, body, first, |_, uses| {
         for &(ec, _) in uses.iter().filter(|(_, way)| way.is_some()) {
             let edge = ex.get(ec).and_then(|e| {
                 let p = e.record("EDGE_CURVE")?;
@@ -1150,8 +1164,9 @@ fn collapsed_sides(s: &scx_p21::part42::geom::Surface) -> Vec<Point3> {
 
 /// Each `EDGE_LOOP` of face `face`, as the `VERTEX_POINT`s each use runs from and to (its
 /// `ORIENTED_EDGE`'s orientation and its `EDGE_CURVE`'s ends); a use that cannot be read
-/// here leaves its loop out.
-fn face_loops(ex: &Exchange, face: u64) -> Vec<Vec<[u64; 2]>> {
+/// here leaves its loop out. `wanted` is asked of each `EDGE_LOOP`, and one it does not want is
+/// not read.
+fn face_loops(ex: &Exchange, face: u64, mut wanted: impl FnMut(u64) -> bool) -> Vec<Vec<[u64; 2]>> {
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
             .and_then(scx_p21::Param::as_list)
@@ -1173,7 +1188,11 @@ fn face_loops(ex: &Exchange, face: u64) -> Vec<Vec<[u64; 2]>> {
             let bp = be
                 .record("FACE_OUTER_BOUND")
                 .or_else(|| be.record("FACE_BOUND"))?;
-            let lp = ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")?;
+            let lid = bp.get(1)?.as_ref_id()?;
+            let lp = ex.get(lid)?.record("EDGE_LOOP")?;
+            if !wanted(lid) {
+                return None;
+            }
             list(lp, 1)
                 .into_iter()
                 .map(|oid| {
@@ -1311,10 +1330,13 @@ impl Reading<'_> {
             }
         }
         self.pole_joints(body);
-        self.slivers(body, zone, budget, stop);
+        let faces = slivers::file_faces(self.ex, body);
+        // Asked of the file as it is, so that no sliver's answer hangs on another's.
+        let wrong = self.left_by_loops(body);
+        self.slivers(&faces, &wrong, zone, budget, stop);
         let allowance = self.asm.allowance();
-        self.lenses(body, allowance, zone, budget, stop);
-        self.hairpins(body, allowance, budget, stop);
+        self.lenses(&faces, allowance, zone, budget, stop);
+        self.hairpins(&faces, allowance, budget, stop);
         self.no_length(body);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
@@ -1330,6 +1352,8 @@ impl Reading<'_> {
     /// says the side is one point, so the loop is closed there, and the pcurve writer gives
     /// the joint the side's collapsed edge.
     fn pole_joints(&mut self, body: &ImportedBody) {
+        // A loop passed once on a surface has nothing left to join there.
+        let mut passed = BTreeSet::new();
         for plan in body.shells.iter().flat_map(|s| &s.faces) {
             let Ok(read) = self.reader.surface(plan.surface) else {
                 continue;
@@ -1338,7 +1362,7 @@ impl Reading<'_> {
             if poles.is_empty() {
                 continue;
             }
-            for lp in face_loops(self.ex, plan.entity) {
+            for lp in face_loops(self.ex, plan.entity, |l| passed.insert((plan.surface, l))) {
                 let n = lp.len();
                 for (k, &[_, end]) in lp.iter().enumerate() {
                     let Some(&[start, _]) = lp.get((k + 1) % n) else {
