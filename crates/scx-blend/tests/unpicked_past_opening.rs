@@ -355,7 +355,9 @@ fn what_stands_in_a_bore_is_seen_in_each_that_would_be_filled() {
                     Err(InsertError::PastPartedEdge { .. }) => {
                         panic!("{case}: the foot was filled across the sliver")
                     }
-                    Err(_) => {}
+                    // refused at the ends, as with no route over the bore
+                    Err(InsertError::Corner { .. }) => {}
+                    Err(e) => panic!("{case}: {e:?}"),
                     Ok(done) => panic!("{case}: built {}", vol(&done.done.body)),
                 }
             }
@@ -393,7 +395,8 @@ fn a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen() {
             let (case, picks) = (format!("{proofs:?} {xs:?}"), xs.map(|x| [x, 0.0, 0.0]));
             match blended(&chipped, &picks, round_ask, 2.0, proofs) {
                 Err(InsertError::PastPartedEdge { .. }) => panic!("{case}: filled across the chip"),
-                Err(_) => {}
+                Err(InsertError::Corner { .. }) => {}
+                Err(e) => panic!("{case}: {e:?}"),
                 Ok(done) => panic!("{case}: built {}", vol(&done.done.body)),
             }
             let done = blended(&part, &picks, round_ask, 2.0, proofs)
