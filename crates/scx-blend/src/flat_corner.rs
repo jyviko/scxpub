@@ -35,7 +35,8 @@
 //!   two side faces and nowhere else. A rib whose top is the flat and whose drafted walls meet
 //!   far past the body (1 degree: the feet 57 mm down, past the walls) answers as before; one
 //!   whose walls meet within reach (10 or 30 degrees) is rounded as its pointed twin is.
-//! - **Chamfers** (row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
+//! - **Chamfers**, only where one plane is asked for ([`ChamfersMeet::OnePlane`], row `PF8849`: else
+//!   each stands alone, [`crate::swallowed`]; row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
 //!   the corner, set back `d` from the flat's own edges along `A` and `B` (measured from what
 //!   is there, not from the cut-off corner `K`): the two-distance chamfer of `K`, its setbacks
 //!   `d` plus each edge's distance from `K`. Its feet lie on `A` and `B` (the same strip test).
@@ -114,7 +115,6 @@
 //! in the strip that bound and the sliver assume. An end face that collapses to a point over
 //! the corner (a sphere's pole, a cone's apex, a horn torus's or a procedural revolution's
 //! pole, [`Surface::pole_lines`]) is not taken: the deletion cannot carry a face through it.
-
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
 use scx_curve::Curve;
@@ -131,7 +131,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::corner::BlendOptions;
+use crate::corner::{BlendOptions, ChamfersMeet};
 use crate::edge_reach::{Found, Framed};
 use crate::flat::line_of;
 use crate::plan::Character;
@@ -237,6 +237,7 @@ pub(crate) fn find(
                 &asked,
                 flat,
                 e1,
+                opts.chamfers_meet,
                 (tol, resolution.zone().mm(), resolution.xsect().mm()),
             ) && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
@@ -512,6 +513,7 @@ fn flat_at(
     asked: &[EdgeId],
     flat: FaceId,
     e1: EdgeId,
+    meet: ChamfersMeet,
     (tol, zone, reach): (f64, f64, f64),
 ) -> Option<FlatCorner> {
     let face = body.face(flat)?;
@@ -612,6 +614,8 @@ fn flat_at(
             }
             Corner::Round { r1, r2 }
         }
+        // each stands alone unless one plane is asked for (row PF8849, Brett D159)
+        (Pick::Chamfer(_), Pick::Chamfer(_)) if meet.is_ridge() => return None,
         (Pick::Chamfer(d1), Pick::Chamfer(d2)) => {
             // equal chamfers whose bands on the flat overlap (each sets back d along it):
             // one chamfer across the corner, set back d from the flat's own edges on A and B
@@ -1190,11 +1194,15 @@ impl Run {
 /// the pin's plan asks (`run_out::plan_past_swallowed_edges`): the faces past `flat` make a
 /// convex corner (past parallel or closing ones the size is refused as too large), and no
 /// other asked edge ends where these do (a ball corner is no crossing of two rounds).
+///
+/// Two chamfers that are to meet in a ridge (`meet`, row `PF8849`) stand alone on one flat too, and
+/// whatever the faces past it do.
 pub(crate) fn each_alone(
     body: &Brep,
     asks: &[BlendAsk],
     flat: FaceId,
     edges: [EdgeId; 2],
+    meet: ChamfersMeet,
     tol: f64,
 ) -> bool {
     let read = || -> Option<bool> {
@@ -1202,6 +1210,7 @@ pub(crate) fn each_alone(
         if !overlap(body, asks, flat, edges, tol)? {
             return Some(false);
         }
+        let ridge = meet.is_ridge() && matches!(pick_of(asks, e)?, Pick::Chamfer(_));
         let n = outward(body, flat)?;
         let n_e = outward(body, side(body, flat, e)?)?;
         let n_g = outward(body, side(body, flat, g)?)?;
@@ -1210,7 +1219,7 @@ pub(crate) fn each_alone(
             let d = m.cross(t);
             if d.dot(n) > 0.0 { -d } else { d }
         };
-        if away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON {
+        if !ridge && (away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON) {
             return Some(false);
         }
         for x in edges {
@@ -1225,6 +1234,9 @@ pub(crate) fn each_alone(
             if met {
                 return Some(false);
             }
+        }
+        if ridge {
+            return Some(true);
         }
         let run = Run::of(body, asks, flat, edges, tol)?;
         Some(run.flats.len() > 1 && run.one_corner(body, asks, tol) != Some(true))

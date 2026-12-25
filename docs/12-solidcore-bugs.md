@@ -171,6 +171,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
 - [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
+- [`narrowing-flat-chamfers-refused-by-pick-order`](#narrowing-flat-chamfers-refused-by-pick-order): chamfers of two sizes on both edges of a flat that narrows are built with the narrower pick first and refused with it last.
 - [`loft-on-one-rail-refused-from-its-level-end`](#loft-on-one-rail-refused-from-its-level-end): a shallow dish lofted on one rail is refused given bottom first and built given top first.
 - [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
@@ -8126,14 +8127,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF7800. Seen: pin c72e97cac7.
 
 
-### `strip-chamfers-each-stand-alone`
+### `strip-unlike-rounds-each-stand-alone`
 
-**Both edges of a narrow strip chamfered wider than the strip come out as two planes meeting in a crease along it, not one chamfer across the corner.** An answer that differs on purpose (the owner's 12-14 ruling, rows PF4027 and PF4028), not a wrong volume.
-- Input: a 20 mm cube, one upright cut 0.2 back along both sides at 45 degrees, both edges of the cut chamfered 1.
-- solidcore (its own test `both_edges_of_a_strip_blended_wider_than_it_swallow_it`, and `run_out::plan_past_swallowed_edges`; not run here): what the two chamfers' prisms take off together, a section of 0.401766 mm2, 8 faces with a crease where the strip was.
-- scx: one plane set back 1 from the strip's own edges, a section of `1.2^2 / 2 - 0.2^2 / 2` = 0.7 mm2, 7 faces. The same where notches split the strip (row PF7422).
-- Unlike rounds on a strip differ in the same way: by its code solidcore lets each stand alone, and scx builds one round of the larger radius and names the smaller pick. Equal rounds are one round in both.
-- Evidence: crates/scx-blend/tests/swallowed.rs `a_split_strip_is_one_corner_as_a_whole_one_is`. Row: none. Seen: pin c72e97cac7.
+**Both edges of a narrow strip rounded at two radii, together wider than the strip, stand each alone in solidcore; scx builds one round of the larger radius across the corner.** An answer that differs on purpose (the owner's 12-14 ruling, row PF4027), not a wrong volume.
+- Input: a strip between two faces that meet in a corner past it, its edges rounded 1 and 0.8.
+- solidcore (by its code, `run_out::plan_past_swallowed_edges`; not run): what the two rounds' prisms take off together. Equal rounds are one round in both.
+- scx: one round of the larger radius, the smaller pick named in a warning.
+- Chamfers do not differ: each stands alone and the two meet in a ridge in both (Brett, D159, row PF8849; until then scx cut one plane). One plane is a choice scx has and solidcore has not (`ChamfersMeet::OnePlane`).
+- Evidence: crates/scx-blend/tests/swallowed.rs `a_split_strip_is_one_corner_as_a_whole_one_is`, tests/chamfers_meet.rs. Row: none. Seen: pin c72e97cac7, chamfers d917cbe37f.
+### `narrowing-flat-chamfers-refused-by-pick-order`
+
+**Two chamfers of unlike size on the edges of a flat that narrows are built in one pick order and refused in the other.** The input is valid and the answer does not depend on the order.
+- Input: the prism 20 high on (0, 0), (10, 0), (10, 8), (0, 10); the top's edge on y = 0 chamfered `d`, its slanted edge 4, in one call (`blend_ordered`, two sizes).
+- Truth: each chamfer's prism taken off the part, 675.850092 at 11.99.
+- solidcore (pin d917cbe37f, fixes on, release probe, 12-25): slanted edge first, 675.850092 at 11.99, 677.549111 at 12.01, 763.754085 at 13 and 854.233333 at 14.01; `y = 0` first, `Status` 1001 at all four. Equal sizes are built in both orders (159.972485 at 3.98, 293.660322 at 5.5).
+- scx: 675.850092 at 11.99 in both orders. From 12 on it refuses on purpose, naming 12, where the larger first leaves nothing of the 4 at the narrow end (row PF8849); solidcore's bodies past 12 in its one order are the two prisms' and are not wrong.
+- Evidence: crates/scx-blend/tests/chamfers_meet.rs `a_chamfer_lost_at_one_end_is_refused_naming_that_size`. Row: none (scx right). Seen: pin d917cbe37f.
 ### `loft-on-one-rail-refused-from-its-level-end`
 
 **solidcore refuses or builds the same loft on one rail by which of its sections is given first.**

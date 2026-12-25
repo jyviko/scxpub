@@ -244,6 +244,38 @@ pub enum ChamferCorner {
     Facet,
 }
 
+/// What two chamfers on both edges of a flat leave where together they are wider than it: a ridge
+/// where the two meet, or one plane in place of the flat (row `PF8849`, Brett D159 12-25).
+/// Chamfers that both fit on the flat are two chamfers either way, and rounds do not read it: they
+/// go on as one round across the corner.
+///
+/// A new chamfer is a ridge. **A caller replaying a saved design must set it**, and write it with
+/// every design it saves: a file without it says nothing by itself. Designs saved on scx before the
+/// choice existed were built with one plane, designs saved on solidcore with the ridge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChamfersMeet {
+    /// Each chamfer stands as asked and the two meet in a ridge, at every size and every lean of
+    /// the faces beside the flat (solidcore's body). A chamfer so large that it leaves
+    /// nothing of the other at one end is refused as too large, naming that size, though between
+    /// edges that are not parallel some of the other would be left at its far end.
+    #[default]
+    Ridge,
+    /// One plane in place of the flat and both its edges, set back the size asked from the flat's
+    /// own edges, where the sizes are equal and the faces beside the flat meet in a corner over it
+    /// (row `PF4028`). Where those faces are parallel there is no such corner, and equal chamfers
+    /// leave the ridge.
+    OnePlane,
+}
+
+impl ChamfersMeet {
+    /// Whether this is [`ChamfersMeet::Ridge`].
+    #[must_use]
+    pub const fn is_ridge(&self) -> bool {
+        matches!(self, Self::Ridge)
+    }
+}
+
 /// How the corner of a filling (concave) and a cutting (convex) chamfer made in one blend is
 /// closed where the vertex's one other edge stays sharp (row `PF7424`, Brett D127 12-23). Both
 /// give a proper solid; chamfers made one after another are not read by it.
@@ -597,6 +629,10 @@ pub struct BlendOptions {
     /// (the default, what every design saved before the choice has), or one flat face where it
     /// fits, which a new feature asks for and saves.
     pub mixed_chamfers: MixedChamfers,
+    /// What two chamfers on both edges of a flat, together wider than it, leave (row `PF8849`,
+    /// Brett D159): a ridge (the default, for a new chamfer) or one plane in the flat's place. A
+    /// caller replaying a saved design must set it ([`ChamfersMeet`]).
+    pub chamfers_meet: ChamfersMeet,
     /// How a turn of two rounds is built (row `PT8b`), where no edge of the turn has a rule
     /// in [`BlendOptions::edge_turns`].
     pub turn: TurnChoice,

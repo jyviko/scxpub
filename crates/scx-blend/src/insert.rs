@@ -112,8 +112,8 @@ use scx_surface::{
 
 use crate::asked_rail::{self, Asked, Built};
 use crate::corner::{
-    self, At, Cap, CornerFace, MixedChamfers, SidesFrom, Spoke, SpokeKind, TakenWhole,
-    classify_within,
+    self, At, Cap, ChamfersMeet, CornerFace, MixedChamfers, SidesFrom, Spoke, SpokeKind,
+    TakenWhole, classify_within,
 };
 use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
@@ -9743,7 +9743,14 @@ fn past_ties(
             return Ok(Some(*m));
         }
         // a run of flats is carried whole after its first round, in no order (row PF7483)
-        if crate::flat_corner::each_alone(body, asks, m.site.face, [a, b], tol) {
+        if crate::flat_corner::each_alone(
+            body,
+            asks,
+            m.site.face,
+            [a, b],
+            ChamfersMeet::OnePlane,
+            tol,
+        ) {
             continue;
         }
         let (lead, follow) = match (place(a), place(b)) {
@@ -9842,8 +9849,9 @@ fn ties(
     if (sa.0 - sb.0).abs() > tol || (sa.1 - sb.1).abs() > tol {
         return Ok(false);
     }
+    // two chamfers on one flat between leaning walls are named where they just meet, which builds
     if !other_faces_parallel(body, faces_a, faces_b, f, long, tol)
-        && !crate::flat_corner::each_alone(body, asks, f, [a, b], tol)
+        && !crate::flat_corner::each_alone(body, asks, f, [a, b], ChamfersMeet::OnePlane, tol)
     {
         return Ok(false);
     }
@@ -9963,7 +9971,7 @@ fn tied_chamfers(
         return None;
     }
     let tol = cx.doc.resolution().approx().mm();
-    if !could_tie(body, asks, tol) {
+    if !could_tie(body, asks, opts.chamfers_meet, tol) {
         return None;
     }
     let plan = crate::plan::plan_after(
@@ -9977,7 +9985,7 @@ fn tied_chamfers(
         cx.promotes(),
     )
     .ok()?;
-    let carried: Vec<EdgeId> = crossing_bands(body, &plan, asks, false, tol)
+    let carried: Vec<EdgeId> = crossing_bands(body, &plan, asks, Some(opts.chamfers_meet), tol)
         .carried
         .iter()
         .filter_map(|&k| plan.chains().get(k))
@@ -10012,7 +10020,7 @@ fn tied_chamfers(
 /// [`crossing_bands`] ties them, read from the body alone before any plan: their edges share
 /// a plane face, run parallel (within `tol` over their length) and their other faces face
 /// apart ([`other_faces_parallel`]). Closed form: a few dot products per pair of edges.
-fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
+fn could_tie(body: &Brep, asks: &[BlendAsk], meet: ChamfersMeet, tol: f64) -> bool {
     use scx_surface::blend::Section;
     let edges: Vec<(EdgeId, f64, [FaceId; 2], Vec3)> = asks
         .iter()
@@ -10039,7 +10047,7 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
                     ) && u.normalized().zip(v.normalized()).is_some_and(|(a, b)| {
                         Vec3::from(a).cross(Vec3::from(b)).length() * long <= tol
                     }) && (other_faces_parallel(body, fa, fb, f, long, tol)
-                        || crate::flat_corner::each_alone(body, asks, f, [x, y], tol))
+                        || crate::flat_corner::each_alone(body, asks, f, [x, y], meet, tol))
                 })
         })
     })
@@ -12212,7 +12220,7 @@ fn overflow_first(
     // row PF3326 (rule B, 12-13): of two equal rounds whose bands cross so, one goes first and
     // the other is carried, `A ∩ B` (no one-after-the-other body: the second's ball fits
     // neither the strip left nor the first's cylinder)
-    let crossing = crossing_bands(body, plan, asks, true, cx.doc.resolution().approx().mm());
+    let crossing = crossing_bands(body, plan, asks, None, cx.doc.resolution().approx().mm());
     // row PF3281: where the larger-first passes refuse, main's refusal of the pair stands
     // (`BandsCross` naming where they cross), not the pass's: a choice of refusal, nothing
     // is run again
@@ -12903,7 +12911,13 @@ struct Crossing {
 ///
 /// Decided from the plan, before anything is built: no retry. Closed form: a few dot
 /// products per pair of chains.
-fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol: f64) -> Crossing {
+fn crossing_bands(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    chamfers: Option<ChamfersMeet>,
+    tol: f64,
+) -> Crossing {
     struct Band {
         chain: usize,
         edge: EdgeId,
@@ -12928,6 +12942,8 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
         /// overflow.
         off: Vec<FaceId>,
     }
+    // the rounds' pairs, or the chamfers' and what two on one flat leave
+    let (rounds, meet) = (chamfers.is_none(), chamfers.unwrap_or_default());
     let bands: Vec<Band> = plan
         .chains()
         .iter()
@@ -13113,7 +13129,7 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                     out.tie_leads.push(a.chain);
                     out.carried.push(b.chain);
                 } else if beside
-                    && crate::flat_corner::each_alone(body, asks, f, [a.edge, b.edge], tol)
+                    && crate::flat_corner::each_alone(body, asks, f, [a.edge, b.edge], meet, tol)
                 {
                     runs.push([a.chain, b.chain]);
                 }

@@ -166,6 +166,18 @@ pub(crate) struct RunOut {
     pub(crate) cut_together: bool,
     /// The strip this run-out takes for its two picks ([`crate::swallowed`]).
     pub(crate) strip: Option<Strip>,
+    /// Where the definition of a blend that takes no strip for two picks is read.
+    pub(crate) definition: Definition,
+}
+
+/// Where a blend's definition is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Definition {
+    /// Traced along its edge.
+    Traced,
+    /// Off its edge's line and its contact lines ([`RunOut::blend`]): a chamfer beside a flat it may
+    /// be wider than, where a trace's rail runs off the flat ([`crate::swallowed`], row `PF8849`).
+    Lines,
 }
 
 /// A strip whose two picks are one run-out on the corner of the faces past it.
@@ -200,7 +212,7 @@ struct Protected {
 /// `x × y` from the run-out's origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PickEnd {
-    end: f64,
+    pub(crate) end: f64,
     range: [f64; 2],
 }
 
@@ -634,6 +646,7 @@ fn laid(w: &Wedge, kind: Kind, sizes: [f64; 2]) -> Option<RunOut> {
         tolerance: 0.0,
         cut_together: false,
         strip: None,
+        definition: Definition::Traced,
     })
 }
 
@@ -810,9 +823,9 @@ impl RunOut {
         on.find(|(f, _)| **f == face).map(|(_, p)| p)
     }
 
-    /// The definition of the blend across a strip: between the two faces past it, along the line
-    /// where their planes meet, over the picks. It is the blend built, where the trace of either
-    /// pick would roll on the strip.
+    /// The definition of the blend on its own two faces' planes, along the line where they meet,
+    /// over the picks: across a strip, the faces past it, where the trace of either pick would
+    /// roll on the strip.
     fn blend(&self, body: &Brep, cx: &Cx<'_>) -> Option<Blend> {
         let along = self.x.cross(self.y);
         let line = |p: Point3| {
@@ -2130,7 +2143,7 @@ fn run_on(
     };
     let mut budget = cx.budget();
     let planned = if route == Route::Swallowed {
-        crate::swallowed::plan(body, kind, &each, &mut budget, cx)?
+        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, &mut budget, cx)?
     } else {
         plan(body, kind, &each, route, &mut budget, cx)?
     };
@@ -2167,7 +2180,7 @@ fn build(
                 // answered by the blend of the strip's other pick
                 continue;
             };
-            if p.strip.is_some() {
+            if p.strip.is_some() || p.definition == Definition::Lines {
                 let Some(blend) = p.blend(body, cx) else {
                     return Ok(None);
                 };

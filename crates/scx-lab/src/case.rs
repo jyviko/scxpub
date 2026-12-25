@@ -366,6 +366,10 @@ pub enum Node {
         wall_foot: Option<Foot>,
         /// The surface extension asked, else scx's default (the pin has one law, follow).
         extension: Option<Extension>,
+        /// One plane in place of a flat both of whose edges are chamfered wider than it, and of its
+        /// two edges, where the default is a ridge (`#{ one_plane: true }`: scx's
+        /// `scx_blend::ChamfersMeet`, PF8849). The pin has no such choice and builds the ridge.
+        one_plane: bool,
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,

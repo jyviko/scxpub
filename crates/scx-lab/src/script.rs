@@ -80,7 +80,9 @@
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
 //!   pin's rounds stop and its chamfers cut under, whatever is asked) or `#{ surface: "tangent" | "follow" }` (how a
 //!   round ends where the curved face its edge ends on stops at the wall: scx's option, `tangent`
-//!   when not given; the pin always follows); a round's options may also
+//!   when not given; the pin always follows); a chamfer's may give
+//!   `one_plane: true` (both edges of a flat chamfered wider than it: one plane in the flat's place,
+//!   scx's option, where both kernels leave a ridge when not given); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
@@ -105,7 +107,6 @@
 //!
 //! Every case also has the standard parameter `nurbs` ([`crate::case::NURBS`]), declared by
 //! the lab after the script runs: a script never declares or reads it.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -654,6 +655,7 @@ struct Options {
     overflow: Option<Overflow>,
     wall_foot: Option<Foot>,
     extension: Option<Extension>,
+    one_plane: bool,
     law: Option<Law>,
     setback: Option<f64>,
     turns_set_back: bool,
@@ -690,6 +692,7 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
     let (mut overflow, mut wall_foot, mut extension, mut setback) = (None, None, None, None);
     let mut turns_set_back = false;
+    let mut one_plane = false;
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -711,6 +714,14 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 extension = Some(Extension::named(&law).ok_or_else(|| {
                     format!("{name} surface: {law} is not \"tangent\" or \"follow\"")
                 })?);
+            }
+            "one_plane" => {
+                one_plane = v
+                    .as_bool()
+                    .map_err(|_| format!("{name} one_plane: not true or false"))?;
+                if one_plane && kind != BlendKind::Chamfer {
+                    return fail(format!("{name}: one_plane is a chamfer's"));
+                }
             }
             "law" => stations = Some(stations_of(name, v)?),
             "setback" => {
@@ -794,6 +805,7 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
         overflow,
         wall_foot,
         extension,
+        one_plane,
         law,
         setback,
         turns_set_back,
@@ -849,6 +861,7 @@ fn blend(
         overflow,
         wall_foot,
         extension,
+        one_plane,
         law,
         setback,
         turns_set_back,
@@ -882,6 +895,7 @@ fn blend(
         overflow,
         wall_foot,
         extension,
+        one_plane,
         law,
         setback,
         turns_set_back,

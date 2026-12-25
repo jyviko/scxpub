@@ -27,6 +27,7 @@ describe("angled_corner_block", "Angled corner block: a block's corner blended, 
 // in the order the steps run
 let corner      = choice("corner", "round", ["none", "round", "chamfer"]);
 let corner_size = param("corner_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" });
+let flat        = choice("flat", "none", ["none", "ridge", "one_plane"]);  // the corner's chamfer only
 let cut_angle   = param("cut_angle", 24.094842552110705, #{ min: 5.0, max: 45.0, unit: "deg" });
 let top         = choice("top", "none", ["none", "round", "chamfer"]);  // the cuts' top edges, before cut
 let top_size    = param("top_size", 8.0, #{ min: 0.5, max: 10.0, unit: "mm" });
@@ -48,6 +49,26 @@ let block = box(frame([0.0, 0.0, 0.0], up), 50.0, 50.0, height + 1.0);
 let body = block;
 if corner != "none" {
     body = blend.call(corner, body, between(face(block, "-x"), face(block, "-y")), corner_size);
+}
+
+// Both edges of the corner's chamfer (`corner` "chamfer", else not used) chamfered at its size `c`
+// again, which together is wider than the flat, c sqrt 2 (PF8849): "ridge" leaves each standing alone,
+// the two meeting in a ridge, as the pin does whatever is asked; "one_plane" puts one plane in the
+// flat's place, 2 c back along each side. Off the block's section the ridge takes, past the flat's
+// c^2 / 2, two triangles of c^2 / (2 sqrt 2) less the one they share, (2 c - c sqrt 2) wide with its
+// sides at 22.5 degrees; the plane takes (2 c)^2 / 2 in all.
+if flat != "none" && corner == "chamfer" {
+    let c = corner_size;
+    let across = [-1.0, -1.0, 0.0];
+    let edges = [meeting(body, [0.0, c, 0.0], [-1.0, 0.0, 0.0], [0.0, c, 0.0], across),
+                 meeting(body, [c, 0.0, 0.0], [0.0, -1.0, 0.0], [c, 0.0, 0.0], across)];
+    body = chamfer(body, edges, c, #{ one_plane: flat == "one_plane" });
+    let twice = 2.0 * c - c * sqrt(2.0);
+    let off = if flat == "one_plane" { 2.0 * c * c } else {
+        c * c / 2.0 + c * c / sqrt(2.0) - twice * twice * (sqrt(2.0) - 1.0) / 4.0
+    };
+    expect(body, #{ check: "clean", faces: if flat == "one_plane" { 7 } else { 8 }, volume: [(2500.0 - off) * (height + 1.0), 0.000001] });
+    show(body);
 }
 
 // `keep`'s section 1 below the block: (q, q) where the cut planes meet, the rest far outside
@@ -111,6 +132,7 @@ show(body);
 
 // corner_size 10: a corner chamfered 15 is cut back past the default hole, which then has no rim
 sweep("features", #{ corner_size: [10.0], corner: ["none", "round", "chamfer"], cut: ["none", "round", "chamfer"], hole: ["none", "round", "chamfer"], cut_size: [5.0, 15.0] });
+sweep("flat", #{ corner: ["chamfer"], corner_size: [0.5, 5.0, 15.0, 20.0], flat: ["ridge", "one_plane"], cut: ["none"] });
 sweep("hole", #{ hole_d: [6.0, 18.0], hole_pos: [0.0, 5.0, 10.0, 20.0], hole: ["none", "round", "chamfer"] });
 sweep("side", #{ side: ["round", "chamfer"], side_size: [0.5, 1.0, 2.0], hole: ["none", "round", "chamfer"], corner_size: [10.0, 15.0] });
 sweep("angle", #{ cut_angle: [10.0, 24.094842552110705, 35.0, 45.0], cut: ["none", "round", "chamfer"], cut_size: [5.0, 15.0] });

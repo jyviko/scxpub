@@ -26,6 +26,7 @@
 //! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | option `#{ wall_foot: "stop" / "cut_under" }` | none: the pin's rounds stop at a wall's foot and its chamfers cut under, whatever is asked |
+//! | option `#{ one_plane: true }` | none: the pin builds the ridge, whatever is asked |
 //! | option `#{ setback: d }` | a `SetBack` of `d` at every vertex three or more of the edges share |
 //! | option `#{ corner: "setback" }` | a `SetBack` of 1.5 times the size (scx's default) at every vertex just two of them share |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
@@ -58,7 +59,6 @@
 //! record written as an `SCBREP05` file and read into scx ([`scx_import_sc::read`], then
 //! [`scx_import_sc::open`] under [`Trust::Exact`](scx_import_sc::Trust::Exact)): the body the lab
 //! compares with scx's.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Once;
 
@@ -895,6 +895,7 @@ fn build(
             wall_foot: _,
             // the pin has one law: the face carried on
             extension: _,
+            one_plane: _,
             law,
             setback,
             turns_set_back,
