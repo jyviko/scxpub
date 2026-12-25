@@ -21122,6 +21122,77 @@ mod tests {
         assert!(checked >= 2, "{checked}");
     }
 
+    /// Row `PF7118`: a neighbour of one link over two edges is found by either of them, and
+    /// the estimate refuses it by its lead at each open end, whichever edge leads.
+    #[test]
+    fn a_concave_crossing_refuses_a_neighbour_over_a_pair_at_either_end() {
+        let (body, disc, wall) = lean_joint();
+        let &[a, b] = disc.as_slice() else {
+            panic!("{disc:?}");
+        };
+        let stop = Stop::new();
+        let ends: Vec<_> = disc
+            .iter()
+            .flat_map(|d| body.edge(*d).unwrap().ends())
+            .collect();
+        for pair in [[a, b], [b, a]] {
+            let asked = closed::AskedChain {
+                chain: Chain::over_pair(pair),
+                size: Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(0.05))),
+                section: Section::Chord,
+            };
+            let rims = closed::Rims::new(&body)
+                .asked(&disc)
+                .asked_chains(vec![asked]);
+            let [(one, 0), (two, 0)] = pair.map(|d| rims.asked_chain(d).unwrap()) else {
+                panic!("the pair is the chain's one link");
+            };
+            assert!(std::ptr::eq(one, two));
+            let mut refused = Vec::new();
+            for v in &ends {
+                if ends.iter().filter(|w| *w == v).count() != 1 {
+                    continue;
+                }
+                // the edge of the pair that ends here, and the rim's own edge there
+                let x = body.vertex(*v).unwrap();
+                let at: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
+                let near = *disc.iter().find(|d| at.contains(d)).unwrap();
+                let e = *at
+                    .iter()
+                    .find(|d| !disc.contains(d) && !wall.contains(d))
+                    .unwrap();
+                let end = usize::from(body.edge(e).unwrap().ends()[0] != *v);
+                let r = read(
+                    &body,
+                    e,
+                    curve_of(&body, e).unwrap().1[end],
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+                let got = concave_crossing(
+                    &body,
+                    &rims,
+                    e,
+                    (*v, end),
+                    (r.faces, [0.05, 0.05]),
+                    5e-6,
+                    &mut Budget::unlimited(),
+                    &stop,
+                );
+                assert!(
+                    matches!(got, Err(TraceError::SeveralEdges { edge }) if edge == pair[0]),
+                    "{pair:?} at {near:?}: {got:?}"
+                );
+                refused.push(near);
+            }
+            refused.sort_unstable();
+            let mut both = pair;
+            both.sort_unstable();
+            assert_eq!(refused, both);
+        }
+    }
+
     /// Row `PF5799`: a stop or an exhausted budget while the estimate reads the neighbouring
     /// chain passes through it; an estimate the rims cannot give (no asked chains: rims made
     /// outside a plan) is 0, WR-609 unchanged.
