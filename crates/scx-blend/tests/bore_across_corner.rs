@@ -9,6 +9,8 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_blend::{BlendAsk, Chamfer, InsertError, KeepError, Size, blend};
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanOp, boolean};
@@ -21,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -612,11 +615,8 @@ fn a_tiny_bore_on_a_long_run_keeps_to_its_axis() {
     assert!((got - want).abs() < 5e-5, "{what}: adds {got}, not {want}");
 }
 
-/// A slot with one cubic side, upright through both faces of the leaning corner. The floor stands square to it, so
-/// a chamfer that reaches the floor's mouth alone builds; from 2.3618 on it reaches the wall's mouth too, and
-/// the slot is refused by name.
-#[test]
-fn a_slot_with_a_spline_side_is_refused_where_it_leans_to_its_mouth() {
+/// The leaning corner with an upright slot through both its faces, one side of the slot a cubic.
+fn spline_slot() -> Brep {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let third = 0.5 / 3.0;
     let tool = with_cx(|cx| {
@@ -637,35 +637,123 @@ fn a_slot_with_a_spline_side_is_refused_where_it_leans_to_its_mouth() {
             .unwrap()
             .body
     });
-    let b = op(&bar(-4.0), &tool, BooleanOp::Subtract);
+    op(&bar(-4.0), &tool, BooleanOp::Subtract)
+}
+
+/// What a chamfer of `d` adds beside [`spline_slot`].
+fn beside_the_slot(d: f64) -> f64 {
     let w = [-1.0 / 10f64.sqrt(), 3.0 / 10f64.sqrt()];
+    // 0.5 and the cubic's bulge wide, as high as the chamfer or, nearer the edge, the wall
+    let steps = 200_000;
+    let mut taken = 0.0;
+    for i in 0..steps {
+        let t = (f64::from(i) + 0.5) / f64::from(steps);
+        let y = -1.25 + 0.5 * t;
+        let high = (w[1] * (y + d) / (1.0 + w[0])).min(-3.0 * y).max(0.0);
+        taken += (0.5 + 0.9 * t * (1.0 - t)) * high * 0.5 / f64::from(steps);
+    }
+    0.5 * d * d * w[1] * 40.0 - taken
+}
+
+fn not_carried(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Kept {
+            cause: KeepError::BoreNotCarried { .. },
+            ..
+        }
+    )
+}
+
+/// A slot with one cubic side, upright through both faces of the leaning corner. The floor stands square to it, so
+/// a chamfer that reaches the floor's mouth alone builds; from 2.3618 on it reaches the wall's mouth too, and
+/// the slot is refused by name.
+#[test]
+fn a_slot_with_a_spline_side_is_refused_where_it_leans_to_its_mouth() {
+    let b = spline_slot();
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for d in [1.0, 2.0, 2.3] {
-            // 0.5 and the cubic's bulge wide, as high as the chamfer or, nearer the edge, the wall
-            let steps = 200_000;
-            let mut taken = 0.0;
-            for i in 0..steps {
-                let t = (f64::from(i) + 0.5) / f64::from(steps);
-                let y = -1.25 + 0.5 * t;
-                let high = (w[1] * (y + d) / (1.0 + w[0])).min(-3.0 * y).max(0.0);
-                taken += (0.5 + 0.9 * t * (1.0 - t)) * high * 0.5 / f64::from(steps);
-            }
             let what = format!("{d} {proofs:?}");
             let (got, _) = added(&what, &b, &[ask(&b, -4.0, d, false)], proofs);
-            near(&what, got, 0.5 * d * d * w[1] * 40.0 - taken);
+            near(&what, got, beside_the_slot(d));
         }
         for d in [2.5, 2.8, 3.0, 4.0] {
             let e = under(proofs, |cx| blend(&b, &[ask(&b, -4.0, d, false)], cx)).unwrap_err();
-            assert!(
-                matches!(
-                    &e,
-                    InsertError::Kept {
-                        cause: KeepError::BoreNotCarried { .. },
-                        ..
+            assert!(not_carried(&e), "{d} {proofs:?}: {e:?}");
+        }
+    }
+}
+
+/// The slot of [`spline_slot`], its cubic side in the floor or the one in the wall written as another net of the same
+/// surface, the other left as it was: the two are not alike as records, and no size may be silently wrong. A
+/// chamfer that reaches the floor's mouth alone builds where the floor's walls are still shown square to it; past the
+/// wall's mouth (2.3717) all are refused by name, 2.8 to 4 being the sizes the faces' own normals get wrong.
+#[test]
+fn a_slot_whose_spline_side_is_two_nets_is_right_or_refused() {
+    type Rewrite = fn(&NurbsSurface<3>, ParamAxis) -> NurbsSurface<3>;
+    // its name, and whether the net is still shown to run straight
+    let ways: [(&str, bool, Rewrite); 5] = [
+        ("one more knot", false, |n, run| {
+            n.insert_knot(run, n.knot_vector(run).domain().mid(), 1)
+                .unwrap()
+        }),
+        ("a degree up", false, |n, run| n.elevate(run, 1).unwrap()),
+        ("run back", true, |n, _| {
+            n.reversed(ParamAxis::U).reversed(ParamAxis::V)
+        }),
+        ("u for v", true, |n, _| n.swapped().reversed(ParamAxis::U)),
+        ("cut short at z 21", true, |n, run| {
+            let d = n.knot_vector(run).domain();
+            let top = |n: &NurbsSurface<3>| {
+                let z = n.points().points().iter().map(|p| p[2]);
+                z.fold(f64::NEG_INFINITY, f64::max)
+            };
+            [0.25, 0.75]
+                .into_iter()
+                .flat_map(|k| {
+                    let (a, b) = n.split(run, d.min() + k * d.length()).unwrap();
+                    [a, b]
+                })
+                .find(|n| (top(n) - 21.0).abs() < 1e-9)
+                .unwrap()
+        }),
+    ];
+    let whole = spline_slot();
+    let nets: Vec<_> = whole
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), n.clone(), f.bounding_box().unwrap().min().z)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nets.len(), 2);
+    for (side, net, low) in &nets {
+        let run = if net.degree(ParamAxis::U) == 1 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        for (what, straight, way) in ways {
+            let mut draft = whole.clone().into_draft();
+            draft.face_mut(*side).unwrap().surface = Surface::Nurbs(Arc::new(way(net, run)));
+            // its edges' images in the new net's own parameters
+            let (doc, mut budget, stop) = (Document::default(), Budget::unlimited(), Stop::new());
+            draft
+                .write_pcurves_fitting(*side, &doc, Proofs::Prove, &mut budget, &stop)
+                .unwrap();
+            let done = draft.finish(&doc);
+            let b = done.map_err(|u| u.cause).unwrap().0;
+            for d in [1.0, 2.0, 2.3, 2.5, 2.8, 3.0, 4.0] {
+                let what = format!("{what}, from z {low:.2}, {d}");
+                let builds = d < 2.37 && (straight || *low > 0.0);
+                match with_cx(|cx| blend(&b, &[ask(&b, -4.0, d, false)], cx)) {
+                    Ok(o) => {
+                        assert!(builds, "{what} builds");
+                        near(&what, vol(&o.done.body) - vol(&b), beside_the_slot(d));
                     }
-                ),
-                "{d} {proofs:?}: {e:?}"
-            );
+                    Err(e) => assert!(!builds && not_carried(&e), "{what}: {e:?}"),
+                }
+            }
         }
     }
 }

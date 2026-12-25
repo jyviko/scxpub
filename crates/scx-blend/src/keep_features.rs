@@ -2180,8 +2180,8 @@ fn along_run(
 ///
 /// # Errors
 ///
-/// [`KeepError::BoreNotCarried`] where the walls of both mouths do not all run along one line (a taper), or the two outlines are
-/// not told and they do not stand square on `support`; a
+/// [`KeepError::BoreNotCarried`] where the walls of both mouths do not all run along one line (a taper), or the two outlines, or
+/// whether their walls are the same, are not told and they do not stand square on `support`; a
 /// spent budget and a stop.
 fn across_corner(
     body: &Brep,
@@ -2252,10 +2252,15 @@ fn across_corner(
             let in_other = |a: &(FaceId, Surface), of: &[(FaceId, Surface)]| {
                 of.iter().any(|b| one_wall(body, a, b))
             };
-            if !told
-                || theirs.is_empty()
-                || !near.iter().all(|a| in_other(a, &far))
-                || !far.iter().all(|a| in_other(a, near))
+            let same = told
+                && near.iter().all(|a| in_other(a, &far))
+                && far.iter().all(|a| in_other(a, near));
+            let net = |(_, s): &(FaceId, Surface)| matches!(s, Surface::Nurbs(_));
+            let nets = !told || near.iter().chain(&far).any(net);
+            // two nets of one wall may be written in two ways, so walls not matched are not yet two
+            // cuts: the mouths are, where they are not one outline either
+            if theirs.is_empty()
+                || !(same || nets && mouths_alike(own_loop, l))
                 || !cut_at(body, l, (record, face.surface()), size, budget, cx)?
             {
                 continue;
@@ -2272,9 +2277,9 @@ fn across_corner(
             // Where the outlines are not told (a wall that stays a net, or a mouth's edge on a round wall
             // whose turn is not known) the cut goes on right along the face's normal from a mouth its walls
             // stand square on, and from no other: refused there until row PF8968 builds it.
-            let square = near.iter().all(|(_, s)| runs_along(s, normal, tilt));
-            let net = |(_, s): &(FaceId, Surface)| matches!(s, Surface::Nurbs(_));
-            if near.iter().chain(&far).any(net) {
+            let square =
+                near.len() == walls.len() && near.iter().all(|(_, s)| runs_along(s, normal, tilt));
+            if nets {
                 if square {
                     continue;
                 }
@@ -2312,6 +2317,93 @@ fn across_corner(
         }
     }
     Ok(None)
+}
+
+/// Whether two mouths are near enough alike, seen along the line through their centroids, to be the two ends of one
+/// straight cut: a straight cut's mouths are one outline along it, and that line is its way, whatever its walls
+/// are written as. Read by points along the edges, so only to a twentieth of the outline: a no is
+/// sure for a straight cut, a yes is not a proof of one. `true` where a mouth is not read.
+fn mouths_alike(one: scx_brep::Loop<'_>, two: scx_brep::Loop<'_>) -> bool {
+    /// Points along an edge.
+    const STEPS: u32 = 64;
+    /// The part of the outline's size two mouths may differ by. The chords of a whole circle stand off it by
+    /// 0.0012 of its radius.
+    const ALIKE: f64 = 0.05;
+    let points = |l: scx_brep::Loop<'_>| -> Option<Vec<Point3>> {
+        let mut out = Vec::new();
+        for u in l.uses() {
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            let forward = matches!(u.sense(), Sense::Forward);
+            let step = interval.length() / f64::from(STEPS);
+            out.extend((0..STEPS).map(|k| {
+                let k = if forward { k } else { STEPS - k };
+                curve.point(interval.min() + step * f64::from(k))
+            }));
+        }
+        Some(out)
+    };
+    // a flat outline's centroid, by its triangles from one point
+    let centroid = |ps: &[Point3]| -> Option<Point3> {
+        let &base = ps.first()?;
+        let fans = || {
+            ps.windows(2).filter_map(move |w| match w {
+                [a, b] => Some((*a - base, *b - base)),
+                _ => None,
+            })
+        };
+        let area = fans().fold(Vec3::ZERO, |sum, (a, b)| sum + a.cross(b));
+        let whole = area.dot(area);
+        (whole > 0.0).then(|| {
+            fans().fold(base, |c, (a, b)| {
+                c + (a + b) * (a.cross(b).dot(area) / (3.0 * whole))
+            })
+        })
+    };
+    let read = |l| points(l).and_then(|ps| centroid(&ps).map(|c| (ps, c)));
+    let (Some((a, at)), Some((b, to))) = (read(one), read(two)) else {
+        return true;
+    };
+    let way = to - at;
+    let across = if way.x.abs() < 0.6 * way.length() {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let square = across - way * (across.dot(way) / way.dot(way));
+    let Some(view) = Frame::new(at, way, square) else {
+        return true;
+    };
+    let (x, y) = (Vec3::from(view.x()), Vec3::from(view.y()));
+    let seen = |ps: &[Point3]| -> Vec<Point2> {
+        ps.iter()
+            .map(|&p| Point2::new((p - at).dot(x), (p - at).dot(y)))
+            .collect()
+    };
+    let (a, b) = (seen(&a), seen(&b));
+    let far = |ps: &[Point2]| {
+        ps.iter()
+            .map(|&p| (p - Point2::ORIGIN).length())
+            .fold(0.0, f64::max)
+    };
+    let off = ALIKE * far(&a).max(far(&b));
+    let on = |ps: &[Point2], of: &[Point2]| {
+        ps.iter().all(|&p| {
+            of.iter().zip(of.iter().cycle().skip(1)).any(|(&q, &r)| {
+                let (d, e) = (r - q, p - q);
+                let long = d.x * d.x + d.y * d.y;
+                let t = if long > 0.0 {
+                    ((e.x * d.x + e.y * d.y) / long).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (e - d * t).length() <= off
+            })
+        })
+    };
+    on(&a, &b) && on(&b, &a)
 }
 
 /// Whether the loop `l`, `record`ed on its face's surface, is the mouth of a cut: a hole in the face, every
