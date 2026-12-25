@@ -1517,6 +1517,42 @@ mod tests {
         }
     }
 
+    /// Out across the ray 2^-17 off it and back 2^-16 off it, there at a weight so small that
+    /// the offset is stored as zero: the curve meets the ray on its way back. The control points'
+    /// box ruled that way out, and the distance was given as 2^-17 (row PF8613).
+    #[test]
+    fn a_span_whose_numerators_underflow_is_not_ruled_out() {
+        let (out, back) = (1.0 / 131_072.0, 1.0 / 65_536.0);
+        let w = f64::from_bits(1 << 14);
+        let at = [
+            [-1.0, out, 1.0],
+            [1.0, out, 1.0],
+            [5.0, 0.0, 2.0],
+            [1.0, back, 4.0],
+            [-1.0, back, 4.0],
+        ];
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let weights = vec![1.0, 1.0, 1.0, w, w];
+        let curve = NurbsCurve::new(knots, at.to_vec(), Some(weights)).unwrap();
+        let curve = Curve::Nurbs(curve.into());
+        assert_eq!(curve.point(3.5), Point3::new(0.0, 0.0, 4.0));
+        let mut budget = Budget::unlimited();
+        let got = least::least(
+            &up_from(0.0),
+            &curve,
+            [0.0, 4.0],
+            ZONE,
+            &mut budget,
+            &Stop::new(),
+        );
+        let got = got.unwrap();
+        assert!(
+            got.as_ref().is_none_or(|l| l.within.lo == 0.0),
+            "{:?}",
+            got.map(|l| l.within)
+        );
+    }
+
     /// Two dips as near, as far as a double's step 1e12 mm out tells (1e-4 mm): which is the first
     /// of the nearest is not known, and neither is taken.
     #[test]

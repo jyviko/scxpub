@@ -3,15 +3,15 @@
 //! curve's Bezier pieces (research 77 RY4; the curve form of `scx-surface`'s `nurbs_invert`).
 //!
 //! - **Pieces.** Each knot span, cut to the domain asked about, is a rational Bezier piece
-//!   whose homogeneous points are enclosed ([`crate::hull::controls`]) as `D = w (P - q)` and
-//!   `w`, the difference taken before the weight so the enclosure is as wide as `D`, not as
-//!   the coordinates; each coefficient is the midpoint of its enclosure and a bound of its
+//!   whose homogeneous points are enclosed ([`crate::hull::controls_stored`]) as `D = H - w q`
+//!   and `w`, `H` the stored numerators a point is read from: summed as `w (P - q)` and what
+//!   `H` is off `w P`, so the enclosure is as wide as `D`, not as the coordinates; each coefficient is the midpoint of its enclosure and a bound of its
 //!   half width.
 //! - **Lazy pieces.** A traced curve has up to 10^5-10^6 spans and an answer needs a few, so
 //!   a piece is built only when the search reaches it (research 87 `QK1`). The curve's
 //!   [`SpanTree`] (built once per curve, shared by its clones) holds each span's control
-//!   points' box, which holds the span's piece (the weights are positive), and unions of
-//!   them. Its nodes and spans wait in a heap by the squared distance from the query to
+//!   points' box, which holds the span's piece as stored (the weights are positive), and
+//!   unions of them. Its nodes and spans wait in a heap by the squared distance from the query to
 //!   their box, rounded down; before a piece is taken, every node or span whose bound is not
 //!   above the piece's is opened, so the search takes the pieces in the order it would if
 //!   every span had been built first. A built piece's bound is the greater of its own and
@@ -52,7 +52,7 @@ use scx_nurbs::span_tree::{SpanBox, SpanTree, span_box};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{CurveError, Unsupported};
-use crate::hull::controls;
+use crate::hull::{controls, controls_stored};
 use crate::invert::{Foot, Inversion};
 
 /// The certified gap relative to the problem's size.
@@ -318,7 +318,7 @@ fn build(
     y: f64,
     q: [f64; 3],
 ) -> Result<Piece, CurveError> {
-    let homog = controls(curve, s, x, y, Some(q)).ok_or(UNSUPPORTED)?;
+    let homog = controls_stored(curve, s, x, y, q).ok_or(UNSUPPORTED)?;
     if homog
         .iter()
         .any(|h| h.w.lo.partial_cmp(&0.0) != Some(Ordering::Greater))
@@ -918,6 +918,31 @@ mod tests {
                 assert!(used < 400, "{o:?} {d:?}: work {used}");
             }
         }
+    }
+
+    /// Out along `y = 2^-17` and back along `y = 2^-16` at a weight so small that the stored
+    /// `y` is zero there: the curve passes through the origin on its way back. The search starts
+    /// on the way out, whose ends are nearer; the control points alone say nothing is nearer than
+    /// that, and it was given as the nearest (row PF8613).
+    #[test]
+    fn a_stretch_whose_numerators_underflow_is_not_ruled_out() {
+        let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+        let (out, back) = (1.0 / 131_072.0, 1.0 / 65_536.0);
+        let points = vec![
+            [-0.5, out, 0.0],
+            [0.0, out, 0.0],
+            [0.5, out, 0.0],
+            [5.0, 0.0, 0.0],
+            [1.0, back, 0.0],
+            [0.0, back, 0.0],
+            [-1.0, back, 0.0],
+        ];
+        let w = f64::from_bits(1 << 14);
+        let weights = vec![1.0, 1.0, 1.0, 1.0, w, w, w];
+        let c = NurbsCurve::new(KnotVector::new(2, k).unwrap(), points, Some(weights)).unwrap();
+        assert_eq!(c.point(2.5, Approach::Above).unwrap(), [0.0; 3]);
+        let (r, _) = run(&c, [0.0; 3], None);
+        assert_eq!((r.foot().at, r.foot().distance), (2.5, 0.0));
     }
 
     #[test]

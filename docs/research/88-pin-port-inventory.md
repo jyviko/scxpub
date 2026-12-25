@@ -161557,3 +161557,24 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+### PF8613 as built (2026-12-25, area-lab-hull-bound-1): the boxes of a spline's spans hold it as it is stored
+
+- **What was wrong.** A rational spline is read in two ways: a point from its stored numerators `w P`, an interval jet from its control points `P`. The two are a rounding apart, and far apart where `w P`
+  underflows (PF8089, PF8409). The boxes of `scx_nurbs::span_tree` held the control points alone, and three searches set them against places read from the numerators.
+- **The cure, at the source.** `SpanBox::add_control`: a box holds a control point and, where the stored numerator is not `w P` exactly, their quotient with a rounding either side. `span_box`, the span tree and
+  a surface's `patch_box` are made with it. PF8409's own box (`hull_box`) and the four roundings `box_below` allowed a rational curve are gone.
+- **Where a stated answer was false**, each with a control that fails on the code before (a flat piece 2^-16 off, at a weight near 2^-1060, where that height is stored as zero):
+  - `Curve::invert_within` says to have the least distance to 1e-12 and gave 2^-17 for a curve through the point. Its pieces were of the control points as well; they are made from the stored numerators now
+    (`hull::controls_stored`), as near as before. The control fails with either half of the cure alone. A subnormal weight is scaled as far as a power of two goes (`weight_norm`).
+  - `scx_bodyq`'s ray pick (`pick/least.rs`) gave the distance as 2^-17 where the curve meets the ray. The box alone cures the control. Its slopes, bends and pieces' own boxes are still of the control
+    points' curve, so its bounds are taken `numerators_off` short as well: a rounding of the point at ordinary weights, by reading, no case shown.
+  - `all_farther_than` of a surface said a patch through the point was farther than 2^-17 from it. The box was the cause.
+- **Not at fault.** `nearest_of_many` in `scx_surface::gap`: its whole search is of the control points' curve, and `point_curve_gap` widens the answer to the stored one; on such a curve of 32 spans it is
+  undecided. The first guess of a surface's foot (`nurbs_invert_seed`) and the sampled ray cast (`nurbs_ray`) state no bound.
+- **Left, a false enclosure.** `Curve::enclose_over` on a spline is the hull of the control points (`hull::piece`): on such a curve it gives `y` as 2^-16 where the point is 0. Its jets are of the same curve and
+  are met with each other, so the point cannot be moved to the stored one alone.
+- **Slow-downs** (instructions, the op alone, release, before to after; rational quadratics of 8 and of 512 spans): `invert_within` 0.192M to 0.208M (+8%) and 0.476M to 0.543M (+14%); an edge's
+  pick by ray 0.351M to 0.365M (+4%) and 27.9M to 29.6M (+6%); `point_curve_gap` level and 4.20M to 4.29M (+2%). Polynomial curves of 512 spans: +1%. Whole lab points files: `spline_plate` +0.7%,
+  `acid_2_spline_tray` +0.3%, every answer the same.
+- sampled: none new. retries: none. splits: none.

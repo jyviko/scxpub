@@ -25,7 +25,7 @@
 
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, norm3_upper};
-use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve};
+use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve, numerator_off};
 
 /// How much narrower than its span a range is before its derivative comes from the
 /// direction's blossoms ([`hodograph`]) rather than the differences of its points.
@@ -180,6 +180,38 @@ pub(crate) fn controls<const D: usize>(
     about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
     blossoms(curve, s, a, b, about, false)
+}
+
+/// [`controls`] about `o` of the curve as it is stored: its homogeneous Bezier points less
+/// `w o`, from the stored numerators `H` that [`NurbsCurve::point`] reads. Each is
+/// `w (P - o) + (H - w P)`, the last exact but for a rounding of its own, so it is as near as
+/// the control point's difference, not only as near as `H`'s size. The weights are scaled
+/// first (as [`blossoms`]'s), so no product underflows that `H` had not lost before.
+pub(crate) fn controls_stored<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+    o: [f64; D],
+) -> Option<Vec<Homog<D>>> {
+    let (Some(weighted), Some(weights)) = (curve.weighted_points(), curve.weights()) else {
+        return controls(curve, s, a, b, Some(o));
+    };
+    let first = s.checked_sub(curve.degree())?;
+    let norm = weight_norm(weights.get(first..=s)?);
+    let control = |k: usize| -> Option<Homog<D>> {
+        let w = *weights.get(k)? * norm;
+        let mut p = [Ivl::from(0.0); D];
+        let at = curve.points().get(k)?.iter().zip(weighted.get(k)?);
+        for ((x, (&c, &h)), &o) in p.iter_mut().zip(at).zip(&o) {
+            *x = (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w);
+            if let Some(off) = numerator_off(h * norm, w, c) {
+                *x = *x + off;
+            }
+        }
+        Some(Homog { p, w: Ivl::from(w) })
+    };
+    blossoms_of(curve, s, a, b, false, control)
 }
 
 /// How far two polynomial curves of one degree are apart at one parameter, at most, over all of
@@ -385,13 +417,16 @@ fn blossoms_of<const D: usize>(
     Some(q)
 }
 
-/// The power of two that brings the largest of `ws` into `[1, 2)`, or 1 where that is not
-/// a finite positive normal weight (an unusable weight is left to the caller's checks).
+/// The power of two that brings the largest of `ws` into `[1, 2)`, the greatest there is where
+/// that is too small a weight for it (a subnormal one), or 1 where that is not a finite positive
+/// weight (an unusable weight is left to the caller's checks).
 fn weight_norm(ws: &[f64]) -> f64 {
     let m = ws.iter().copied().fold(0.0_f64, f64::max);
     let biased = (m.to_bits() >> 52) & 0x7ff;
     if m.is_finite() && (1..=2045).contains(&biased) {
         f64::from_bits((2046 - biased) << 52)
+    } else if m > 0.0 && biased == 0 {
+        f64::from_bits(2046 << 52)
     } else {
         1.0
     }
