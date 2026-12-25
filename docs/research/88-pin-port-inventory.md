@@ -163453,3 +163453,28 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - pin-shape: none. sampled: none. retries: none. slow-downs: one pass over the edges of each body with a face on a sphere, a torus or a
   revolution, and each torus band with no seam has its loops lifted twice. Not measured. splits: none.
 - Tests: `tests/bent_tube.rs`, `tests/bars/mod.rs`, `tests/tips/mod.rs` and `tests/tp_step.rs` (`a_ball_bounded_by_a_vertex_loop_anywhere_is_a_ball`), closed forms.
+
+## PF8919 as built (2026-12-25): the side of a ball or a ring when a plane is a hair off, rims are joined, or two of them meet (PR #496, scx#417 steps 1 and 2)
+
+- **The case.** A face on a sphere or a torus bounded only by rims is the patch inside them or all the rest. With a cut across the sphere's
+  axis it still came in as the wrong one, closed and with no finding: a ball of radius 5 cut at 3 was its cap, 54.454 for 469.145, where the
+  plane is written 1e-5 off the rim; two joined balls were their lens, 108.909 for 938.289; four files of SolidCraft's were wrong or refused.
+- **Rims joined by edges that lie in the face** (`seam/joined.rs`): the loop is taken apart, the edges are left out as an inner slit's are
+  (`Note::SlitDropped`), and they say which side of every rim the face is.
+- **A hair off** (`seam/near.rs`): a flat or an open spline whose edge lies off it within its proved gap is judged by its loops too, written on
+  a draft of these loops alone. Each edge's gap and each corner's distance is a bound.
+- **Another ball or ring beside the rim** settles it where the two are proved to cross along the whole of every edge they share, in enclosures, by
+  more than each may be off, and nothing contradicts either. Tangent ones say nothing. For a ring the allowance is over the smaller of its tube's radius and its hole's clearance.
+- **What tells, in order**: a wall between two rims proved apart (#479), the walk to the nearest plane, cylinder or cone (PF8763), then the
+  faces beside. Only faces with an edge in an exact plane, a cylinder or a cone turn a rim; a flat a hair off, a spline and a bulging wall confirm. Another
+  wall never ends the walk, though its own rims are right: a wall turned over as a whole is right in itself too.
+- **Refused by name** (`Waits::Contradicted`, still `step_waits_seamless`): faces that contradict each other with no plane, cylinder or cone to say
+  which is wrong, or two that disagree. The text names the two faces.
+- **Read as the file says**: one wrong `same_sense` can make, entity for entity, the right file of another body. A dome on a drum, its flat a hair off, reads as a
+  drum with a hollow ball, 1030.44 for 1554.04; one of two joined balls as scooped, 414.69 for 938.29; a round hollow in a rounded rim as a ball in
+  it, 1112.70 for 589.10. With the axis across, main read these three as meant, and so the right files of the other bodies wrong.
+- Left: a cylinder between a ball and a flat, its wall turned over as a whole, reads as the post with a dimple, 183.260 for 706.858, as on main (row PF8940).
+- pin-shape: none. sampled: none. retries: none. splits: none. slow-downs: a flat a hair off is judged again for every ball on it: 256 hollows in one take 2.98 s
+  for main's 1.78, 64 take 0.52 for 0.45. Charged to the budget. Not cached.
+- solidcore was not run on these bodies.
+- Tests: `tests/closed_surfaces/sides.rs`, closed forms; the four files and twelve that stay as they were are SolidCraft's (`NOTICE`).
