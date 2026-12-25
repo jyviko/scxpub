@@ -378,6 +378,7 @@ fn ridges(
                 continue;
             };
             if one.strip.dot(other.strip) >= 0.0
+                || !(ahead(a, one.strip, c) > tolerance && ahead(c, other.strip, a) > tolerance)
                 || beside(a, c).max(beside(c, a)) <= tolerance
                 || !bands_meet(body, face, [(a, one), (c, other)], tolerance)
             {
@@ -420,6 +421,14 @@ fn ridges(
         }
     }
     lost.map_or(Ok(out), |(_, e)| Err(e))
+}
+
+/// How far the pick `o` reaches from the line of `w` the way `strip`, `w`'s own into the strip, points.
+/// Picks that face each other each lie ahead of the other; the two walls of a notch, whose ways
+/// oppose too, lie behind (row `PF8950`): their chamfers meet past the notch's apex, on no strip.
+fn ahead(w: &Wedge, strip: Vec3, o: &Wedge) -> f64 {
+    let far = |p: Point3| (p - w.start).dot(strip);
+    far(o.start).max(far(o.end))
 }
 
 /// How much of the pick `w` the pick `o` lies beside, along `w`.
