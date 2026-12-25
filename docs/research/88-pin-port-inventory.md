@@ -161557,3 +161557,17 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8520 as built (12-24): a face passed and left standing is said
+
+A flat face moved past a face beside it keeps its own footprint and leaves that face where it is (D108, D129). Offset Face, the direct move (`direct::move_faces`, `replace_faces`, a prepared move's `apply`) and the plain move (`scx_local::move_faces`) now say so: `WarningKind::LeftStanding { at, above, passed, by }`, one for each face left. It is a warning, never a refusal, and no body changes.
+
+- **Read once at the public entry** (`scx-local/src/left_standing.rs`), off the body given, the faces moved and the finished body. No single route knows every such pass: a cut is `direct/pull.rs`, a direct add `direct/shoulder.rs`, an add in Offset Face the winding rule.
+- **Said** for a face that faces as the moved one, bounds the same piece of the body, was not picked, lies between the start and the plane asked for, is still on its plane in the result, and there shares a stretch of an edge with the moved face's outline. The outline is the moved face's own edges in the finished body, then those it had, carried along the wall behind each, straight or leaning; down a cone no farther than its apex.
+- **A shared stretch** is shown by a bound, not by places: both edges lie on one line, on one circle, or on one stored net (cut down or reversed too), within the tolerance over all of the overlap, and the overlap is longer than the tolerance. Curves that touch or cross share nothing.
+- **Limit: only what is shown is said.** An edge on an ellipse, a circle against a net, or two different nets of one shape are passed over, so there a face can be left standing without a warning.
+- **Not said** for a face level with the end (they are one face), one that went along (a hole's floor), one with nothing left (`FaceUsedUp`), a step farther off that the moved face does not stand beside, or a face of another piece.
+- `above` is measured from the plane asked for, so it is told too where the moved face came out at the far side and is gone. It is negative where the face lies below: a boss raised past a taller one, a plate raised past the top of a boss flush with its side (71500).
+- The stock that shows through a hole in a post, left as a pin in the pocket, is a face of its own and is said as well as the plate round the post.
+- The plain move still refuses a shelf and an open notch (PF8482). It builds a boss sunk into its plate past a void, and says it there; with no void on the way it refuses that too, `GapDoesNotClose`. `move_faces_unread` and its like are steps of other operations and say nothing.
+- The pin says nothing of this.

@@ -1575,6 +1575,25 @@ pub enum WarningKind {
         /// Where that was, x, y and z.
         at: [Mm; 3],
     },
+    /// The face, one of the result, stands where it did: a flat face that was moved went past
+    /// it and kept to its own footprint (row `PF8520`, rulings D108 and D129). A top lowered
+    /// past a shelf beside it leaves the shelf as a ledge over it. Nobody asked for the face
+    /// to move, and the body is right. One warning for each such face, never for one that went
+    /// along with the moved face or has nothing left
+    /// ([`FaceUsedUp`](WarningKind::FaceUsedUp)).
+    LeftStanding {
+        /// A place on its edge over the moved face's outline: x, y and z.
+        at: [Mm; 3],
+        /// How far it stands above the plane the moved face was asked to go to, along that
+        /// face's normal out of the material: the height of the ledge. Negative where it lies
+        /// below, as where a boss is raised past a taller one beside it.
+        above: Mm,
+        /// The face of the operand it is, an id of the body given.
+        passed: FaceId,
+        /// The picked face that went past it, an id of the body given: the one that ends
+        /// farthest off, where several did.
+        by: FaceId,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
