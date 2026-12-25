@@ -161557,11 +161557,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
 ## PF8697 as built (12-25): a wall's foot round moved over a pin or a hole
 
 - Case: a wall with a foot round of 2 offset out over a feature 2.45 from it. Refused at 0.6 for a pin and at 0.6 to 1.8 for a blind hole before PF7800 slice 1 (#37081), which cures both. This row adds its closed-form tests at every move from 0.05 to 2, in both modes, and a chamfer in the round's place.
 - What was left was the same part on nets. A moved wall's foot is then a fitted curve between two nets, and what keeps a feature in a band (`keep_features`) reads planes.
-  - `flat_corner::nets` now also puts the nets round the asked edges on their planes where a boss, a hole or a pocket on one of an edge's two faces comes into its band (`feature_in_band`): one test up front, from the loop's box. Before, only where two bands overlap (PF7483).
+  - `flat_corner::nets` now also puts the nets round the asked edges on their planes where a boss, a hole or a pocket on one of an edge's two faces comes into its band (`feature_in_band`): one test up front, each edge of the loop read in the band's own frame, straight ones clipped, others by enclosures; an edge's box only rejects, since it grows as the body turns. Before, only where two bands overlap (PF7483).
   - `scx_local`'s replacement continued a kept net past its own cut where the net closes without recording a period (the wall of a post written as a net). Its loop then stood open: a defect, `LoopOpen`. The net is now read with the periods it is proved to have.
 - Not built, and refused by solidcore too: a wall that touches the feature, or stands partly over a hole or over a pin lower than the round there.
-- Tests: `crates/scx-offset/tests/moved_foot.rs`. Sampled: none new. Retries: none. Slow-downs: the closure test of each kept net beside a replacement, and the boxes of the inner loops beside an asked edge on a net (`// perf:`).
+- Tests: `crates/scx-offset/tests/moved_foot.rs`; `flat_corner` (a hole beside and in the band, the body turned); `replace.rs` (a post's wall that closes, turns at its cut, or stands apart there). Sampled: none new. Retries: none. Slow-downs (`// perf:`): the closure test of each kept net beside a replacement, measured at 16 450 instructions for the 7 kept nets of a plate with two holes, all on nets, whose top is offset by 1 (2.98 G for the whole operation); and the edges of the inner loops beside an asked edge on a net, not measured.
