@@ -1154,3 +1154,97 @@ fn a_wall_that_crosses_its_axis_is_not_read_as_a_spindle() {
     let part = on(short).spindle().and_then(SpindleView::generator_part);
     assert_eq!(part, Some(crate::TorusPart::Lemon));
 }
+
+/// A cubic rail through `foot` at both ends of `run`, exact but for a rounding on its last pole
+/// and with an end span of 1e-7 at the end nearer `short`: read far past that end it is nowhere
+/// near the support's feet.
+fn rail_with_a_short_end(run: [f64; 2], short: f64, foot: impl Fn(f64) -> Point2) -> Curve2 {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    const SPAN: f64 = 1e-7;
+    let [a, b] = run;
+    let last = (short - b).abs() < (short - a).abs();
+    let inner = if last { b - SPAN } else { a + SPAN };
+    let knots = [a, a, a, a, inner, b, b, b, b];
+    let mut poles: Vec<[f64; 2]> = (1..=5)
+        .map(|i| {
+            let p = foot((knots[i] + knots[i + 1] + knots[i + 2]) / 3.0);
+            [p.x, p.y]
+        })
+        .collect();
+    let end = &mut poles[if last { 4 } else { 0 }];
+    *end = end.map(|x| x + 1e-13 * (1.0 + x.abs()));
+    let knots = KnotVector::new(3, knots.to_vec()).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()))
+}
+
+/// Two cones about the z axis that meet in a groove of radius 40 on `z = 0`, and a ball rolled
+/// over a small part of the turn, its rails' last span short: the round is the closed form's
+/// torus, though the middle of the spine's turn is far past the rails.
+#[test]
+fn a_round_over_part_of_a_turn_is_read_where_its_rails_run() {
+    let (groove, half, r) = (40.0, 0.5_f64, 0.5);
+    let (sin, cos) = (fmath::sin(half), fmath::cos(half));
+    let major = groove + r / cos;
+    for run in [[0.0, 0.2], [4.0, 4.2]] {
+        let end = if run[1] < core::f64::consts::PI {
+            run[1]
+        } else {
+            run[0]
+        };
+        let supports = [1.0, -1.0].map(|up| {
+            let cone = crate::Cone::new(Frame::WORLD, mm(groove), up * half, Sense::Forward);
+            let cone = cone.unwrap();
+            let foot = |t: f64| {
+                let (rho, z) = (groove + r * sin * sin / cos, up * r * sin);
+                let p = Point3::new(rho * fmath::cos(t), rho * fmath::sin(t), z);
+                let crate::Closest::One(f) = cone.closest(p) else {
+                    panic!("one foot");
+                };
+                assert!(f.point.distance(p) < 1e-12, "{f:?}");
+                f.at
+            };
+            let mid = 0.5 * (run[0] + run[1]);
+            let centre = Point3::new(major * fmath::cos(mid), major * fmath::sin(mid), 0.0);
+            let s = Surface::Cone(cone);
+            let side = side_towards(&s, foot(mid), centre);
+            Support::new(Arc::new(s), side, rail_with_a_short_end(run, end, foot))
+        });
+        let spine = scx_curve::Circle::new(Frame::WORLD, mm(groove), Sense::Forward).unwrap();
+        let ball = Size::Constant(mm(r));
+        let b = Blend::new(supports, Curve::Circle(spine), ball, Section::Circle).unwrap();
+        let Some(ExactRound::Torus(k)) = b.exact() else {
+            panic!("{run:?}: {:?}", b.exact());
+        };
+        assert!((k.major().mm() - major).abs() < 1e-12, "{run:?}: {k:?}");
+        assert!((k.minor().mm() - r).abs() < 1e-15, "{run:?}: {k:?}");
+        let o = k.frame().origin();
+        assert!((o - Point3::ORIGIN).length() < 1e-12, "{run:?}: {o:?}");
+    }
+}
+
+/// A ball rolled between two planes along a line, over a run away from the line's 0 with the
+/// rails' span nearest it short: the round's cylinder is on the closed form's axis, its origin
+/// beside the run.
+#[test]
+fn a_round_along_a_line_is_read_where_its_rails_run() {
+    let r = 2.0;
+    for w in &WEDGES {
+        for run in [[100.0, 101.0], [-101.0, -100.0]] {
+            let b = w.blend(Size::Constant(mm(r)));
+            let mut j = 0;
+            let supports = b.supports().each_ref().map(|s| {
+                let rail = rail_with_a_short_end(run, 0.0, |t| w.uv(t, r)[j]);
+                j += 1;
+                s.with_rail(rail)
+            });
+            let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section());
+            let Some(ExactRound::Cylinder(k)) = b.unwrap().exact() else {
+                panic!("{run:?}: no cylinder");
+            };
+            assert!((k.radius().mm() - r).abs() < 1e-15, "{run:?}: {k:?}");
+            let o = k.frame().origin();
+            assert!(run[0] <= o.x && o.x <= run[1], "{run:?}: {o:?}");
+            assert!((o - w.centre(o.x, r)).length() < 1e-12, "{run:?}: {o:?}");
+        }
+    }
+}

@@ -770,15 +770,13 @@ fn seed_param(blend: &Blend) -> f64 {
         (None, [Some(a), Some(b)]) => (a + b) / 2.0,
         (None, _) => spine_seed(blend.spine.own()),
     };
-    // a line's or a circle's own middle may be far from the run traced along it. An analytic
-    // support has a class anywhere; one standing for it ([`Support::standing_for`]) is only
-    // near it where its rail runs, so the class is read there (row `PF6347`). A wall read as a
-    // spindle torus ([`Support::on_spindle`]) too: past its run the rail may leave the wall's
-    // arc, and the centre nearest that point is the circles' other crossing (row `PF7124`)
+    // a line's or a circle's own middle may be far from the run traced along it, and past its
+    // ends a rail is its end span continued, which may lie anywhere: on a cone's other sheet,
+    // far along a cylinder, or past the wall a support stands for. The class is read where both
+    // rails run
     let run = blend
         .supports
         .iter()
-        .filter(|s| s.stand_in().is_some() || s.spindle().is_some())
         .filter_map(|s| match s.rail().domain() {
             ParamDomain::Bounded(e) => Some((e.min(), e.max())),
             _ => None,
