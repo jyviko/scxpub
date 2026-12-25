@@ -6462,9 +6462,8 @@ fn smooth(body: &Brep, r: &Round, es: &[EdgeId], v: VertexId, d: Vec3) -> bool {
     es.iter().filter(|e| **e != r.edge).any(|e| {
         body.edge(*e).is_some_and(|edge| {
             edge.fins().any(|f| r.faces.contains(&f.face))
-                && crate::runout::leaving(body, *e, v).is_some_and(|t| {
-                    t.dot(d) < 0.0 && t.cross(d).length() <= crate::corner::PIN_TANGENCY_SIN
-                })
+                && crate::runout::leaving(body, *e, v)
+                    .is_some_and(|t| crate::chain::within_tangency(-t, d))
         })
     })
 }
