@@ -307,7 +307,8 @@
 //! ([`apart_along_axis`]). A gap greater than the reach times the length
 //! of the axis vector proves the same separation. The projected hulls
 //! of a piece of the net are read only once for this pair. Beside a cone a net is tried
-//! against the planes through its axis at the ask's ends ([`apart_across_meridian`]).
+//! against the planes through its axis at the ask's ends ([`apart_across_meridian`]), and at
+//! its middle where it runs more than half a turn round.
 //!
 //! **Outside the face** (row `PF2378`). A face's uv box is the hull of its pcurves'
 //! enclosures, which may reach past its region: dprism's torus, whose box runs to the quarter
@@ -4740,7 +4741,9 @@ fn apart_along_axis(
 /// the intersector cannot settle. So each end of the cone's `u` range is tried as a separating
 /// plane: over at most half a turn from it the cone lies on one side of the plane through the
 /// axis there, and the net is apart where its hulls lie more than `reach` on the other.
-/// The hulls are read as [`apart_along_axis`] reads them.
+/// A cone longer round than that (a hole's chamfer past more than half of its rim, row PF8080) is
+/// cut in two at its middle, and the net is apart from it where it is apart from both halves, each
+/// by a plane of its own. The hulls are read as [`apart_along_axis`] reads them.
 fn apart_across_meridian(
     [a, b]: [&Surface; 2],
     [ea, eb]: [Extent2d; 2],
@@ -4781,33 +4784,46 @@ fn apart_across_meridian(
         let l = fmath::hypot(cs, sn);
         (l > 0.).then(|| (x * (cs / l) + y * (sn / l), y * (cs / l) - x * (sn / l)))
     };
-    let (Some((r0, d0)), Some((r1, d1))) = (at(t.x_min()), at(t.x_max())) else {
-        return Ok(false);
-    };
-    // at most half a turn: the far end no further round than opposite the near one
-    if t.x_length() > 0.5 || r1.dot(d0) < 0. || r0.dot(d1) > 0. {
-        return Ok(false);
-    }
     // rounding: a direction and a frame each unit and square to a few ulps, times the
     // coordinates' size
     let size = o.length()
         + radii.iter().fold(0., |m: f64, r| m.max(*r))
         + t.y_min().abs().max(t.y_max().abs());
     let margin = reach + 64. * f64::EPSILON * size;
-    for (d, away) in [(d0, -1.), (d1, 1.)] {
-        let on = Ivl::from(o.x) * Ivl::from(d.x)
-            + Ivl::from(o.y) * Ivl::from(d.y)
-            + Ivl::from(o.z) * Ivl::from(d.z);
-        if let Some(p) = axial_range(n, s, d, budget, stop)? {
-            let q = p - on;
-            // the cone's side of the first end's plane is `d0`'s, of the last end's `-d1`'s
-            let gap = if away < 0. { -q.hi } else { q.lo };
-            if q.is_finite() && gap > margin {
-                return Ok(true);
+    let (u0, u1) = (t.x_min(), t.x_max());
+    if !(u1 - u0 <= 1.) {
+        return Ok(false);
+    }
+    let mid = u0 + 0.5 * (u1 - u0);
+    let parts: &[(f64, f64)] = if u1 - u0 > 0.5 {
+        &[(u0, mid), (mid, u1)]
+    } else {
+        &[(u0, u1)]
+    };
+    'parts: for &(u0, u1) in parts {
+        let (Some((r0, d0)), Some((r1, d1))) = (at(u0), at(u1)) else {
+            return Ok(false);
+        };
+        // at most half a turn: the far end no further round than opposite the near one
+        if r1.dot(d0) < 0. || r0.dot(d1) > 0. {
+            return Ok(false);
+        }
+        for (d, away) in [(d0, -1.), (d1, 1.)] {
+            let on = Ivl::from(o.x) * Ivl::from(d.x)
+                + Ivl::from(o.y) * Ivl::from(d.y)
+                + Ivl::from(o.z) * Ivl::from(d.z);
+            if let Some(p) = axial_range(n, s, d, budget, stop)? {
+                let q = p - on;
+                // the cone's side of the first end's plane is `d0`'s, of the last end's `-d1`'s
+                let gap = if away < 0. { -q.hi } else { q.lo };
+                if q.is_finite() && gap > margin {
+                    continue 'parts;
+                }
             }
         }
+        return Ok(false);
     }
-    Ok(false)
+    Ok(true)
 }
 
 /// Enclose every clipped patch, or decline the proof if any hull is missing.
@@ -9023,7 +9039,7 @@ mod tests {
     /// A piece of a cone's net beside another piece of the cone (row PF1992), their boxes
     /// overlapping: apart across the plane through the axis at the cone's near end by more
     /// than the reach and no further, from either side and in either order; not where the net
-    /// reaches that plane, nor beside more than half a turn of the cone.
+    /// reaches that plane. More than half a turn of the cone is read in two halves.
     #[test]
     fn a_net_and_a_cone_part_across_a_plane_through_the_axis() {
         use scx_num::frame::Sense;
@@ -9056,7 +9072,12 @@ mod tests {
             assert!(!apart(&net, &cone, n, k, 0.4));
         }
         assert!(!apart(&net, &cone, bx(0.05, 0.3), bx(0.3, 0.6), 0.));
-        assert!(!apart(&net, &cone, bx(0.05, 0.19), bx(0.2, 0.9), 0.));
+        // more than half a turn of the cone: apart from both its halves (row PF8080), and not
+        // where the net lies on the cone's second half, reaches its near end, or its far end
+        assert!(apart(&net, &cone, bx(0.05, 0.19), bx(0.2, 0.9), 1e-5));
+        assert!(!apart(&net, &cone, bx(0.7, 0.75), bx(0.2, 0.9), 0.));
+        assert!(!apart(&net, &cone, bx(0.05, 0.2), bx(0.2, 0.9), 0.));
+        assert!(!apart(&net, &cone, bx(0.9, 0.95), bx(0.2, 0.9), 0.));
     }
 
     /// Row PF4980: the asks keep each piece's image and spent reading by its box's bits, so

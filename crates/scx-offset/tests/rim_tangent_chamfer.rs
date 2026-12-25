@@ -128,32 +128,8 @@ fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_
     for (hx, d) in [(13.0, 8.1), (12.0, 1.0)] {
         let body = chamfered(hx, d);
         let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
-        // row `PF8080`: at hx 12, d 1 the proof of the chamfer's cone against its two pieces on
-        // the round is owed where they share a rib (scx-blend's `rim_tangent_chamfer`,
-        // `owed_at_a_rib`, which also holds the body to its volume and to a clean Sample check)
-        let owed = |u: &Undecided| {
-            let Undecided::SsiRefused { a, b, cause } = u else {
-                return false;
-            };
-            let kinds = [*a, *b].map(|f| match body.face(f).unwrap().surface() {
-                Surface::Cone(_) => 1,
-                Surface::Procedural(_) => 2,
-                _ => 0,
-            });
-            let shares = body
-                .face(*a)
-                .unwrap()
-                .uses()
-                .any(|u| u.edge().fins().any(|fin| fin.face == *b));
-            (hx, d) == (12.0, 1.0)
-                && (kinds == [1, 2] || kinds == [2, 1])
-                && shares
-                && matches!(cause, SsiError::Unresolved { size, .. } if size.mm() <= 1e-5)
-        };
         assert!(
-            report.list.is_empty()
-                && report.undecided.iter().all(owed)
-                && report.class == Class::Solid,
+            report.is_clean() && report.class == Class::Solid,
             "hx {hx} d {d}: {report:?}"
         );
         for t in [0.1, -0.1] {
