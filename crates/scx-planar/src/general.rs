@@ -1729,9 +1729,10 @@ struct Slot {
     /// Its chain (a run of smooth joints) and its position along it.
     chain: usize,
     pos: usize,
-    /// Its moved points stay on its normals: not a line at a corner of two lines, whose
-    /// moved end runs past them to the meet.
-    on_normals: bool,
+    /// For a line at a corner of two lines, by its start and its end: how far the moved
+    /// lines' meet is from the joint at the full offset, past the end's normal
+    /// ([`meet_travel`]). `None` where the end moves along its normal.
+    meets: [Option<IP>; 2],
     /// The part of its moved curve its wall is ruled to, `[0, 1]` unless a closing corner
     /// cuts it ([`CornerCut::Closing`]): its section over `[s0, s1]` then lies between the
     /// piece and the moved curve over the affine image of `[s0, s1]` in this range.
@@ -1904,8 +1905,10 @@ fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
 ///
 /// By subdivision of pairs of pieces: a pair passes when their boxes are proved more than
 /// `2 reach` plus the resolution apart, or the boxes swept by their moved points (the box
-/// plus `[0, 1] offset` times the enclosure of its normals) are proved more than the
-/// resolution apart (not for a line at a corner of two lines); when both are one line or arc; when they are two
+/// plus `[0, 1] offset` times the enclosure of its normals; for a line at a corner of two
+/// lines, the box of the piece and of its part of the straight run between the two moved
+/// ends, PF8650) are proved more than the resolution apart; when both are one line or arc;
+/// when they are two
 /// lines meeting at a corner; or when they lie on one run of smooth joints and the tangents
 /// over the run from one to the other keep within an open half turn (a direction `w` with
 /// `T·w > 0` along it: the run and every unfolded offset of it are monotone along `w`, so
@@ -1981,15 +1984,26 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
                 param: Param::of(seg),
                 chain,
                 pos,
-                on_normals: true,
+                meets: [None; 2],
                 top: (0.0, 1.0),
             });
         }
     }
-    for c in &corners {
-        for &k in c {
-            if let Some(sl) = slots.get_mut(k) {
-                sl.on_normals = false;
+    for &[a, c] in &corners {
+        let (Some(sa), Some(sc)) = (slots.get(a), slots.get(c)) else {
+            continue;
+        };
+        // a gap's walls end on their own normals, and its faces are held on their own
+        if cuts
+            .iter()
+            .any(|x| matches!(x, CornerCut::Gap { .. }) && x.at() == sa.at)
+        {
+            continue;
+        }
+        let travel = Some(meet_travel(&sa.param, &sc.param, offset, reach));
+        for (k, end) in [(a, 1), (c, 0)] {
+            if let Some(m) = slots.get_mut(k).and_then(|sl| sl.meets.get_mut(end)) {
+                *m = travel;
             }
         }
     }
@@ -2141,12 +2155,46 @@ struct Pair<'a> {
     cells: &'a [Cell],
 }
 
+/// How far the meet of two lines is from their joint once each is moved by `offset` to its
+/// left: `offset (na + nc) / (1 + na·nc)`, `na` and `nc` their unit left normals. Where the
+/// lines turn back too nearly to divide, all that `reach` allows, which no joint passes.
+fn meet_travel(a: &Param, c: &Param, offset: f64, reach: f64) -> IP {
+    let normal = |p: &Param, t: f64| {
+        let d = p.deriv(Iv::exact(t));
+        d.perp().scale(Iv::exact(1.0).div(d.norm2().sqrt()))
+    };
+    let (na, nc) = (normal(a, 1.0), normal(c, 0.0));
+    let along = Iv::exact(1.0) + na.x * nc.x + na.y * nc.y;
+    if along.pos() == Verdict::Yes {
+        return na.add(nc).scale(Iv::exact(offset).div(along));
+    }
+    let any = Iv(Ivl::new(-reach, reach));
+    IP { x: any, y: any }
+}
+
 /// The box holding every section over `[s0, s1]` of the slot's wall: the swept box of its
-/// moved points (`None` off its normals), and where its wall is ruled to a cut moved curve,
-/// that box met with the swept box of the image piece.
+/// moved points, and where its wall is ruled to a cut moved curve, that box met with the
+/// swept box of the image piece (`None` where the tangent's enclosure reaches zero). A line
+/// at a corner of two lines is ruled to the straight piece between its two moved ends, so its
+/// section lies between the piece and the like part of that one.
 fn wall_box(s: &Slot, (s0, s1): (f64, f64), b: &IP, offset: Iv) -> Option<IP> {
-    if !s.on_normals {
-        return None;
+    if s.meets.iter().any(Option::is_some) {
+        let end = |t: f64, meet: Option<IP>| {
+            let (at, travel) = match meet {
+                Some(m) => (t, m),
+                None => {
+                    let d = s.param.deriv(Iv::exact(t));
+                    (s.mapped(t), d.perp().scale(offset.div(d.norm2().sqrt())))
+                }
+            };
+            s.param.enclose(at, at).add(travel)
+        };
+        let ends = [end(0.0, s.meets[0]), end(1.0, s.meets[1])];
+        let moved = |t: f64| {
+            let t = Iv::exact(t);
+            ends[0].scale(Iv::exact(1.0) - t).add(ends[1].scale(t))
+        };
+        return Some(box_hull(b, &box_hull(&moved(s0), &moved(s1))));
     }
     if s.top == (0.0, 1.0) {
         return swept_box(&s.param, (s0, s1), b, offset);
@@ -2569,7 +2617,7 @@ mod tests {
             param,
             chain: 0,
             pos: 0,
-            on_normals: true,
+            meets: [None; 2],
             top: (lo, 1.0 - lo),
         };
         // how far the wall's rulings over the middle of a narrow range stand out of its box
