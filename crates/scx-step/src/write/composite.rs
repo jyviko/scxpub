@@ -10,7 +10,8 @@
 //! two plies, a thickness that is no number) is left out whole, with the tables its part is a
 //! layer of, and listed in [`Written::omitted`](super::Written::omitted) with a typed cause, or
 //! refuses the file with [`OnUnwritable::Refuse`](super::OnUnwritable::Refuse). A ply's body that
-//! does not write refuses it in either case, as a part's does.
+//! does not write refuses it in either case, as a part's does. How much work one read does is the
+//! reader's own limit ([`MAX_LINKS`](crate::composite::MAX_LINKS)), which is not looked at here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +27,7 @@ use scx_p21::protocol::Ap242Edition;
 use scx_p21::units::Units;
 use scx_p21::{P21Error, Writer};
 
-use super::edition::{Element, Needs, Taken};
+use super::edition::{EditionChoice, Element, Needs};
 use super::error::CompositeCause;
 use super::topology::{self, Fault, Named};
 use super::{EntityAccuracy, Omitted, Part, WriteError, Written, validation};
@@ -48,7 +49,8 @@ const FIRST: Ap242Edition = Ap242Edition::Fourth;
 ///
 /// [`crate::composite::read`] gives every text without the blanks round it, and the id of a
 /// material with no name as its name. It follows up to [`MAX_LINKS`](crate::composite::MAX_LINKS)
-/// layers over all tables: a file with more is written, and its last tables are not read.
+/// layers over all tables, a limit of its own: a file with more is written, no table is left out
+/// for it, and the reader says which tables it did not finish.
 #[derive(Clone, Debug, Default)]
 pub struct Composite<'a> {
     /// The stock materials.
@@ -314,9 +316,10 @@ impl Held {
         }
     }
 
-    /// Leaves out every table where the file's edition does not hold them; whether it did.
-    pub fn within(&mut self, taken: &Taken) -> bool {
-        if taken.holds(FIRST) || !self.tables.contains(&true) {
+    /// Leaves out every table where the edition `choice` names does not hold them; whether it did.
+    pub fn within(&mut self, choice: EditionChoice) -> bool {
+        let named = matches!(choice, EditionChoice::Named(edition) if edition < FIRST);
+        if !named || !self.tables.contains(&true) {
             return false;
         }
         for (table, k) in self.tables.iter_mut().enumerate() {

@@ -6,11 +6,17 @@ use scx_brep::op::PlainCx;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_step::composite::{Basis, read};
-use scx_step::write::composite::Composite;
-use scx_step::write::{Body, Child, CompositeCause, Part, WriteError, WriteOptions, write};
+use scx_p21::protocol::Ap242Edition;
+use scx_step::composite::{Basis, PlyKind, TableKind, read};
+use scx_step::material::{self, Target};
+use scx_step::write::composite::{Composite, Ply, Sequence, Stock, Table};
+use scx_step::write::{
+    Body, BodyCause, Child, CompositeCause, Material, Part, WriteError, WriteOptions, write,
+    write_composite,
+};
 use scx_step::{ImportWarning, Imported, ReadOptions};
 
+use super::file::{FOUR, plate};
 use super::read::built_area;
 use super::write::{UP, all_match, four, near, sheet, sheets, strict, written};
 
@@ -120,4 +126,156 @@ fn a_category_and_a_side_that_do_not_read_leave_the_table_out() {
         let r = read(&ex, &ReadOptions::default());
         assert_eq!(r.materials[0].category, category);
     }
+}
+
+/// An assembly table on part 0 whose layers are `layers` times the laminate that part 1 is, and a
+/// ply table of one ply on part 1.
+fn skinned(layers: usize) -> Composite<'static> {
+    let table = |part, kind, entries: Vec<usize>| Table {
+        part,
+        kind,
+        name: "t",
+        description: "",
+        sequences: entries
+            .into_iter()
+            .map(|e| Sequence {
+                name: "s",
+                entries: vec![e],
+            })
+            .collect(),
+        thickness: None,
+        base: None,
+        rosettes: Vec::new(),
+    };
+    Composite {
+        plies: vec![
+            Ply {
+                part: Some(1),
+                ..Ply::new(PlyKind::Laminate, "lam")
+            },
+            Ply::new(PlyKind::Ply, "ply"),
+        ],
+        tables: vec![
+            table(0, TableKind::CompositeAssembly, vec![0; layers]),
+            table(1, TableKind::Ply, vec![1]),
+        ],
+        ..Composite::default()
+    }
+}
+
+/// The material of a part that is a layer is the part's, and no stock of a table: the file states
+/// what is read, with the ply's own stock or none, and with the laminate used once or twice.
+#[test]
+fn a_laminates_own_material_is_the_parts() {
+    let b = sheet(0.0);
+    let base = Material {
+        name: "base".to_owned(),
+        density: 7.8,
+    };
+    let body = |material| Body {
+        material,
+        ..Body::new("b", &b)
+    };
+    let part = |name, material| Part {
+        name,
+        bodies: vec![body(material)],
+        ..Part::default()
+    };
+    let parts = [part("whole", None), part("lam", Some(&base))];
+    for layers in [1, 2] {
+        for stock in [false, true] {
+            let mut c = skinned(layers);
+            if stock {
+                c.materials = vec![Stock {
+                    id: "T",
+                    name: "tape",
+                    category: "filament_assembly",
+                    density: Some(1.6),
+                }];
+                c.plies[1].material = Some(0);
+            }
+            let ex = written(&parts, &c, &strict()).unwrap();
+            let r = read(&ex, &ReadOptions::default());
+            assert_eq!((&r.faults[..], &r.unread[..]), (&[][..], &[][..]));
+            assert!(all_match(&ex, &r) > 0);
+            let materials: Vec<_> = r.materials.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(materials, if stock { vec!["tape"] } else { vec![] });
+            assert!(r.materials.iter().all(|m| near(m.density.unwrap(), 1.6)));
+            let of = |kind| r.plies.iter().find(|p| p.kind == kind).unwrap();
+            let lam = of(PlyKind::Laminate);
+            assert_eq!(lam.material, None);
+            assert_eq!(of(PlyKind::Ply).material, stock.then_some(0));
+            let whole = r.tables.iter().find(|t| t.kind != TableKind::Ply);
+            assert_eq!(whole.unwrap().sequences.len(), layers);
+            // The part has it still, by its name and density.
+            let stated = material::read(&ex);
+            let own = stated
+                .iter()
+                .find(|s| s.target == Target::Definition(lam.definition))
+                .unwrap();
+            assert_eq!(own.name.as_deref(), Some("base"));
+            assert!(near(own.density.unwrap(), 7.8));
+        }
+    }
+}
+
+/// A material stated of a ply itself, and no stock it is made from, is the ply's.
+#[test]
+fn a_plys_own_material_is_its_stock() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let f = &mut p.file;
+    let (_, ply) = f.product("own", "ply");
+    f.uses(p.sequences[0], ply);
+    let item = f.add("DESCRIPTIVE_REPRESENTATION_ITEM('glass','glass')");
+    let rep = f.add(format!("REPRESENTATION('material name',(#{item}),#4)"));
+    f.property("material property", ply, rep);
+    let c = f.composites();
+    let own = c.plies.iter().find(|p| p.definition == ply).unwrap();
+    assert_eq!(c.materials[own.material.unwrap()].name, "glass");
+}
+
+/// In an edition without layers a part used as a layer alone is not in the file, and nothing of it
+/// refuses it; one that is placed too is.
+#[test]
+fn a_part_no_table_uses_any_more_refuses_nothing() {
+    let doc = Document::default();
+    let b = sheet(0.0);
+    let bad = Material {
+        name: "bad".to_owned(),
+        density: -2.0,
+    };
+    let part = |name, material| Part {
+        name,
+        bodies: vec![Body {
+            material,
+            ..Body::new("b", &b)
+        }],
+        ..Part::default()
+    };
+    let mut parts = [part("whole", None), part("lam", Some(&bad))];
+    let c = skinned(1);
+    let third = WriteOptions::default().in_edition(Ap242Edition::Third);
+    let write_c = |parts: &[Part<'_>], opts: &WriteOptions| {
+        write_composite(parts, 0, &c, opts, &mut PlainCx::new().cx(&doc))
+    };
+    let w = write_c(&parts, &third).unwrap();
+    assert_eq!((w.omitted.len(), &w.needing[..]), (2, &[][..]));
+    let plain = write(&parts, 0, &third, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(w.into_parts().0.text, plain.into_parts().0.text);
+    let density = WriteError::Body {
+        part: 1,
+        body: 0,
+        cause: BodyCause::Density,
+    };
+    // The layer is in the file of the fourth, named or not.
+    let fourth = WriteOptions::default().in_edition(Ap242Edition::Fourth);
+    for opts in [WriteOptions::default(), fourth] {
+        assert_eq!(write_c(&parts, &opts).unwrap_err(), density);
+    }
+    parts[0].children = vec![Child {
+        part: 1,
+        placement: Frame::WORLD,
+        name: "",
+    }];
+    assert_eq!(write_c(&parts, &third).unwrap_err(), density);
 }

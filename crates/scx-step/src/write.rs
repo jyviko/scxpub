@@ -723,7 +723,9 @@ pub fn write(
 /// need edition 4: by default the file is in that one, and one named before it is written
 /// without them, each table listed ([`Omitted::Composite`]). A table that would not read back as
 /// it is given is left out too, or refuses the file with [`OnUnwritable::Refuse`]. A part used
-/// as a layer is written, though nothing places it. With no layers this is [`write`].
+/// as a layer is written, though nothing places it. How many layers one read follows
+/// ([`MAX_LINKS`](crate::composite::MAX_LINKS)) is the reader's own limit, for which no table is
+/// left out. With no layers this is [`write`].
 ///
 /// # Errors
 ///
@@ -858,26 +860,25 @@ fn instances(
     }
     let placed = reached(parts, root)?;
     let refuse = opts.unwritable == OnUnwritable::Refuse;
-    // The tables that write, and the parts they use as layers. Which of them the edition holds
-    // is settled below.
+    // The tables that write, and the parts they use as layers. In an edition named before the
+    // fourth there are none, and a part used as a layer alone is in no place: `reach` is final
+    // before anything is asked of the parts.
     let mut laid = composite::Held::check(laminates, parts.len());
     let mut reach = laid.reached(laminates, parts, &placed)?;
+    if laid.within(opts.edition) {
+        reach = placed;
+    }
     laid.refused(refuse)?;
-    let order_of = |reach: &[bool]| -> Vec<usize> {
-        (0..parts.len())
-            .filter(|&i| reach.get(i).copied().unwrap_or(false))
-            .collect()
-    };
-    let drawn = |order: &[usize]| {
-        !external.is_empty()
-            || order
-                .iter()
-                .filter_map(|&i| parts.get(i))
-                .flat_map(|p| &p.bodies)
-                .any(|b| b.body.faces().len() > 0)
-    };
-    let mut order = order_of(&reach);
-    if !drawn(&order) {
+    let order: Vec<usize> = (0..parts.len())
+        .filter(|&i| reach.get(i).copied().unwrap_or(false))
+        .collect();
+    if !order
+        .iter()
+        .filter_map(|&i| parts.get(i))
+        .flat_map(|p| &p.bodies)
+        .any(|b| b.body.faces().len() > 0)
+        && external.is_empty()
+    {
         return Err(WriteError::Nothing);
     }
     // A material's density is refused before anything is written (the pin's
@@ -922,16 +923,6 @@ fn instances(
     }
     laid.needs(&mut needs);
     let mut taken = needs.take(opts.edition);
-    if laid.within(&taken) {
-        laid.refused(refuse)?;
-        // Without its table a part used as a layer alone is in no one's way, and in no place.
-        reach.clone_from(&placed);
-        order = order_of(&reach);
-        held.retain(|&pi, _| reach.get(pi) == Some(&true));
-        if !drawn(&order) {
-            return Err(WriteError::Nothing);
-        }
-    }
     let given = laminates;
     let (laminates, ply_of) = laid.kept(given);
     for (&pi, held) in &mut held {
@@ -1430,8 +1421,6 @@ fn instances(
     out.omitted.extend(laid.omitted(given, root));
     out.needing = taken.needing(|element| match element {
         Element::Table { table } => !laid.holds(table),
-        // The part is in the file no more than its table is.
-        Element::Pmi { part, .. } if reach.get(part) != Some(&true) => true,
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
         }),

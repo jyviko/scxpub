@@ -21,8 +21,8 @@ pub(crate) struct Entry {
 }
 
 /// What some sequences hold. A ply or core used more than once, as by zones that share it,
-/// counts once; a core is no ply. The orientations and rosettes are the plies' alone, the
-/// materials every entry's.
+/// counts once; a core is no ply. The orientations and rosettes are the plies' alone. The
+/// materials are those of every entry but a laminate, whose stock counts in its own table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tally {
     pub plies: usize,
@@ -37,7 +37,9 @@ pub(crate) fn tally(entries: impl Iterator<Item = Entry>) -> Tally {
     let (mut materials, mut rosettes) = (BTreeSet::new(), BTreeSet::new());
     let mut angles = Vec::new();
     for e in entries {
-        materials.extend(e.material);
+        if e.kind != PlyKind::Laminate {
+            materials.extend(e.material);
+        }
         match e.kind {
             PlyKind::Core => {
                 cores.insert(e.ply);

@@ -163459,5 +163459,6 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - Ours on top: `CompositeCause::Category` (a material in the category `part` or `ply` reads back with none), a base surface's side is tried on
   the reader as its surface is, and categories are found by a map.
 - Tests: `tests/composite/write.rs`, `validation.rs`, `write_land.rs` (an assembly with a laminate in it twice).
-- Open: no other program has read such a file, and the written texts lose the blanks round them. Past 1,000,000 layers over all tables the
-  reader stops, and the writer does not.
+- Open: no other program has read such a file, and the written texts lose the blanks round them. The reader's limit of 1,000,000 layers over
+  all tables is its own: the writer leaves no table out for it.
+- A material stated of a part that is a layer is the part's. It is no stock and no table counts it; one stated of a real ply is the ply's.
