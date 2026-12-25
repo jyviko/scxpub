@@ -1608,10 +1608,11 @@ fn leaves(
     !inside.is_empty() && inside.iter().all(|h| h.within(1.0, off)) && parts(&beyond, off).is_some()
 }
 
-/// Whether every control point of the spans of `sweep`'s generator that meet its range is on
-/// one side of the plane `(n, p0)`, more than `gap` from it (positive weights: the generator
-/// lies in their hull).
-pub(super) fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
+/// The least and the greatest height over the plane `(n, p0)` of the control points of the spans
+/// of `sweep`'s generator that meet its range, rounding included: the generator lies between them
+/// (positive weights: it lies in their hull). `None` for a weight that is not positive, or a height
+/// that is not finite.
+pub(super) fn heights_over(sweep: &Sweep<'_>, n: Vec3, p0: Point3) -> Option<[f64; 2]> {
     let c = sweep.generator;
     let [u0, u1] = sweep.u;
     let p = c.degree();
@@ -1619,7 +1620,7 @@ pub(super) fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for (i, q) in c.points().iter().enumerate() {
         let (Some(&a), Some(&b)) = (knots.get(i), knots.get(i + p + 1)) else {
-            return false;
+            return None;
         };
         if b <= u0 || a >= u1 {
             continue;
@@ -1627,15 +1628,25 @@ pub(super) fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
         if let Some(w) = c.weights().and_then(|w| w.get(i))
             && !(*w > 0.0 && w.is_finite())
         {
-            return false;
+            return None;
         }
         let q = Point3::new(q[0], q[1], q[2]);
         let h = n.dot(q - p0);
         let slack = REL_SLACK * ((q - p0).length() + q.to_vec().length() + p0.to_vec().length());
+        // `min` and `max` pass over what is no number
+        if !(h.is_finite() && slack.is_finite()) {
+            return None;
+        }
         lo = lo.min(h - slack);
         hi = hi.max(h + slack);
     }
-    lo > gap || hi < -gap
+    Some([lo, hi])
+}
+
+/// Whether the spans of `sweep`'s generator that meet its range are on one side of the plane
+/// `(n, p0)`, more than `gap` from it ([`heights_over`]).
+fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
+    heights_over(sweep, n, p0).is_some_and(|[lo, hi]| lo > gap || hi < -gap)
 }
 
 /// The parameters `[va, vb]` within `[v0, v1]` where the plane-uv line `q + v ev` is inside
