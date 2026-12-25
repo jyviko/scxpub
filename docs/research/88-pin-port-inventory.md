@@ -161557,3 +161557,21 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8784 as built (2026-12-25)
+
+A ruled sheet between two 50 mm lines a quarter turn apart, made solid on one side and joined to its own
+quarter turn, was refused ("edge on surface") from the landing of PF2812 and PF7063 on; the pin builds it.
+
+- **Cause.** The end line of one solid lies in the end wall of the other and runs out over the wall's side,
+  exactly along the middle knot line of the wall's net. Just past the side, within the coincidence, the
+  box of a foot lies across that knot line, so it meets the clip of neither patch, and
+  `nurbs_hits::Search::feet` left it to "the other patch" from both. The run stopped short of the piece at the
+  tolerance itself, and since PF2812 an unsure piece that no run reaches leaves the call undecided. The
+  gap is older; that check made it a refusal.
+- **Cure.** A foot within the coincidence past a side is left to the patch beside it only where its box misses
+  this patch's own part of the side too. The check of PF2812 stands as it was.
+- **Tests.** `scx-surface` `nurbs_hits`: a line along the knot line of a saddle and along a ridge is one
+  overlap to the sides, both ways round; a line across the knot line is hit once, in the patch, on its side
+  and half a tolerance past it. `scx-offset` `twisted_joins`: the joins, cuts and commons at 100, 60 and
+  200 high, 5 and 2 thick, on either side of the sheet, under Sample and Prove, one body held to its closed form.
