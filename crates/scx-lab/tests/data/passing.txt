@@ -39,7 +39,6 @@ doubt ramp_pinched_round r2
 doubt ramp_pinched_round r2_nurbs
 doubt ramp_pinched_round r6
 doubt ramp_pinched_round r6_nurbs
-doubt torus_box_corner fold_16_25_r_1_25
 doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
@@ -434,6 +433,7 @@ scx three_cylinders one_linear_02_01
 scx three_cylinders one_linear_02_01_nurbs
 scx torus_box_corner fold_15_75_r_1_5
 scx torus_box_corner fold_16_25_r_1
+scx torus_box_corner fold_16_25_r_1_25
 scx torus_box_corner fold_16_5_r_0_75
 scx torus_box_corner fold_16_75_r_0_5
 scx torus_box_corner fold_16_r_1_25

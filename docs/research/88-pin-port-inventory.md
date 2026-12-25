@@ -154203,15 +154203,52 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   several runs share carries one run's spine past its end.
 - **Built**, each at the truth of docs/12 within 5e-5, Full clean: half / size 15.75 / 1.5, 16 / 1.25, 16.25 / 1, 16.5 / 0.75, 16.75 / 0.5, 17 / 0.25, 17.25 / 0.25,
   17 / 0.5; and 16 / 1 with uprights of 0.5 at 7538.416420, against 7538.41642 by a search over the balls.
-- **Refused still**, `BallFolds`. 16.25 / 1.25, where the edge's normal planes meet before the centre and the march's own guard (`Tracer::folds`)
-  would stop. Large sizes whose crease does not come within tolerance of the net: at half 16.5, 0.75, 0.85 and 0.9 build, 0.95, 1 and 1.04 do not, though a
-  ball stands there up to 1.049. A size just over the folding, whose crease is shorter than its two opened ends: at half 16 the ball folds past 1.2312;
+- **Refused still** (16.25 / 1.25 and 0.95, 1 and 1.04 at half 16.5 were refused here too: "PF8731 as built"). `BallFolds`: a size just over the folding, whose crease is shorter than its two opened ends: at half 16 the ball folds past 1.2312;
   1.2312 and 1.2313 are refused, 1.2315 builds at 7512.573351, and the volume goes on evenly from there (1.2322: 7512.450903; 1.235: 7511.959369).
 - **The size named** is still one that was built; sampling, it may be a creased one.
 - Tests: scx-blend `torus_box_corner`: the eight sizes, the unlike uprights, Prove's refusal; at half 16 either side of the folding (1.23 whole, 1.2313 refused with
-  a size that builds, 1.2315 cut) and at half 16.5 toward the largest ball that stands (0.9 cut, 0.95 refused with a size that builds), volumes by a
-  search over the balls. `ball_crease`: a reversed speck under the tolerance is seen; a part that keeps the fold is refused; a level that comes back is seen;
+  a size that builds, 1.2315 cut) and toward the largest ball that stands ("PF8731 as built"), volumes by a search over the balls. `ball_crease`: a reversed speck under the tolerance is seen; a part that keeps the fold is refused; a level that comes back is seen;
   the centre is held where its series puts it, and over every station piece a box meets.
+
+## PF8731 as built, slice 1 (12-25): the creases near the largest ball that stands at a corner
+
+- **What was refused.** Case-lab `torus_box_corner`, sampling: half / size 16.25 / 1.25 and 16.5 / 0.95, 1 and 1.04, though a ball stands at the corner up to
+  `(25 - sqrt 2 half) / (3 - sqrt 2)`, 1.2732 and 1.0503. The shape is the smaller sizes': one crease a corner, 33 faces. The edge's normal planes do not meet
+  before the centre there (they were thought to).
+- **Three causes, all in `scx_blend::ball_crease`.** Near that size the centre curve turns sharply at the corner.
+  - Its series was read through 48 stations whatever the curve. Now their number doubles until the series' tail is under 1e-8 of the radius, up to 384
+    (`Centres::resolved`), else the fold is refused as before; and a contact's integral takes as many sets of nodes as the series turns over it, at most 48:
+    a step of the solve that puts the two stations farther apart than the whole curve is declined first (`Centres::contact`).
+  - The crease was fitted with at most 128 knots; 256 is tried now.
+  - That no other ball covers a point of the crease was read from the sign of a fourth derivative, which is only sufficient: it refused sound creases. The least
+    of the balls' distance is asked instead, `g / ((u - a)^2 (u - b)^2)` over the run, `a` and `b` the crease's own two stations (`clear_of_both`).
+- **Built**, each within 2e-5 of its truth, Full clean, `Owed::BallsCover` as every creased round:
+
+| half / r | truth | by |
+|---|---|---|
+| 16.25 / 1.2 | 7221.19446 | opening, integral |
+| 16.25 / 1.24 | 7211.48211 | opening, integral |
+| 16.25 / 1.2499 | 7208.90552 | integral |
+| 16.25 / 1.2503 | 7208.79979 | integral |
+| 16.25 / 1.26 | 7206.19467 | opening, integral |
+| 16.5 / 0.95 | 6965.73200 | integral |
+| 16.5 / 1 | 6956.19408 | integral |
+| 16.5 / 1.04 | 6947.52899 | integral |
+
+  "Opening" is the search over the balls that fit inside, "integral" `z dx^dy` over the round cut at the crease; where both were run they agree within 1e-4.
+- **The case-lab point 16.25 / 1.25 builds**: 7208.87909, 33 faces, no finding, beside 1.2499 at 7208.90551 and 1.2501 at 7208.85266. Its box is made of crossed
+  slabs. The NURBS twin of the same torus less one box builds 1, 1.2, 1.24, 1.25 and 1.26 within 2e-5 of the truths (volume and faces read, not the Full check).
+- **Refused still: the torus less one box**, analytic, at 1.25, 1.25001, 1.25005 and 1.2501 (1.24999 and 1.2503 build), so the row stays open. There an upright round's
+  curve on the torus has its first knot 2.0e-5 mm from the joint. The spine of the cut edge runs on along that curve, and `tangent_end` (scx-surface
+  `blend/spine.rs`) moves its end by 6.4e-9 mm onto the edge's; the move fades out over that one span, which bends it 95.5 per mm where the curve bends 0.74.
+  The march's guard refuses such a spine rightly. The refusal is `BallFolds` with the size that fits, 1.0812: the fold is the arc's beside the edge.
+  Each joint whose spine is run on along a link that folds keeps that link's refusal, and it stands in only for a fold on the stretch run on, the joint
+  included (`of_the_fold`); any other fold keeps its own edge and station.
+- Refused in both forms, `BallFolds`: 16.25 at 1.27, 1.28 and 1.3, naming 1.0881, 1.0916 and 1.0984. Past 1.2732 no ball stands (PF7132).
+- The eight sizes of "PF7108 as built" keep their volumes to the last printed digit, their faces and their edges.
+- Tests: `torus_box_corner` `a_crease_near_the_largest_ball_that_stands_is_cut` and
+  `a_ball_at_or_past_the_largest_that_stands_is_refused_with_a_size_that_builds`, in place of the one that held 16.5 / 0.95 refused; and
+  `a_creased_round_the_march_stops_on_is_refused_with_a_size_that_builds`.
 ## PF7677 as built (12-24): a lens crossing on a net's rail
 
 - `lens` (scx-blend `touch`) asked `Curve::invert` for the foot of a crossing on the other rail. That call refuses every NURBS curve of degree 2 or more, and
