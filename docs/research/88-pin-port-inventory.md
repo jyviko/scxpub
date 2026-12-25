@@ -161400,3 +161400,15 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF8545 as built (12-24): every validation value a STEP file states has an answer (PR #447)
+
+- `scx_step::validation::compare` gives an `Answer` for each value: `Matches`, `Differs`, `NotChecked` with the reason and the entity at fault, `NotStated`; `needed` names the bodies it wants measured. `check` keeps its signature. Both use one judgement (`judged`) and one limit, `RELATIVE` 1e-3, which is solidcore's own.
+- One rule for units, where solidcore guesses: a value in a length whose size the file does not state is not compared (solidcore reads it as a millimetre). It holds for a measure and for a centre's context, in `read`, `check` and `compare`, and for the area and the curve length a PMI element states. An SI prefix STEP does not define sizes no length either (`length_mm`).
+- A body counts for the figures of its own kind only: a surface model that did not come in no longer keeps a solid's volume from being compared (solidcore says "not checked" there).
+- Nothing is said to be missing from a file whose properties were not read to the end (`Why::TooMany`), and an item that is no reference is answered as unreadable.
+- `compare`'s walk of a file's properties is bounded, which solidcore's is not: four items for each entity of the file. `read` goes to the end, since `check` cannot say that a figure is missing; it passes over a representation a part has already been given. A derived unit is sized once for all values that name it.
+- An item two representations of a part list is compared for each (`compare`); `read`, and so `check`, takes it once, as solidcore does.
+- Bodies whose total volume, area or moment is no finite number are "could not be measured", in `check` too: against an infinite total any centre looked right.
+- An answer names its property, representation and item, so two contexts of one item are told apart. Clouds of sampling points, and values that share a name scx does not compare, have one answer together.
+- Tests: `validation_outcomes.rs`, `validation.rs`, `sc_b18_step.rs`. `a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states` writes, reads back and compares every value, those of the PMI elements and the counts too.
