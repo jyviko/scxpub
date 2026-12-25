@@ -28,7 +28,7 @@ use scx_p21::units::Units;
 use scx_p21::{P21Error, Writer};
 
 use super::edition::{EditionChoice, Element, Needs};
-use super::error::CompositeCause;
+use super::error::{BodyCause, CompositeCause};
 use super::topology::{self, Fault, Named};
 use super::{EntityAccuracy, Omitted, Part, WriteError, Written, validation};
 use super::{r, refs, s};
@@ -1497,6 +1497,7 @@ impl Writing<'_, '_> {
         let named = Named::default();
         let written = topology::body(self.w, b, name, &unnamed, &named, &mut budget, cx.stop)
             .map_err(|f| match f {
+                Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
                 Fault::Body(cause) => CompositeCause::Body {
                     ply: self.at.ply_of.get(ply).copied().unwrap_or(ply),
                     cause,

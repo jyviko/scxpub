@@ -1745,6 +1745,10 @@ fn instances(
             ply_of: &ply_of,
         };
         composite::write(&mut w, &laminates, &at, &mut out, cx)?;
+        // As after each part: a ply's area not measured for the stop is not merely left out.
+        if cx.stop.is_set() {
+            return Err(WriteError::Cancelled);
+        }
     }
     out.attributes = attributes.counts(&mut w, &pd)?;
     if !styled.is_empty() {
