@@ -48,7 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, identify, stored_supports};
 use scx_num::units::Length;
@@ -146,7 +146,8 @@ pub(crate) fn collapsing(
             }
             let ruling = body
                 .edge(e)
-                .is_some_and(|x| rules(face.surface(), x.shape()));
+                .is_some_and(|x| rules(face.surface(), x.shape()))
+                || rules_net(face, e);
             match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
                 Ok(Tangency::Tangent { .. }) => {
                     let to = body
@@ -217,6 +218,28 @@ fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
     };
     n1.dot(n2) > -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians())
 }
+
+/// [`rules`] for a round held as a net: whether the edge `e` runs along it as a torus's
+/// parallel does (row PF7834). A net [`whole`] takes is a revolution turned along `u`
+/// ([`collapses_everywhere`]), so its parallels are its rows, and the edge is one where its
+/// pcurve holds `v`, by the pcurve's enclosure.
+fn rules_net(face: Face<'_>, e: EdgeId) -> bool {
+    let Surface::Nurbs(n) = face.surface() else {
+        return false;
+    };
+    let rows = n.domain().max().y - n.domain().min().y;
+    face.uses().filter(|u| u.edge().id() == e).all(|u| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return false;
+        };
+        let p = curve.enclose_over(interval.min(), interval.max());
+        p.y.hi - p.y.lo <= ROW_SLACK * rows
+    })
+}
+
+/// How far a net's row, as an edge's pcurve holds it, may run off one `v`, as a part of the
+/// net's own range: the fit of a pcurve, far under any crossing edge's run.
+const ROW_SLACK: f64 = 1.0e-6;
 
 /// Whether `surface` offset by `along` (along its natural normal) collapses whole.
 fn whole(

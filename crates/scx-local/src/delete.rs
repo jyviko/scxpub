@@ -2083,7 +2083,7 @@ fn clears(
     Ok(Some(rests))
 }
 
-/// Whether plane face `f` of `made` is shown to bound a region: its edges are lines, circles,
+/// Whether face `f` of `made`, a plane's or a flat net's, is shown to bound a region: its edges are lines, circles,
 /// ellipse arcs and polynomial NURBS edges of degree at most 3 (read by their Bezier spans,
 /// [`crate::loops::plane_region_loops`]: a recorded body's straight edges are often such
 /// curves), and no loop crosses or touches itself or another.
@@ -7503,8 +7503,8 @@ fn corner(
 
 /// A band's closure found, before it goes into the plan.
 struct BandPlan {
-    /// Whether one side takes several runs: the cap is a plane then, its new loop read once
-    /// built.
+    /// Whether one side takes several runs: the cap is a plane or a flat net then, its new
+    /// loop read once built.
     again: bool,
     /// The cap and its bounds taken out (a whole loop, or its run).
     cap: (FaceId, Vec<Bound>),
@@ -7524,7 +7524,7 @@ struct BandPlan {
 ///   with one spoke at each junction. Each spoke runs on to the cap's surface; each side
 ///   meets the cap on the closed-form section between its two junctions' points, and the cap's
 ///   loop becomes those edges. One side may take several runs (a wall whose rim several holes
-///   break) where the cap is a plane: its new edges are shown to share no more than their ends
+///   break) where the cap is a plane or a flat net (row PF8819): its new edges are shown to share no more than their ends
 ///   ([`Stretch`]), and the cap's new loop to bound a region once built. A side's own seam inside its run is a spoke
 ///   there, so the run is two runs of the one side ([`seamed`]; row PF7688).
 /// - **Open.** One cycle of runs `[cap, end, side_1 .. side_k, end]`, `k >= 2`: as closed,
@@ -7720,8 +7720,11 @@ fn band_try(
         let f = nth(runs, i)?.face;
         if !seen.insert(f) {
             if cap.is_some() {
-                // Two sides may cross on the cap too, which only a plane's region gate reads.
-                if !matches!(work.surface_of(cap_face)?, Surface::Plane(_)) {
+                // Two sides may cross on the cap too, which only the region gate of a plane or
+                // a flat net reads ([`bounds_region`]).
+                let s = work.surface_of(cap_face)?;
+                if !matches!(s, Surface::Plane(_)) && crate::loops::flat_net(s, work.tol).is_none()
+                {
                     return Ok(None);
                 }
                 again = true;
