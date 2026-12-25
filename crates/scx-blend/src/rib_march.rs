@@ -3295,11 +3295,11 @@ fn march(
     let fit = FIT * tol;
     let hmax = len / 8.0;
     // the first trial is no shorter than the zone the curve check reads a span as an inner pole
-    // by: a cut just past twice the zone long took a step of 6.4e-7 (row `PF8620`). Only where a
-    // step may be that long: on a cut shorter still, as a smaller resolution asks, it would pass
-    // over what the longest step does not
+    // by: a cut just past twice the zone long took a step of 6.4e-7 (row `PF8620`). Only where the
+    // zone is within the tolerance, and a step may be that long: at a smaller resolution the
+    // raised trial would be many tolerances, and pass over a bow a thirty-second does not
     let mut h = len / 32.0;
-    if INNER_POLE_ZONE <= hmax {
+    if INNER_POLE_ZONE <= tol.min(hmax) {
         h = h.max(INNER_POLE_ZONE);
     }
     let mut cur = first;
@@ -5286,19 +5286,39 @@ mod tests {
             .collect()
     }
 
-    /// Row `PF8620`: at a resolution far under the default a rib may be hardly longer than the
-    /// zone its first trial step is held to. The cut of `z = 0` and a wall over `y = f(x)`, 1.2e-6
-    /// long, bows 4e-8 off its chord on its first quarter alone. A first step of the zone's length
-    /// landed on the far end and read the chord past the bow. From the bow's own end the cut turns
-    /// too fast for a step over 5e-9, so at that tolerance the march refuses there; it follows
-    /// the cut from the other end, and from both at a finer one.
+    /// Row `PF8620`: at a resolution far under the default the zone the first trial step is held
+    /// to is many tolerances. The cut bows 4e-8 off its chord beside one end, then runs straight.
+    /// On one 1.2e-6 long a first step of the zone's length landed on the far end, on one 1e-5
+    /// long it ended on the straight part: either way the bow was passed over. From the bow's end
+    /// of the shorter cut no step over 5e-9 fits, so at that tolerance the march refuses.
+    ///
+    /// Not held here: the longer cut marched from its straight end. The steps grow there to an
+    /// eighth of the cut, and the last lands past the bow whatever the first was.
     #[test]
-    fn a_rib_under_the_pole_zone_follows_a_bow_beside_its_end() {
-        const L: f64 = 1.2e-6;
-        const BOW: f64 = 4e-8;
-        let q = 0.25 * L;
+    fn a_first_step_does_not_pass_over_a_bow_beside_its_end() {
+        for (l, q, tol, back) in [
+            (1.2e-6, 3e-7, 5e-9, true),
+            (1.2e-6, 3e-7, 2e-9, false),
+            (1.2e-6, 3e-7, 2e-9, true),
+            (1e-5, 2.5e-7, 2e-9, false),
+        ] {
+            let (off, highest) = past_a_bow(l, q, tol, back).unwrap();
+            assert!(off <= tol, "{l:e} long, back {back}: {off:e} off the cut");
+            assert!((highest - BOW).abs() <= tol, "{l:e} long: {highest:e}");
+        }
+        let fast = past_a_bow(1.2e-6, 3e-7, 5e-9, false);
+        assert!(matches!(fast, Err(Miss::Declined)), "{fast:?}");
+    }
+
+    /// The height of [`past_a_bow`]'s bow.
+    const BOW: f64 = 4e-8;
+
+    /// The rib between `z = 0` and a wall over `y = f(x)`, `l` long, that bows by [`BOW`] over
+    /// its first `q` and is straight past it, marched at `tol` from the bow's end or `back` to
+    /// it: the farthest of 401 places on it from the cut, and the highest `y` of them.
+    fn past_a_bow(l: f64, q: f64, tol: f64, back: bool) -> Result<(f64, f64), Miss> {
         // `16 BOW u^2 (1 - u)^2`, `u = x / q`, then straight: a quartic, `x` its parameter
-        let knots = [[0.0; 4].as_slice(), &[0.0], &[q; 3], &[L; 5]].concat();
+        let knots = [[0.0; 4].as_slice(), &[0.0], &[q; 3], &[l; 5]].concat();
         let poles = knots.windows(4).skip(1).take(8).enumerate();
         let points: Vec<[f64; 3]> = poles
             .flat_map(|(i, w)| {
@@ -5322,34 +5342,30 @@ mod tests {
             16.0 * BOW * v * v
         };
         let at = |x: f64| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2]);
-        let [near, far] = [[at(0.0), at(L)], [at(L), at(0.0)]];
-        for (ends, tol) in [(near, 5e-9), (far, 5e-9), (near, 2e-9), (far, 2e-9)] {
-            let rib = between(
-                &wall,
-                &flat,
-                [None, None],
-                ends,
-                tol,
-                tol,
-                None,
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            );
-            if tol > 2e-9 && ends[0].0.x < ends[1].0.x {
-                assert!(matches!(rib, Err(Miss::Declined)), "{rib:?}");
-                continue;
-            }
-            let m = rib.unwrap();
-            let (lo, hi) = (m.over.min(), m.over.max());
-            let mut highest = 0.0_f64;
-            for i in 0..=400 {
-                let p = m.curve.point(lo + (hi - lo) * f64::from(i) / 400.0);
-                let off = (p.y - f(p.x)).abs().max(p.z.abs());
-                assert!(off <= tol, "{off:e} off the cut at {p:?}");
-                highest = highest.max(p.y);
-            }
-            assert!((highest - BOW).abs() <= tol, "{highest:e}");
+        let ends = if back {
+            [at(l), at(0.0)]
+        } else {
+            [at(0.0), at(l)]
+        };
+        let m = between(
+            &wall,
+            &flat,
+            [None, None],
+            ends,
+            tol,
+            tol,
+            None,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )?;
+        let (lo, hi) = (m.over.min(), m.over.max());
+        let (mut off, mut highest) = (0.0_f64, 0.0_f64);
+        for i in 0..=400 {
+            let p = m.curve.point(lo + (hi - lo) * f64::from(i) / 400.0);
+            off = off.max((p.y - f(p.x)).abs()).max(p.z.abs());
+            highest = highest.max(p.y);
         }
+        Ok((off, highest))
     }
 
     /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`
