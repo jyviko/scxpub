@@ -886,6 +886,16 @@ pub(super) fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
     if k == 0 { [this, other] } else { [other, this] }
 }
 
+/// The first curve's parameters at the point meetings among `met`.
+fn points(met: &[Meeting]) -> Vec<f64> {
+    met.iter()
+        .filter_map(|m| match m {
+            &Meeting::Point { t: [x, _], .. } => Some(x),
+            Meeting::Overlap { .. } => None,
+        })
+        .collect()
+}
+
 /// One call's state.
 struct Work<'w> {
     tol: f64,
@@ -1429,7 +1439,7 @@ impl Work<'_> {
     /// The range of the side on the other patch, where `over` runs on past the patch's own
     /// side by as much as the tolerance allows: an end that is no corner, and whose foot is on
     /// a side there, moves to the nearest point the two sides have in common. A side the range
-    /// runs along ([`Self::follows_side`]) ends it nowhere: where two sides stand apart by a
+    /// runs along ends it only where it crosses that side apart from there ([`Self::past_run`]): where two sides stand apart by a
     /// little under the tolerance and part slowly, every place they are within it is a common
     /// point, and the nearest one found is no end of anything (row PF7452: a loft's circle
     /// beside a cone's of the same radius, `2e-5` aside, within `1e-5` of it for 100 mm, was
@@ -1448,18 +1458,17 @@ impl Work<'_> {
                     ParamAxis::U => uv.x,
                     ParamAxis::V => uv.y,
                 };
-                if (held - c).abs() > EFF_ZERO_SQRT * rim.other.e.max_dimension()
-                    || self.follows_side(rim, over, axis, c, ivl)?
-                {
+                if (held - c).abs() > EFF_ZERO_SQRT * rim.other.e.max_dimension() {
                     continue;
                 }
-                let met = self.side_meetings(rim, side, axis, c, ivl)?;
-                // only point meetings move an end: an overlap, proved or owed
-                // (`met.owed`, row PF1082), is passed over, so nothing sampled is used
-                for m in &met {
-                    if let &Meeting::Point { t: [x, _], .. } = m
-                        && best.is_none_or(|b| (x - *t).abs() < (b - *t).abs())
-                    {
+                let met = match self.past_run(rim, over, axis, c, ivl)? {
+                    Some(apart) => apart,
+                    // only point meetings move an end: an overlap, proved or owed
+                    // (`met.owed`, row PF1082), is passed over, so nothing sampled is used
+                    None => points(&self.side_meetings(rim, side, axis, c, ivl)?),
+                };
+                for x in met {
+                    if best.is_none_or(|b| (x - *t).abs() < (b - *t).abs()) {
                         best = Some(x);
                     }
                 }
@@ -1557,19 +1566,21 @@ impl Work<'_> {
         Ok(Extent1d::new(to[0], to[1]))
     }
 
-    /// Whether `rim` over `over` runs along the other patch's side at `c` of `axis` over `ivl`:
-    /// the middle half of the range is proved within the tolerance of that side. The ends are
-    /// left out, as a range may end where it leaves the tolerance. What is not proved is said not
-    /// to run along it, and is ended and cut as any other. The three points read first only spare
-    /// the proof where one of them is off the side.
-    fn follows_side(
+    /// Where `rim` over `over` runs along the other patch's side at `c` of `axis` over `ivl`, the
+    /// points it meets that side at apart from the run; `None` where it does not run along it, and
+    /// is ended and cut as any other. It runs along it where the middle half of the range is proved
+    /// within the tolerance of the side. In the quarter at each end it may leave the side and come
+    /// back, and cross it there: a meeting is of the run only where the whole way back to the middle is proved
+    /// within the tolerance too, and one that is not is a crossing of its own. The three points
+    /// read first only spare the proof where one of them is off the side.
+    fn past_run(
         &mut self,
         rim: &Rim,
         over: Extent1d,
         axis: ParamAxis,
         c: f64,
         ivl: Extent1d,
-    ) -> Result<bool, Cut> {
+    ) -> Result<Option<Vec<f64>>, Cut> {
         let line = Curve::Nurbs(Arc::new(
             rim.other.n.iso(axis, c).map_err(|_| Cut::Undecided)?,
         ));
@@ -1579,16 +1590,56 @@ impl Work<'_> {
                 .invert_within(p, Some(&ivl), self.budget, self.stop)?
                 .into_foot();
             if foot.distance > self.tol {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        // perf: a bound over the half, for a range with all three points on the side only.
+        // perf: a bound over the half and over each end quarter, and a search of a quarter not
+        // held, for a range with all three points on the side only.
         let quarter = 0.25 * over.length();
-        let middle =
-            Extent1d::new(over.min() + quarter, over.max() - quarter).ok_or(Cut::Undecided)?;
+        let run = [over.min() + quarter, over.max() - quarter];
+        if !self.along(rim, run, &line, ivl)? {
+            return Ok(None);
+        }
+        let mut apart = Vec::new();
+        for (end, from) in [over.min(), over.max()].into_iter().zip(run) {
+            if self.along(rim, [end, from], &line, ivl)? {
+                continue;
+            }
+            let part = Extent1d::new(end.min(from), end.max(from)).ok_or(Cut::Undecided)?;
+            let met = rim.curve.meetings_under(
+                self.proofs,
+                part,
+                &line,
+                ivl,
+                self.tol,
+                self.budget,
+                self.stop,
+            )?;
+            for x in points(&met.meets) {
+                if !self.along(rim, [x, from], &line, ivl)? {
+                    apart.push(x);
+                }
+            }
+        }
+        Ok(Some(apart))
+    }
+
+    /// Whether `rim` between the parameters `ends` is proved within the tolerance of `line` over `ivl`.
+    fn along(
+        &mut self,
+        rim: &Rim,
+        ends: [f64; 2],
+        line: &Curve,
+        ivl: Extent1d,
+    ) -> Result<bool, Cut> {
+        let [a, b] = ends;
+        let part = Extent1d::new(a.min(b), a.max(b)).ok_or(Cut::Undecided)?;
+        if part.length() <= 0.0 {
+            return Ok(true);
+        }
         Ok(rim
             .curve
-            .proved_near(&middle, &line, &ivl, self.tol, &[], self.budget, self.stop)?)
+            .proved_near(&part, line, &ivl, self.tol, &[], self.budget, self.stop)?)
     }
 
     /// The parameters inside `over` where `rim` crosses a side of the other patch, in order.
@@ -1597,42 +1648,42 @@ impl Work<'_> {
     /// adds one boundary curve per range): on a closed patch, at its seam, where the side
     /// goes on from the twin side. A crossing within the tolerance of an end of `over`, or
     /// of one found before, is that point. Each crossing is a point meeting of the two
-    /// curves ([`Curve::meetings`]); a side the curve runs along ([`Self::follows_side`]) is no
-    /// crossing, whatever points of it the meetings name.
+    /// curves ([`Curve::meetings`]); where the curve runs along a side it does not cross it,
+    /// whatever points the meetings name there ([`Self::past_run`]).
     fn crossings(&mut self, rim: &Rim, over: Extent1d) -> Result<Vec<f64>, Cut> {
         let mut out: Vec<(f64, Point3)> = Vec::new();
         let ends = [over.min(), over.max()].map(|t| rim.curve.point(t));
         for side in SIDES {
             let (axis, c, ivl) = rim.other.held(side);
-            if self.follows_side(rim, over, axis, c, ivl)? {
-                continue;
-            }
-            let line = rim
-                .other
-                .n
-                .iso(axis, c)
-                .map_err(|_| Cut::Undecided)?
-                .trimmed(ivl)
-                .map_err(|_| Cut::Undecided)?;
-            let hull = Extent3d::hull(line.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)))
-                .ok_or(Cut::Undecided)?;
-            // A side that is one point (a pole) has nothing to cross.
-            if hull.max_dimension() <= EFF_ZERO {
-                continue;
-            }
-            let met = rim.curve.meetings_under(
-                self.proofs,
-                over,
-                &Curve::Nurbs(Arc::new(line)),
-                ivl,
-                self.tol,
-                self.budget,
-                self.stop,
-            )?;
-            for m in &met.meets {
-                let &Meeting::Point { t: [x, _], .. } = m else {
+            let met = if let Some(apart) = self.past_run(rim, over, axis, c, ivl)? {
+                apart
+            } else {
+                let line = rim
+                    .other
+                    .n
+                    .iso(axis, c)
+                    .map_err(|_| Cut::Undecided)?
+                    .trimmed(ivl)
+                    .map_err(|_| Cut::Undecided)?;
+                let hull =
+                    Extent3d::hull(line.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)))
+                        .ok_or(Cut::Undecided)?;
+                // A side that is one point (a pole) has nothing to cross.
+                if hull.max_dimension() <= EFF_ZERO {
                     continue;
-                };
+                }
+                let met = rim.curve.meetings_under(
+                    self.proofs,
+                    over,
+                    &Curve::Nurbs(Arc::new(line)),
+                    ivl,
+                    self.tol,
+                    self.budget,
+                    self.stop,
+                )?;
+                points(&met.meets)
+            };
+            for x in met {
                 let p = rim.curve.point(x);
                 let known = ends
                     .iter()

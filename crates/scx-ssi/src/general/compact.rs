@@ -527,7 +527,7 @@ mod tests {
                 walls: None,
                 read: None,
                 displaced: false,
-                stretch: false,
+                stretch: None,
             },
         }
     }
@@ -652,7 +652,7 @@ mod tests {
                 walls: None,
                 read: None,
                 displaced: false,
-                stretch: false,
+                stretch: None,
             },
         }
     }

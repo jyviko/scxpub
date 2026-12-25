@@ -1540,6 +1540,8 @@ impl Build<'_> {
                         (CurveBound::ToIntersection(_), Some(d)) if d.is_finite() => {
                             Some(CurveBound::ToIntersection(Length::from_mm(d)))
                         }
+                        // a side they cross along: how far it is from the crossing is owed
+                        (CurveBound::ToSurfaces(_), _) if st.side => None,
                         (CurveBound::ToSurfaces(l), _) => {
                             Some(CurveBound::ToSurfaces(l + Length::from_mm(e)))
                         }

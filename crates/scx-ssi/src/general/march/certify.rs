@@ -989,7 +989,7 @@ impl March<'_, '_> {
                 walls,
                 read,
                 displaced: false,
-                stretch: false,
+                stretch: None,
             },
         ))
     }

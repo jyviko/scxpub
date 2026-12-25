@@ -4482,10 +4482,12 @@ impl Work<'_, '_> {
                 pieces.push((piece, b.ends));
                 continue;
             }
-            // A certified crossing's certificate, kept for a saddle end (`Sampled::proved`).
+            // A certified crossing's certificate, or a side's the two cross along, kept for a
+            // saddle end (`Sampled::proved`).
             if decided.is_none()
-                && let (general::CurveBound::ToIntersection(_), Some(sampled)) =
-                    (c.curve, self.sampled.as_mut())
+                && (matches!(c.curve, general::CurveBound::ToIntersection(_))
+                    || c.stretch.is_some())
+                && let Some(sampled) = self.sampled.as_mut()
             {
                 let cert = c.curve.cert(Reads::NONE);
                 if let Some(acc) = Accuracy::new(cert.bound) {

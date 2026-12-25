@@ -477,7 +477,7 @@ pub fn in_closed_form(
 /// - whether the surfaces cross or touch along a curve ([`Branch::contact`]) is read at one
 ///   point of it;
 /// - the [`Certificate`] of a side that lies along the other patch bounds its distance from
-///   the surfaces, [`CurveBound::ToIntersection`] too, not from their intersection.
+///   the surfaces ([`CurveBound::ToSurfaces`]), not from their intersection.
 ///
 /// The caller must record the [`Owed`] with whatever it builds on the answer, an empty one
 /// included; one with no place to record it calls [`intersect`].

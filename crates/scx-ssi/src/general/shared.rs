@@ -390,7 +390,7 @@ impl<'s> Shared<'s> {
                     walls: None,
                     read: None,
                     displaced: false,
-                    stretch: false,
+                    stretch: None,
                 },
             });
         }

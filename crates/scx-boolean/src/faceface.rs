@@ -236,6 +236,8 @@ pub(crate) struct Stated {
     /// A crossing's distance from the faces' own surfaces' crossing, where the sides were
     /// read through nets ([`Certificate::definitions`], row PF2656).
     pub(crate) definitions: Option<f64>,
+    /// Whether a side the faces cross along is part of it ([`Certificate::stretch`]).
+    pub(crate) side: bool,
 }
 
 impl Stated {
@@ -248,6 +250,7 @@ impl Stated {
                 OnSurface::Exact => 0.0,
             }),
             definitions: c.definitions.as_ref().map(|d| d.within.mm()),
+            side: c.stretch.is_some(),
         }
     }
 
@@ -259,6 +262,7 @@ impl Stated {
             curve: self.curve.join(o.curve),
             on_surface: [a0.max(b0), a1.max(b1)],
             definitions: self.definitions.zip(o.definitions).map(|(x, y)| x.max(y)),
+            side: self.side || o.side,
         }
     }
 
@@ -280,6 +284,7 @@ impl Stated {
             },
             on_surface: self.on_surface.map(up),
             definitions: self.definitions.map(up),
+            side: self.side,
         }
     }
 }
@@ -5177,6 +5182,7 @@ impl Found {
                 },
                 on_surface: [0.0; 2],
                 definitions: None,
+                side: false,
             });
         }
         Some(found)
@@ -5408,6 +5414,7 @@ impl Found {
                         curve: CurveBound::ToSurfaces(m.acc.length()),
                         on_surface: [m.mm(), m.mm()],
                         definitions: None,
+                        side: false,
                     },
                 ),
                 defs,
@@ -16401,6 +16408,7 @@ mod rim_join_tests {
                 curve: CurveBound::ToSurfaces(Length::from_mm(0.0)),
                 on_surface: [0.0, 0.0],
                 definitions: None,
+                side: false,
             },
             defs: None,
             contact,
@@ -16558,6 +16566,7 @@ mod speck_tests {
                 curve: CurveBound::ToIntersection(Length::from_mm(bound)),
                 on_surface: [bound, bound],
                 definitions: None,
+                side: false,
             },
             defs: None,
             contact: Contact::Transversal,

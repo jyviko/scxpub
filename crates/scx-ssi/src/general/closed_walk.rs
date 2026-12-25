@@ -922,7 +922,7 @@ fn branch(
             walls,
             read: None,
             displaced: false,
-            stretch: false,
+            stretch: None,
         },
     }))
 }

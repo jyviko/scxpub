@@ -910,7 +910,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         walls: None,
         read: None,
         displaced: false,
-        stretch: false,
+        stretch: None,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(

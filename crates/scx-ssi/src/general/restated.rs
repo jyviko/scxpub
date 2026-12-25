@@ -107,6 +107,11 @@ pub(super) fn restated(
     for b in &mut t.branches {
         let by = match b.certificate.curve {
             CurveBound::ToIntersection(d) => reached(b, d.mm(), &moved, budget, stop)?,
+            // A side the surfaces cross along claims no distance from the crossing, here or
+            // before: the proof says only that the stored ones cross along it too.
+            CurveBound::ToSurfaces(d) if b.certificate.stretch.is_some() => {
+                reached(b, d.mm(), &moved, budget, stop)?
+            }
             CurveBound::ToSurfaces(_) => None,
         };
         let dom = b.curve.domain();
@@ -885,7 +890,7 @@ mod tests {
                         walls: None,
                         read: None,
                         displaced: false,
-                        stretch: false,
+                        stretch: None,
                     },
                 }],
                 ..Traced::default()
@@ -952,7 +957,7 @@ mod tests {
                     walls,
                     read: None,
                     displaced: false,
-                    stretch: false,
+                    stretch: None,
                 },
             };
             let contact = b.contact();

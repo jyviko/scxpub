@@ -161570,7 +161570,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Why the operation decides: with `Whole` the cut had the two walls crossing beside the circle (`FacesCross`, 6e-6 to 1.3e-5). PF7964 is the row for it.
 - Such a circle is kept as it stands (`Certificate::stretch`), at the distance proved for it, and not re-traced. The fits on the two faces of such a pair are
   proved whole under Sample (`Build::fit_proofs`): with the rule on every fit, the cut at 1e-5 and -7e-6 built with its walls in the wrong order.
-- For every operation: a side that follows the patch's own side neither ends nor cuts the range (`Work::follows_side`, proved over the middle half);
+- Any side standing for a crossing, to half or to the whole, claims its distance from the two walls alone (`CurveBound::ToSurfaces`, `walls` empty as the
+  crossing's mark, `Certificate::stretch`): at a small angle the crossing is far off it, `1.8e-4` for a foot `9e-6` off at 0.05 rad, or past the side's patch.
+  It claimed `ToIntersection` before, on main too. The check scores such a branch as before; its edge is recorded `CurveOnSurfaces`.
+- For every operation: where a side follows the patch's own side, that neither ends nor cuts the range (`Work::past_run`, proved over the middle half). In the
+  quarter at each end a meeting is a crossing of its own unless the way from it to the middle is proved within the coincidence too;
   a span ending at a touch concedes no more than its distance from
   the walls, and its branch then claims the walls alone (`CurveBound::ToSurfaces`).
 - At any size (area-lab-taper-loft-12): a side's strip is read by the signed gap of the walls (`strip_foot`), so the crossing beside a side is that side's

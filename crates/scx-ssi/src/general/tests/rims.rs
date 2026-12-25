@@ -19,13 +19,15 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Contact, CurveSurfaceHit, Surface};
 
-use super::super::SideReach;
+use super::super::compact::compacted;
 use super::super::loops::Side;
 use super::super::march::Rule;
-use super::super::rim_curves::{crossing_reach, strip_foot};
+use super::super::restated::restated;
+use super::super::rim_curves::{crossing_reach, only_stretch, strip_foot};
 use super::super::rims::{
     Bends, Kind, Rims, Stretch, are_parallel, is_long, is_near, normal, rims, sides_touch,
 };
+use super::super::{CurveBound, SideReach, Traced, Withheld};
 use super::{frame, mm, tpipe};
 use crate::SsiError;
 
@@ -712,44 +714,45 @@ fn only_two_nurbs_patches_have_an_answer() {
     assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
 }
 
+/// A closed loop of four parabolas in (x, z) about (9, 0), seam at (10, 0), swept along y.
+fn closed_sheet(f: &Frame) -> Patch {
+    let loop_ = [
+        [10.0, 0.0],
+        [10.0, 1.0],
+        [9.0, 1.0],
+        [8.0, 1.0],
+        [8.0, 0.0],
+        [8.0, -1.0],
+        [9.0, -1.0],
+        [10.0, -1.0],
+        [10.0, 0.0],
+    ];
+    let ku = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let kv = vec![0.0, 0.0, 0.0, 4.0, 4.0, 4.0];
+    let points = (0..27)
+        .map(|k| {
+            let [x, z] = loop_[k / 3];
+            let p = place(f, [x, line([0.0, 4.0], k % 3), z]);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, ku).unwrap(),
+        KnotVector::new(2, kv).unwrap(),
+        Net::new(9, 3, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(0.0, 0.0, 4.0, 4.0).unwrap(),
+    )
+}
+
 /// A half-turn sheet closed on itself along `x = 10`: where a wall's whole side lies on the
 /// seam, a low side takes the low end of the closed parameter and a high side the high one.
 #[test]
 fn a_side_on_a_seam_takes_the_end_of_its_own_side() {
-    // A closed loop of four parabolas in (x, z) about (9, 0), seam at (10, 0), swept along y.
-    let ring = |f: &Frame| {
-        let loop_ = [
-            [10.0, 0.0],
-            [10.0, 1.0],
-            [9.0, 1.0],
-            [8.0, 1.0],
-            [8.0, 0.0],
-            [8.0, -1.0],
-            [9.0, -1.0],
-            [10.0, -1.0],
-            [10.0, 0.0],
-        ];
-        let ku = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
-        let kv = vec![0.0, 0.0, 0.0, 4.0, 4.0, 4.0];
-        let points = (0..27)
-            .map(|k| {
-                let [x, z] = loop_[k / 3];
-                let p = place(f, [x, line([0.0, 4.0], k % 3), z]);
-                [p.x, p.y, p.z]
-            })
-            .collect();
-        let n = NurbsSurface::new(
-            KnotVector::new(2, ku).unwrap(),
-            KnotVector::new(2, kv).unwrap(),
-            Net::new(9, 3, points).unwrap(),
-            None,
-        )
-        .unwrap();
-        (
-            Surface::Nurbs(Arc::new(n)),
-            Extent2d::from_bounds(0.0, 0.0, 4.0, 4.0).unwrap(),
-        )
-    };
     for f in frames() {
         for (x, side, at) in [
             ([10.0, 20.0], Side::ULow, 0.0),
@@ -758,7 +761,7 @@ fn a_side_on_a_seam_takes_the_end_of_its_own_side() {
             let sheet = patch(&f, [0.0, 1.0], [0.0, 4.0], |i, j| {
                 [line(x, i), line([0.0, 4.0], j), 0.0]
             });
-            let ring = ring(&f);
+            let ring = closed_sheet(&f);
             let r = ask(&sheet, &ring);
             let [s] = &r.stretches[..] else {
                 panic!("{r:?}");
@@ -1031,6 +1034,132 @@ fn a_strip_holds_the_crossing_of_a_foot_past_half_the_coincidence_off() {
                 };
                 assert!(held(0.0) && held(0.98 * near), "{low}");
                 assert!(!held(1.02 * near + 0.01), "{low}");
+            }
+        }
+    }
+}
+
+/// Row PF7452: the branch such a foot stands for is a crossing whose certificate says how far the
+/// foot is from the two walls, never how far from their crossing: with the coincidence `1e-5` and
+/// the foot `0.9` of it under the floor the walls cross `1.8e-4` away, and with it as far over the floor they
+/// cross outside the wall's own patch. No later step makes more of it.
+#[test]
+fn a_foot_standing_for_the_crossing_claims_its_distance_from_the_walls_alone() {
+    let ang = 0.05;
+    let tol = 1e-5;
+    let res = Resolution::new(mm(tol)).unwrap();
+    let (whole, half) = (SideReach::Whole, SideReach::Half);
+    for f in frames() {
+        for (low, sides) in [(-0.9, whole), (0.9, whole), (-0.4, half), (0.4, half)] {
+            let rule = Rule::SAMPLED.with_sides(sides);
+            let (s, c) = fmath::sin_cos(ang);
+            let a = patch(&f, [2.0, 8.0], [0.0, 1.0], |i, j| {
+                let v = line([0.0, 1.0], j);
+                [line([2.0, 8.0], i), v * c, low * tol + v * s]
+            });
+            let b = floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0);
+            for pair in [[&a, &b], [&b, &a]] {
+                let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                let br = only_stretch(
+                    [&pair[0].0, &pair[1].0],
+                    [&pair[0].1, &pair[1].1],
+                    res,
+                    rule,
+                );
+                let got = Traced {
+                    branches: vec![br.unwrap()],
+                    ..Traced::default()
+                };
+                let surfaces = [&pair[0].0, &pair[1].0];
+                let short = compacted(got.clone(), surfaces, tol, None, budget, &stop);
+                let moved = restated(got.clone(), surfaces, [1e-7, 0.0], budget, &stop).unwrap();
+                let turned = got.clone().turned().unwrap();
+                for (t, far) in [(&got, 0.0), (&short, 0.0), (&turned, 0.0), (&moved, 1e-7)] {
+                    let [br] = &t.branches[..] else {
+                        panic!("{low}: {t:?}");
+                    };
+                    assert_eq!(br.contact(), crate::general::Contact::Transversal, "{low}");
+                    let c = &br.certificate;
+                    assert_eq!(c.stretch, Some(sides));
+                    let CurveBound::ToSurfaces(d) = c.curve else {
+                        panic!("{low}: {c:?}");
+                    };
+                    let least = low.abs() * tol;
+                    assert!(
+                        d.mm() >= least && d.mm() < least + far + 1e-7,
+                        "{low}: {d:?}"
+                    );
+                    assert!(c.walls.as_ref().is_some_and(|w| w.is_empty()));
+                    let withheld = br.withheld().unwrap();
+                    if far == 0.0 {
+                        assert_eq!(withheld, Withheld::Strip);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF7452: a wall's foot runs along the seam of a closed sheet, `0.3` of the coincidence
+/// beside it, over the last three quarters of its length. Where it left the seam before that,
+/// by forty coincidences, and came back across it on the first eighth, that crossing is one of
+/// its own and ends a stretch, in every mode; a foot along the seam all the way is one stretch.
+#[test]
+fn a_side_along_a_seam_is_still_cut_where_it_crosses_it_elsewhere() {
+    let off = 40.0 * TOL;
+    let on = 0.3 * TOL;
+    let across = [-off, -off, off, off];
+    for (first_four, cuts) in [(across, 1), ([on; 4], 0)] {
+        for f in frames() {
+            let sheet = closed_sheet(&f);
+            // Sixteen even spans along the seam, a line in `y`; the foot stands off it in `z`.
+            let mut ku = vec![0.0; 2];
+            ku.extend((0..=16).map(f64::from));
+            ku.extend([16.0; 2]);
+            let greville = |i: usize| 0.5 * (ku[i + 1] + ku[i + 2]);
+            let points = (0..54)
+                .map(|k| {
+                    let (i, j) = (k / 3, k % 3);
+                    let z = first_four.get(i).copied().unwrap_or(on);
+                    let y = 0.5 + 3.0 * greville(i) / 16.0;
+                    let p = place(&f, [line([10.0, 12.0], j), y, z]);
+                    [p.x, p.y, p.z]
+                })
+                .collect();
+            let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(18, 3, points).unwrap();
+            let n = NurbsSurface::new(KnotVector::new(2, ku.clone()).unwrap(), kv, net, None);
+            let wall = (
+                Surface::Nurbs(Arc::new(n.unwrap())),
+                Extent2d::from_bounds(0.0, 0.0, 16.0, 1.0).unwrap(),
+            );
+            for (pair, first) in [([&wall, &sheet], 0), ([&sheet, &wall], 1)] {
+                for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                    let r = ask_by(pair[0], pair[1], rule);
+                    if cuts == 0 {
+                        // along both patches' sides, so it is the first operand's
+                        let [s] = &r.stretches[..] else {
+                            panic!("{r:?}");
+                        };
+                        let whole = if first == 0 { [0.0, 16.0] } else { [0.5, 3.5] };
+                        let ends = [s.over.min(), s.over.max()];
+                        let off = ends.iter().zip(whole).map(|(x, w)| (x - w).abs());
+                        assert!(s.on.0 == 0 && off.sum::<f64>() < 1e-9, "{r:?}");
+                        continue;
+                    }
+                    let mut over: Vec<[f64; 2]> = r
+                        .stretches
+                        .iter()
+                        .filter(|s| s.on == (first, Side::VLow))
+                        .map(|s| [s.over.min(), s.over.max()])
+                        .collect();
+                    over.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                    assert_eq!(over.len(), cuts + 1, "{over:?}");
+                    assert_eq!([over[0][0], over[cuts][1]], [0.0, 16.0], "{over:?}");
+                    // the foot is at height 0 at its first inner knot
+                    assert!((over[0][1] - 1.0).abs() < 0.05, "{over:?}");
+                    assert!((over[1][0] - over[0][1]).abs() < 1e-9, "{over:?}");
+                }
             }
         }
     }

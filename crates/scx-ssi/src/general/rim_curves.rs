@@ -64,9 +64,9 @@ use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
-    Strip, Touch, Traced,
+    Strip, Touch, Traced, WallSpans,
 };
-use super::{Known, SideReach, key, settled};
+use super::{Known, key, settled};
 use crate::error::SsiError;
 
 /// A point the sides' search found where a curve of the intersection starts ([`Class::Start`]).
@@ -321,6 +321,27 @@ pub(super) fn first_touch_is_whole(
         pair.touches_within(touch, band.unwrap_or(tol)),
         pair.touches_alone(std::slice::from_ref(touch)),
     ])
+}
+
+/// The branch [`Pair::branch`] builds of the pair's one stretch, `None` where it has none or more.
+#[cfg(test)]
+pub(super) fn only_stretch(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    res: Resolution,
+    rule: Rule,
+) -> Option<Branch> {
+    let acc = [Accuracy::ZERO; 2];
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let images = Sides::imaged([a, b], [ae, be]).images;
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, rule);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let near = Length::from_mm(tol);
+    let found = rims(pair.s, pair.e, res, near, rule, &mut budget, &stop).ok()??;
+    match &found.stretches[..] {
+        [s] => pair.branch(s, [None, None]),
+        _ => None,
+    }
 }
 
 /// The along reading's answer (`Ok`), or the touch's point where it gives none (`Err`).
@@ -1459,17 +1480,21 @@ impl Pair<'_> {
             ends: Ends::Open { start, end },
             certificate: Certificate {
                 curve: if cross {
-                    CurveBound::ToIntersection(far)
+                    // The side's distance from the two walls, not from their crossing: where they
+                    // cross at a small angle that is farther off by the angle's sine, or past
+                    // the side's own patch (row PF7452).
+                    CurveBound::ToSurfaces(far)
                 } else {
                     CurveBound::ToSurfaces(far)
                 },
                 on_surface: self.turned(reach.map(OnSurface::Within)),
                 away: None,
                 definitions: None,
-                walls: None,
+                // marks the crossing; no span of it is one the march proved
+                walls: cross.then(|| WallSpans::from(Vec::new())),
                 read: None,
                 displaced: false,
-                stretch: cross && self.rule.sides() == SideReach::Whole,
+                stretch: cross.then(|| self.rule.sides()),
             },
         })
     }
