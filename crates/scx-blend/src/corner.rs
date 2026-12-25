@@ -242,6 +242,33 @@ pub enum ChamferCorner {
     Facet,
 }
 
+/// What equal chamfers on both edges of a flat leave where they overlap on it (row `PF8849`,
+/// Brett D159 12-25, which turned the default round: before it, one plane). Read where the two
+/// setbacks together are wider than the flat, narrower chamfers being two either way. Rounds are
+/// not read by it: they go on as one round across the corner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChamfersMeet {
+    /// Each chamfer stands as asked and the two meet in a ridge, at every size and every lean of
+    /// the faces beside the flat (solidcore's body).
+    #[default]
+    Ridge,
+    /// One plane in place of the flat and both its edges, set back the size asked from the flat's
+    /// own edges, where the faces beside the flat meet in a corner over it (row `PF4028`). Where
+    /// they do not (parallel walls), the ridge. A design whose chamfers were built before the
+    /// choice existed replays with it.
+    OnePlane,
+}
+
+impl ChamfersMeet {
+    /// Whether this is [`ChamfersMeet::Ridge`], the default (a saved form's
+    /// `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_ridge(&self) -> bool {
+        matches!(self, Self::Ridge)
+    }
+}
+
 /// How the corner of a filling (concave) and a cutting (convex) chamfer made in one blend is
 /// closed where the vertex's one other edge stays sharp (row `PF7424`, Brett D127 12-23). Both
 /// give a proper solid; chamfers made one after another are not read by it.
@@ -593,6 +620,9 @@ pub struct BlendOptions {
     /// (the default, what every design saved before the choice has), or one flat face where it
     /// fits, which a new feature asks for and saves.
     pub mixed_chamfers: MixedChamfers,
+    /// What equal chamfers on both edges of a flat narrower than the two leave (row `PF8849`,
+    /// Brett D159): a ridge (the default), or one plane in the flat's place.
+    pub chamfers_meet: ChamfersMeet,
     /// How a turn of two rounds is built (row `PT8b`), where no edge of the turn has a rule
     /// in [`BlendOptions::edge_turns`].
     pub turn: TurnChoice,

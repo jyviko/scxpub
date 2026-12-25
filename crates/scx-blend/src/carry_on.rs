@@ -2073,7 +2073,7 @@ fn run_on(
     };
     let mut budget = cx.budget();
     let planned = if route == Route::Swallowed {
-        crate::swallowed::plan(body, kind, &each, &mut budget, cx)?
+        crate::swallowed::plan(body, kind, &each, opts.chamfers_meet, &mut budget, cx)?
     } else {
         plan(body, kind, &each, route, &mut budget, cx)?
     };

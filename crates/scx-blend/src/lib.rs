@@ -228,11 +228,11 @@ pub use carried::{
 pub use chain::{Chain, Link, seam_continuation, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
-    CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
-    MixedChamfers, MixedPatch, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy,
-    SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
-    patch_sphere, setbacks, vertex_least_setback,
+    BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
+    CornerRoute, CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback,
+    LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill, SetBack, SetbackError,
+    SetbackStyleWhy, SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot,
+    classify, least_setback, patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

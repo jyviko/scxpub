@@ -113,7 +113,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::corner::BlendOptions;
+use crate::corner::{BlendOptions, ChamfersMeet};
 use crate::flat::line_of;
 use crate::runout::outward;
 use crate::{BlendAsk, Chamfer, InsertError, Size};
@@ -217,6 +217,7 @@ pub(crate) fn find(
                 &asked,
                 flat,
                 e1,
+                opts.chamfers_meet,
                 (tol, resolution.zone().mm(), resolution.xsect().mm()),
             ) && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
@@ -240,6 +241,7 @@ fn flat_at(
     asked: &[EdgeId],
     flat: FaceId,
     e1: EdgeId,
+    meet: ChamfersMeet,
     (tol, zone, reach): (f64, f64, f64),
 ) -> Option<FlatCorner> {
     let face = body.face(flat)?;
@@ -340,6 +342,8 @@ fn flat_at(
             }
             Corner::Round { r1, r2 }
         }
+        // each stands alone unless one plane is asked for (row PF8849, Brett D159)
+        (Pick::Chamfer(_), Pick::Chamfer(_)) if meet.is_ridge() => return None,
         (Pick::Chamfer(d1), Pick::Chamfer(d2)) => {
             // equal chamfers whose bands on the flat overlap (each sets back d along it):
             // one chamfer across the corner, set back d from the flat's own edges on A and B

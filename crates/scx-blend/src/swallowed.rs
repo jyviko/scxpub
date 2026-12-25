@@ -42,6 +42,7 @@ use crate::carry_on::{
     Kind, ONE_PRISM_ANGLE, RunOut, Strip, Wedge, band_fits, band_inside, bound_run, concave_edge,
     ends_convex, line_distance, one, one_apart, one_prism, wedge_between,
 };
+use crate::corner::ChamfersMeet;
 use crate::insert::InsertError;
 
 /// Whether the picks can hold either event at all, read off the topology: every pick is straight
@@ -108,6 +109,7 @@ pub(crate) fn plan(
     body: &Brep,
     kind: Kind,
     each: &[(EdgeId, f64)],
+    meet: ChamfersMeet,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<RunOut>>, InsertError> {
@@ -135,16 +137,26 @@ pub(crate) fn plan(
     }
     // the pin's tolerance for the plan's points: a billionth of the part's size
     let tolerance = (size * 1e-9).max(1e-9);
-    let strips = strips(&wedges, &plans, tolerance);
+    // chamfers either side of a strip each stand alone, unless one plane is asked for (row PF8849)
+    let alone_each = kind == Kind::Chamfer && meet.is_ridge();
+    let strips = if alone_each {
+        match ridges(&wedges, &plans, tolerance) {
+            Some(ridges) => ridges,
+            None => return Ok(None),
+        }
+    } else {
+        strips(&wedges, &plans, tolerance)
+    };
     if strips.is_empty() && !swallows(&wedges, &plans, tolerance) {
         return Ok(None);
     }
     let chain = chains(&wedges);
     let alone = |i: usize| chain.iter().filter(|c| chain.get(i) == Some(*c)).count() == 1;
     let of = |i: usize| strips.iter().filter(move |s| s.0 == i || s.1 == i);
-    if strips
-        .iter()
-        .any(|&(i, j, _)| [i, j].into_iter().any(|k| of(k).count() > 1 || !alone(k)))
+    if !alone_each
+        && strips
+            .iter()
+            .any(|&(i, j, _)| [i, j].into_iter().any(|k| of(k).count() > 1 || !alone(k)))
     {
         return Ok(None);
     }
@@ -192,9 +204,12 @@ pub(crate) fn plan(
     }
     let mut out: Vec<RunOut> = Vec::with_capacity(plans.len());
     for (i, p) in plans.iter().enumerate() {
-        if of(i).next().is_none() {
+        if alone_each || of(i).next().is_none() {
             out.push(*p);
         }
+    }
+    if alone_each {
+        return Ok(Some(out));
     }
     for &(i, j, face) in &strips {
         let (Some(a), Some(c), Some(pa), Some(pc)) =
@@ -295,6 +310,90 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
         }
     }
     out
+}
+
+/// The strips two chamfers share whose bands on them overlap, with the picks' places, each chamfer
+/// to stand alone (row `PF8849`, Brett D159; the pin's `plan_past_swallowed_edges` for chamfers):
+/// the picks side by side, facing each other across the strip, parallel or not, whatever the faces
+/// past it do and whatever the two sizes are. `None` where one chamfer takes the other's contact
+/// line on the face past the strip: nothing of that pick would be left, and the two make no ridge.
+fn ridges(
+    wedges: &[Wedge],
+    plans: &[RunOut],
+    tolerance: f64,
+) -> Option<Vec<(usize, usize, FaceId)>> {
+    let mut out = Vec::new();
+    for (i, (a, pa)) in wedges.iter().zip(plans).enumerate() {
+        for (j, (c, pc)) in wedges.iter().zip(plans).enumerate().skip(i + 1) {
+            if a.vertices.iter().any(|v| c.vertices.contains(v)) {
+                continue;
+            }
+            let Some(&face) = a.faces.iter().find(|f| c.faces.contains(f)) else {
+                continue;
+            };
+            let (Some(a_in), Some(c_in)) = (Sides::of(a, face), Sides::of(c, face)) else {
+                continue;
+            };
+            let along = [c.start, c.end].map(|p| (p - a.start).dot(a.along));
+            let beside = along[0].max(along[1]).min((a.end - a.start).length())
+                - along[0].min(along[1]).max(0.0);
+            // how far each end of the far pick's contact line on the strip lies past the near one's
+            let past = [c.start, c.end]
+                .map(|p| pa.reach - (p + c_in.strip * pc.reach - a.start).dot(a_in.strip));
+            if beside <= tolerance
+                || a_in.strip.dot(c_in.strip) >= 0.0
+                || past.iter().all(|p| *p <= tolerance)
+            {
+                continue;
+            }
+            if a_in.takes(a, pa, (c, c_in.beyond * pc.reach), tolerance)?
+                || c_in.takes(c, pc, (a, a_in.beyond * pa.reach), tolerance)?
+            {
+                return None;
+            }
+            out.push((i, j, face));
+        }
+    }
+    Some(out)
+}
+
+/// The directions square to a pick into the strip beside it and into its other face.
+#[derive(Clone, Copy)]
+struct Sides {
+    strip: Vec3,
+    beyond: Vec3,
+}
+
+impl Sides {
+    /// Those of the pick `w` on `strip`.
+    fn of(w: &Wedge, strip: FaceId) -> Option<Self> {
+        let s = w.faces.iter().position(|&f| f == strip)?;
+        Some(Self {
+            strip: *w.into.get(s)?,
+            beyond: *w.into.get(1 - s)?,
+        })
+    }
+
+    /// Whether the chamfer `p` of `w` takes an end of the line `foot` off the pick `o`, or comes
+    /// within `tolerance` of it. `None` where the chamfer has no plane.
+    fn takes(
+        self,
+        w: &Wedge,
+        p: &RunOut,
+        (o, foot): (&Wedge, Vec3),
+        tolerance: f64,
+    ) -> Option<bool> {
+        // square to the chamfer's plane, out of the part: the plane holds the edge's direction
+        // and lies as far along both faces
+        let (_, out) = (self.strip + self.beyond).length_and_unit()?;
+        let out = -Vec3::from(out);
+        let on = w.start + self.beyond * p.reach;
+        Some(
+            [o.start, o.end]
+                .iter()
+                .any(|q| (*q + foot - on).dot(out) >= -tolerance),
+        )
+    }
 }
 
 /// Where along the line through `p` along unit `u` it crosses the line through `q` along `v`, both
