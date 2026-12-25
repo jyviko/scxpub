@@ -122,6 +122,9 @@ pub enum GrooveTipError {
     /// The part runs out through the sides of the slab one wall is cut by: the host comes back
     /// beside the wall's whole rim (row `PF7095`).
     SlabSide,
+    /// Other material stands on the rod where a bevel runs out on it, and the cut would go in under
+    /// it (row `PF7999`).
+    RunsUnder,
     /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
     /// rim, so its distance is not held (row `PF1992`).
     NotHeld,
@@ -156,6 +159,7 @@ impl GrooveTipError {
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
             Self::RimLoop(None)
             | Self::SlabSide
+            | Self::RunsUnder
             | Self::NotHeld
             | Self::Seam
             | Self::Broken { .. }
@@ -180,6 +184,7 @@ impl core::fmt::Display for GrooveTipError {
             }
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
+            Self::RunsUnder => write!(f, "a bevel would cut in under what stands on the rod"),
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
             Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
@@ -201,6 +206,7 @@ impl Located for GrooveTipError {
             Self::Check(_)
             | Self::RimLoop(_)
             | Self::SlabSide
+            | Self::RunsUnder
             | Self::NotHeld
             | Self::Seam
             | Self::LeavesNone

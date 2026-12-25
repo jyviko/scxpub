@@ -32,6 +32,11 @@
 //! ([`Wall::slab`]). The part leaves it only through the wall and its back, never its sides,
 //! which is asked of the cut.
 //!
+//! A rod often has more on it than the slit: its ends, a hole, a step. A wall's whole rim would run
+//! through them, though the bevels stay clear, so the bevels are made on the plain rod
+//! ([`plain_rod`]) and what they take is then taken off the part ([`Slit::less`], row `PF7999`).
+//! Where that would cut in under something standing on the rod, it is refused by name.
+//!
 //! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
 //! through the union ([`scx_brep::Changes::reunite`]).
 //!
@@ -45,7 +50,7 @@
 //! Where it applies: the groove's topology ([`super::groove`]), its host face an analytic
 //! torus or cylinder (the dispatch in [`super::chamfer_closing_groove`]), its walls analytic
 //! planes meeting in a concave root. Every other face of the part is the blend's business
-//! inside `C_w` (a rod's end discs).
+//! inside `C_w`.
 //!
 //! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
 //! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
@@ -73,7 +78,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use super::{
     Groove, GrooveTipError, SAME_AXIS, booled, closes_at, faces_of, least, middle, refused,
@@ -138,16 +143,39 @@ pub(super) fn option_f(
     else {
         return Ok(None);
     };
-    let Some(reach) = body.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
-        return Ok(None);
+    let ends = match &host {
+        Surface::Cylinder(c) => {
+            // (the root is a chord inside the cylinder, in the material: the host is a rod, no bore)
+            let long = crate::rim_cone::one_distance(asks, opts)
+                .and_then(|s| rod_ends(c, t0, [a0, a1], s));
+            let Some(long) = long else {
+                return Ok(None);
+            };
+            Some((c, long))
+        }
+        _ => None,
     };
     // from here the plan applies: where it does not build, that is the answer
     let tip = g.tips[0];
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
+    let plain = match ends {
+        Some((c, long)) => {
+            Some(plain_rod(c, long, &mut budget, cx).map_err(|e| refused(e, tip, cx))?)
+        }
+        None => None,
+    };
+    let (whole, whole_host) = match &plain {
+        Some((rod, wall)) => (rod, wall),
+        None => (body, &host),
+    };
+    let Some(reach) = whole.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
+        return Ok(None);
+    };
     let slit = Slit {
         body,
-        host: &host,
+        whole,
+        host: whole_host,
         tips: [t0, t1],
         axes: [a0, a1],
         n,
@@ -157,7 +185,7 @@ pub(super) fn option_f(
     };
     // two trims of one law, chosen by the slit's shape: on the bisector where it mirrors the
     // host, by the union where it does not
-    let mirrored = mirrors(&host, n, t0, reach, zone);
+    let mirrored = mirrors(whole_host, n, t0, reach, zone);
     let trim = if mirrored { Slit::halved } else { Slit::united };
     let Some(Trimmed {
         done,
@@ -236,6 +264,9 @@ pub(super) fn option_f(
 /// The slit option F is cut on.
 struct Slit<'a> {
     body: &'a Brep,
+    /// What each wall cuts alone: the part, or for a rod the plain rod ([`plain_rod`]).
+    whole: &'a Brep,
+    /// The host's surface as `whole` has it.
     host: &'a Surface,
     /// The root's two ends.
     tips: [Point3; 2],
@@ -281,6 +312,7 @@ impl Slit<'_> {
     ) -> Result<Option<Trimmed>, InsertError> {
         let &Self {
             body,
+            whole,
             host,
             tips: [t0, _],
             axes: [a0, a1],
@@ -303,7 +335,7 @@ impl Slit<'_> {
             };
             let within = accuracy(body, rim_edge);
             let away = half_space(t0, -axis, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
-            let alone = booled(body, &away, BooleanOp::Subtract, budget, cx)
+            let alone = booled(whole, &away, BooleanOp::Subtract, budget, cx)
                 .map_err(|e| refused(e, tip, cx))?
                 .body;
             let loops = wall_loops(&alone, t0, axis, zone);
@@ -351,9 +383,11 @@ impl Slit<'_> {
         let [r0, r1] = removals.as_slice() else {
             return Ok(None);
         };
-        let first =
-            booled(body, r0, BooleanOp::Subtract, budget, cx).map_err(|e| refused(e, tip, cx))?;
-        let second = booled(&first.body, r1, BooleanOp::Subtract, budget, cx)
+        let first = self
+            .less(body, r0, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let second = self
+            .less(&first.body, r1, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         let done = first.then(second);
         Ok(Some(Trimmed {
@@ -378,6 +412,7 @@ impl Slit<'_> {
     ) -> Result<Option<Trimmed>, InsertError> {
         let &Self {
             body,
+            whole,
             host,
             tips: [t0, t1],
             axes: [a0, a1],
@@ -395,7 +430,7 @@ impl Slit<'_> {
                 return Ok(None);
             };
             let found = Wall::read(
-                body,
+                whole,
                 host,
                 (t0, axis),
                 (t1 - t0, if side == n { a1 } else { a0 }),
@@ -422,7 +457,7 @@ impl Slit<'_> {
         let mut made_by = Vec::with_capacity(2);
         for ((wall, side, rim), slab) in walls.iter().zip([d0, d1]) {
             let cut = wall
-                .cut(body, host, &slab, budget, cx)
+                .cut(whole, host, &slab, budget, cx)
                 .map_err(|e| refused(e, tip, cx))?;
             let whole = BlendAsk {
                 edges: cut.rim,
@@ -455,6 +490,9 @@ impl Slit<'_> {
         };
         let mut united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
+        if self.on_plain_rod() {
+            return self.off_the_part([one, other], united, made_by, tip, budget, cx);
+        }
         self.name_root(&united.body, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
         let mut said = carried(&one.report.warnings, None, &united.changes, &united.body);
@@ -478,6 +516,78 @@ impl Slit<'_> {
             done = done.then(seamed);
             super::host_seam::name(body, host, &mut done).map_err(|e| refused(e, tip, cx))?;
         }
+        Ok(Some(Trimmed {
+            done,
+            said,
+            made_by,
+        }))
+    }
+
+    /// Whether each wall cuts the plain rod, not the part.
+    fn on_plain_rod(&self) -> bool {
+        !core::ptr::eq(self.body, self.whole)
+    }
+
+    /// `part` less `tool`, some of what the bevels take.
+    ///
+    /// # Errors
+    ///
+    /// The Boolean's, and [`GrooveTipError::RunsUnder`] where the tool, cut from the plain rod,
+    /// leaves its round side inside the part: other material stands on the rod over the bevel.
+    fn less(
+        &self,
+        part: &Brep,
+        tool: &Brep,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<scx_boolean::NoItems>, GrooveTipError> {
+        let done = booled(part, tool, BooleanOp::Subtract, budget, cx)?;
+        let round = |o: &Origin| match o {
+            Origin::Operand(_, Entity::Face(f)) => {
+                tool.face(*f).is_some_and(|f| f.surface() == self.host)
+            }
+            _ => false,
+        };
+        let created = &done.changes.faces.created;
+        if self.on_plain_rod() && created.iter().any(|(_, o)| o.iter().any(round)) {
+            return Err(GrooveTipError::RunsUnder);
+        }
+        Ok(done)
+    }
+
+    /// The part less what the plain rod's `united` walls' parts do not hold of it: the groove
+    /// again, and its two bevels. `cuts` are the two parts, for what their chamfers said.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::less`]'s.
+    fn off_the_part(
+        &self,
+        cuts: [Done<scx_boolean::NoItems>; 2],
+        united: Done<scx_boolean::NoItems>,
+        made_by: Vec<Bevel>,
+        tip: VertexId,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Trimmed>, InsertError> {
+        let tool = Some(Operand::from_raw(1));
+        let lost = booled(self.whole, &united.body, BooleanOp::Subtract, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let done = self
+            .less(self.body, &lost.body, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let mut said = united.report.warnings;
+        for (cut, from) in cuts.iter().zip([None, tool]) {
+            said.extend(carried(
+                &cut.report.warnings,
+                from,
+                &united.changes,
+                &united.body,
+            ));
+        }
+        said = carried(&said, tool, &lost.changes, &lost.body);
+        said.extend(lost.report.warnings);
+        said = carried(&said, tool, &done.changes, &done.body);
         Ok(Some(Trimmed {
             done,
             said,
@@ -517,6 +627,55 @@ impl Slit<'_> {
             }
         }
     }
+}
+
+/// How far along its axis from its frame's origin the rod `c` runs to hold every wall's whole
+/// rim, a chamfer `s` past it and its own radius more: the walls are the planes through `at` square
+/// to `axes`, each of which leaves the rod within `r h / up` of where it meets the axis, `up` and
+/// `h` its normal's parts along the axis and across it. `None` for a wall along the rod.
+fn rod_ends(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64) -> Option<[f64; 2]> {
+    let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
+    let from = at - c.frame().origin();
+    let [mut lo, mut hi] = [from.dot(z); 2];
+    for n in axes {
+        let up = n.dot(z);
+        let (mid, half) = (from.dot(n) / up, r * n.cross(z).length() / up.abs());
+        if !(mid.is_finite() && half.is_finite()) {
+            return None;
+        }
+        lo = lo.min(mid - half);
+        hi = hi.max(mid + half);
+    }
+    Some([lo - s - r, hi + s + r])
+}
+
+/// The rod on `c` from `lo` to `hi` along its axis with nothing else on it, and its round side's
+/// surface. The bevels are made on it and then taken off the part ([`Slit::less`]), so a wall's
+/// plane that runs on through the rod's end, a hole or a step beside the slit meets none of them.
+///
+/// # Errors
+///
+/// The maker's.
+fn plain_rod(
+    c: &Cylinder,
+    [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Surface), GrooveTipError> {
+    let defect = || GrooveTipError::Tool(MakeError::Defect(scx_make::Defect::PlaneFrame));
+    let (x, z) = (Vec3::from(c.frame().x()), Vec3::from(c.frame().z()));
+    let foot = Frame::new(c.frame().origin() + z * lo, z, x).ok_or_else(defect)?;
+    let long = Length::from_mm(hi - lo);
+    let rod = cx
+        .metered(budget, |cx| scx_make::cylinder(&foot, c.radius(), long, cx))
+        .map_err(GrooveTipError::Tool)?
+        .body;
+    let round = rod
+        .faces()
+        .map(|f| f.surface().clone())
+        .find(|s| matches!(s, Surface::Cylinder(_)))
+        .ok_or_else(defect)?;
+    Ok((rod, round))
 }
 
 /// One wall of the groove: its plane, and its whole rim on the host cut by it alone.
@@ -1166,7 +1325,7 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
 
     use scx_num::frame::Sense;
-    use scx_surface::{Cylinder, Torus};
+    use scx_surface::Torus;
 
     use super::*;
 
