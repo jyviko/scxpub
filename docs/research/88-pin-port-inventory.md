@@ -161895,3 +161895,14 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
 - Tests: `scx-step` `short_names` (a block, the block in metres and a cylinder with every name short, nine names one at a time, and a
   block read from short names and written again), `scx-p21` `round_trip` and the table's own.
 - sampled: none. retries: none.
+
+## PF8559 as built (2026-12-25): an import names what no reader takes (PR #459, #427)
+
+Not a port: scx's own, by maxwxyz.
+- `scx_step::unused` gives one `ImportWarning::Unused` a kind of content: a name, the number of records and the first one's id, at most
+  `MAX_UNUSED` of them, then `UnusedInAll` with the totals. A record counts once, as the outermost thing it belongs to.
+- A new reader moves its kinds from `GROUPS` to `KNOWN` in `unused/kinds.rs`; a kind in neither is reported by its entity name.
+- Construction geometry is named and counted. What comes in as a body, and in which order, does not change.
+- Ours: what a read body is made of is left out before the outermost records are looked for, and only construction geometry holds through it.
+  A used face listed by itself hid its plane, listed as construction geometry (t2 1274J).
+- Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
