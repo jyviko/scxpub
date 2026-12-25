@@ -163320,3 +163320,11 @@ Not a port: scx's own, by maxwxyz.
 - `on_bodies` takes the whole `Read`. The file's `DATUM`s are beside the records (`PartPmi::ids`, `PartOnBodies::ids`), not on them as in the PR: a record that is made has none.
 - Not kept, only named: the 35 dimensions of NIST's files with their limits as a range of values. A range beside deviations is named too, unless the two give the same limits; beside a fit always.
 - sampled: none. retries: none.
+
+## PF8544 as built (2026-12-25, PR #445): the PMI records in modules of their own
+
+- The records of `scx_step::pmi` are in one private module for each group (research 100, "Crate placement"). No path, type or
+  behaviour changes. The PR's own crate for them waits for a second format (D141).
+- Test: `an_applications_own_items_come_back_from_a_file_as_they_were`: PMI of every kind the writer writes, on an application's own
+  names, is carried onto the bodies, written, read, and carried back: the same records.
+- sampled: none. retries: none.

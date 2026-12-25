@@ -497,6 +497,101 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
     assert_eq!(p.dimensions.len(), pmi.dimensions.len());
 }
 
+/// An application holds the PMI on items of its own, here names it gives to faces, edges, a vertex
+/// and an axis. Its records go onto the bodies for the write, and what the file brings back goes
+/// onto its names again: the same records, whatever they hold. Among them are a composite
+/// tolerance of three frames, a zone of unknown form, a common datum and two datum targets.
+#[test]
+fn an_applications_own_items_come_back_from_a_file_as_they_were() {
+    use std::collections::BTreeMap;
+
+    let (bodies, mut given) = every_kind();
+    let at = |axis, v| on(0, Item::Face(plane(&bodies[0], axis, v)));
+    let position = |name: &str, value, datums, lower| Tolerance {
+        lower,
+        ..tol(
+            ToleranceKind::Position,
+            name,
+            value,
+            Zone::Diameter,
+            None,
+            datums,
+            vec![at(0, 40.0)],
+        )
+    };
+    let common = Compartment(vec![one("A", None), one("B", None)]);
+    let bottom = position("bottom", 0.1, vec![], vec![]);
+    let middle = position("middle", 0.2, vec![to("A", None)], vec![bottom]);
+    let whole = position("top", 0.4, vec![common], vec![middle]);
+    let unknown = Tolerance {
+        zone: Zone::Unknown,
+        lower: vec![],
+        ..position("unknown zone", 0.3, vec![to("A", None)], vec![])
+    };
+    given.tolerances.extend([whole, unknown]);
+    let shapes = [
+        TargetShape::Point,
+        TargetShape::Rectangle {
+            length: 6.0,
+            width: 3.0,
+        },
+    ];
+    for (id, x, shape) in [("1", 10.0, shapes[0]), ("2", 25.0, shapes[1])] {
+        given.targets.push(Target {
+            datum: "A".into(),
+            id: id.into(),
+            kind: TargetKind::Placed {
+                shape,
+                at: frame([x, 15.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+                on: vec![at(2, 0.0)],
+                movable: None,
+            },
+        });
+    }
+
+    // Every item the records name, by a name of the application's.
+    let mut names = BTreeMap::<On, String>::new();
+    let (mine, left) = given.map(|o| -> Result<Vec<String>, ()> {
+        let n = names.len();
+        let name = names.entry(*o).or_insert_with(|| format!("item {n}"));
+        Ok(vec![name.clone()])
+    });
+    assert_eq!(left, vec![]);
+    let item: BTreeMap<&str, On> = names.iter().map(|(o, n)| (n.as_str(), *o)).collect();
+
+    let (to_write, left) = mine.map(|n| {
+        item.get(n.as_str())
+            .map(|o| vec![*o])
+            .ok_or_else(|| n.clone())
+    });
+    assert_eq!(left, vec![]);
+    assert_eq!(to_write, given);
+    let w = export(&bodies, to_write).unwrap();
+    let got = read_pmi(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+
+    // The file's entities, by the application's names of what was written as them.
+    let of_file: BTreeMap<FileItem, &String> = names
+        .iter()
+        .map(|(o, n)| {
+            let single = Pmi {
+                datums: vec![Datum {
+                    letters: "A".into(),
+                    items: vec![*o],
+                }],
+                ..Pmi::default()
+            };
+            (on_file(&w, &single).datums[0].items[0], n)
+        })
+        .collect();
+    assert_eq!(of_file.len(), names.len());
+    let (back, left) = got.parts[0]
+        .pmi
+        .map(|i| of_file.get(i).map(|n| vec![(*n).clone()]).ok_or(*i));
+    assert_eq!(left, vec![]);
+    assert_eq!(back, mine);
+}
+
 /// The pin's `a_file_without_pmi_reads_none_and_what_cannot_be_read_is_listed`: a file with no
 /// PMI reads as none; carried onto the block alone, what is on the pins is left out and said,
 /// the rest still read.

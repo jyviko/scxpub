@@ -22,6 +22,13 @@ ruled (12-09) that this code may come into scx. It is ported here.
 - **No new helper crate.** Nothing in the port is special to SolidCraft. Finding the like holes of
   a counted diameter and measuring a dimension's current value both stay in SolidCraft. If they
   ever come into scx, they belong in a body-query crate (scx-bodyq), not in a STEP crate.
+- **The records in modules of their own** (12-25, PR #445, scx issue 423): `pmi/datum.rs`, `tolerance.rs`,
+  `dimension.rs`, `target.rs`, `standard.rs` and `part.rs` (`Pmi`, `Record`) hold them as plain data on
+  scx-num alone; `scx_step::pmi` re-exports them, so every path is as before. The modules are private, and
+  the lookups from an AP242 word to a value stay inside the crate. The PR made them a base crate,
+  `scx-pmi-model`. D141 (issue 436): modules until a format other than STEP reads or writes PMI. For that
+  move: `Count` and `Pmi::counts` are in `pmi/counts.rs` beside the reader of a file's counts, and the word
+  lookups (`of`, `word`) become public. `On`, `Item`, `FileItem` and what `read` gives stay with STEP.
 - **SolidCraft** (`crates/io` `step_pmi`): the mapping from an annotation to a `Pmi` record, and
   back.
 
