@@ -5430,7 +5430,7 @@ fn middle_on_knot(spine: &Spine, tm: f64) -> f64 {
 struct TightZone<'a, 'r> {
     body: &'a Brep,
     rims: &'a closed::Rims<'r>,
-    edge: EdgeId,
+    edge: LinkEdge<'a>,
     faces: [FaceId; 2],
     lims: [f64; 2],
     tm: f64,
@@ -5525,9 +5525,8 @@ impl TightZone<'_, '_> {
                     && closed::still::open_zone(&closed::Ask { blend: &at, ..ask }, budget, stop)?
                         .is_some()
                 {
-                    let margin = self.body.edge(self.edge).map_or(0.0, |edge| {
-                        crate::plan::FIT_MARGIN * accuracy(self.body, edge)
-                    });
+                    let margin = (self.edge.accuracy(self.body))
+                        .map_or(0.0, |a| crate::plan::FIT_MARGIN * a);
                     named.fits = (works - margin).max(0.0);
                 }
             }
@@ -5559,7 +5558,7 @@ impl TightZone<'_, '_> {
                 fits,
                 below: None,
                 sampled,
-            }) if self.names && edge == self.edge => {
+            }) if self.names && edge == self.edge.named() => {
                 let asked = self.blend(self.size.clone())?;
                 let named = self.named(&asked, fits, budget, stop)?;
                 Err(TraceError::TooTight {
@@ -6190,7 +6189,7 @@ fn run<R: Reach>(
         // ruling. The pin rules there too, but ruled at such corners the loft rims' turn mitres
         // and the two-circle loft's concave-corner round lost sound builds (row PF4648)
         .filter(|jet| !end_vertex(body, e, jet.point).is_some_and(|v| {
-            e.at_vertex(body, v).is_some_and(|own| rims.runs_on(v, own))
+            e.at_vertex(body, v).is_some_and(|own| rims.runs_on(v, &own.into()))
         }))
         .map(|jet| (jet.point, jet.d[0]))
         .collect();
@@ -6760,8 +6759,6 @@ fn run<R: Reach>(
         }
         _ => false,
     };
-    // the march, the closed forms and the checks on them know links of one edge
-    let sole = e.single()?;
     let mut tracer = Tracer {
         sides: Sides {
             edge_unproved,
@@ -7035,7 +7032,7 @@ fn run<R: Reach>(
     let tight = TightZone {
         body,
         rims,
-        edge: sole,
+        edge: *e,
         faces: reading.faces,
         lims,
         tm,
@@ -7062,7 +7059,7 @@ fn run<R: Reach>(
         let ask = closed::Ask {
             body,
             rims,
-            edge: sole,
+            edge: *e,
             faces: reading.faces,
             lims,
             tm,
@@ -7149,7 +7146,7 @@ fn run<R: Reach>(
         let ask = closed::Ask {
             body,
             rims,
-            edge: sole,
+            edge: *e,
             faces: reading.faces,
             lims,
             tm,
@@ -7888,7 +7885,7 @@ fn run<R: Reach>(
                             // op-only instructions under Sample (0.86G with the probes alone);
                             // main's certified trace 9.71G, the pin 2.17G
                             !tracer.knots_by_newton() || tracer.vanish != [None, None],
-                            crossings.map(|c| (c, sole)),
+                            crossings.map(|c| (c, e.edges())),
                             tol,
                             budget,
                             stop,
@@ -8734,7 +8731,7 @@ fn planes_may_fold(
     mut centre_at: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
     mut centre: impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Vec3<Ivl>>, TraceError>,
     pieces: bool,
-    known: Option<(&Crossings, EdgeId)>,
+    known: Option<(&Crossings, [EdgeId; 2])>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -8833,8 +8830,8 @@ fn planes_may_fold(
     let zeros = |r: f64, budget: &mut Budget| -> Result<Option<Vec<f64>>, TraceError> {
         // the same search asked again for the link (a later start of it in the same trace)
         // takes the first's answer (row PF4258: three of F21's four searches were one)
-        let key = known.map(|(_, e)| CrossingsKey {
-            edge: e,
+        let key = known.map(|(_, edges)| CrossingsKey {
+            edges,
             over: [a, b],
             still_end,
             r,
@@ -9056,12 +9053,12 @@ struct Crossings {
 #[derive(Clone)]
 struct Kept(Option<Vec<f64>>);
 
-/// What a [`Crossings`] answer was asked for: the link's edge (its curve, as [`run`] reads
-/// it from the body), the run searched and whether its high end is held in, the size, the
+/// What a [`Crossings`] answer was asked for: the link's edges ([`LinkEdge::edges`]; their
+/// curve, as [`run`] reads it from the body), the run searched and whether its high end is held in, the size, the
 /// tolerance and the arm.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CrossingsKey {
-    edge: EdgeId,
+    edges: [EdgeId; 2],
     over: [f64; 2],
     still_end: bool,
     r: f64,
@@ -9797,8 +9794,7 @@ fn first_reads(
     }
     if let Some(rail) = crate::meridian::rail_below_resolution(
         tracer.body,
-        // reads the one edge's chord
-        tracer.edge.single()?,
+        &tracer.edge,
         &tracer.blend,
         tm,
         tracer.tol,
@@ -10097,11 +10093,9 @@ fn march_run<R: Reach>(
     let read = [bwd.clear, fwd.clear];
     chord_clear(&blend, feet_on, &spans, (rails, read), tracer, budget, stop)?;
     let exact = blend.exact();
-    // reads the one edge's pcurve at its middle
-    let one = tracer.edge.single()?;
     let grown = room::grown(
         tracer.body,
-        one,
+        &tracer.edge,
         reading.faces,
         &blend,
         [reach, along_reach],
@@ -12301,7 +12295,9 @@ fn seam_at_turn(
         .ends(body)
         .ok()?
         .into_iter()
-        .filter(|v| !joins.contains(&Some(*v)) && own(*v).is_some_and(|e| rims.runs_on(*v, e)))
+        .filter(|v| {
+            !joins.contains(&Some(*v)) && own(*v).is_some_and(|e| rims.runs_on(*v, &e.into()))
+        })
         .collect();
     if turns.is_empty() {
         return None;
@@ -19668,32 +19664,6 @@ mod tests {
         let seed = [Point2::new(t0, 0.1), Point2::new(t0, -0.1)];
         let st = t.blend.station_from(t0, seed).unwrap();
         t.rail_knot(&st, Approach::Below).unwrap()
-    }
-
-    /// Row `PF7118`: what the first station's refusals read is one edge's chord, so a pair a seam
-    /// parts is refused there, not read as its first edge.
-    #[test]
-    fn a_pair_is_refused_where_the_first_station_reads_one_edge() {
-        let body = crate::link_edge::tests::rods(90.0);
-        let pair = crate::link_edge::tests::a_pair(&body);
-        let stop = Stop::new();
-        let mut budget = Budget::new(1_000_000);
-        let (_, [t0, t1]) = pair.curve(&body).unwrap();
-        let reading = pair
-            .read(&body, 0.5 * (t0 + t1), &mut budget, &stop)
-            .unwrap();
-        let mut reads = |edge: LinkEdge<'_>| {
-            let t = Tracer {
-                edge,
-                ..straight(&body)
-            };
-            let seed = [Point2::new(0.5, 0.1), Point2::new(0.5, -0.1)];
-            let first = t.blend.station_from(0.5, seed).unwrap().near();
-            first_reads(&t, &reading, 0.5, &first, &mut budget, &stop)
-        };
-        let first = pair.named();
-        assert_eq!(reads(first.into()), Ok(()));
-        assert_eq!(reads(pair), Err(TraceError::SeveralEdges { edge: first }));
     }
 
     /// Row `PF6332` (t2 1222fQ): a later span kept because its bound is wider than it is long
