@@ -640,7 +640,8 @@ impl Centres {
             }
             last = by;
         }
-        None
+        // solved too where the rounding, a few parts in 1e16, still fell at the last step
+        (last < 1e-9).then_some(z)
     }
 
     fn moved(&self, z: &Meet, by: &[f64; 5], h: f64) -> Meet {
