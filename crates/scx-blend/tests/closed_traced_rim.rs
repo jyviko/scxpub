@@ -229,6 +229,37 @@ fn a_drilled_shafts_mouth_is_blended_at_the_size_asked_wherever_its_vertex_is() 
     }
 }
 
+/// The hole's seam a hair off the plane through the shaft's axis (row `PF8755`): the section through
+/// the mouth's vertex meets the hole's wall beside the seam, by `d` times the rim's lean there. More
+/// than the zone off (1.6e-5 for 0.3 at 0.01 degrees) and less than the reach two rails' ends are one
+/// within (2e-5 and the run's bound), the seam was ended at that foot: refused `SeamUndecided`,
+/// `FaceWraps` with the seam on the other side, or `EdgeEndOffVertex`. It ends where the rail
+/// crosses it, and the body is the one of a seam elsewhere: the same volume.
+#[test]
+fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere() {
+    let sizes = [
+        (
+            0.02,
+            (0.1, Size::Chamfer(Chamfer::Equal(mm(0.1))), 0.094_222_086),
+        ),
+        (0.01, chamfer(0.866_824_107)),
+        (-0.01, chamfer(0.866_824_107)),
+        (0.01, (0.5, Size::Radius(mm(0.5)), 1.635_978_260)),
+        // within the zone: the seam ends at the foot
+        (0.005, chamfer(0.866_824_107)),
+    ];
+    for (seam, blended) in sizes {
+        let b = drilled(seam);
+        let mouth = rim(&b, radius_is(3.0), radius_is(10.0));
+        assert_eq!((mouth.len(), closed(&b, &mouth)), (1, 1));
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (kind, body) in [("made", &b), ("on nets", &twin)] {
+            let what = format!("seam {seam} {kind}");
+            takes_off(&what, body, &mouth, 18.960_156, blended.clone());
+        }
+    }
+}
+
 /// The shaft's own seam runs through the mouth, 5e-11 off the hole's: on the shaft's net the
 /// section at the start of one of the mouth's two edges runs along the seam (row `PF8352`; refused
 /// `NoSection` before).

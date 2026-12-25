@@ -21086,6 +21086,38 @@ struct Cut {
     t: f64,
     gap: f64,
     proved: bool,
+    /// Whether it crosses a seam that a closed rail's one end is just beside
+    /// ([`EndAtEdge::Beside`], row `PF8755`): its vertex is its own, never the rail's end's.
+    beside_end: bool,
+}
+
+/// How a rail's end stands to an edge at its vertex ([`Insert::crossings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndAtEdge {
+    /// On the edge, which ends at the rail's end.
+    On,
+    /// Within the reach of a seam that a closed rail crosses beside its end, not within the zone:
+    /// the seam ends at the crossing, a vertex apart from the rail's end.
+    Beside,
+    /// Out of the reach.
+    Off,
+}
+
+impl EndAtEdge {
+    /// An end `distance` from an edge, its foot `inside` the edge or past the edge's own end.
+    /// `crossed`: the edge is a seam of the support of a closed rail that leaves it at one end
+    /// only (no cliff). Beside such a seam the end is on it within the zone, not the reach: ended
+    /// at the rail's end from farther off, the seam would miss its vertex, and the rail would
+    /// cross it beside that vertex. An end past the seam's own has no crossing.
+    fn of(distance: f64, inside: bool, crossed: bool, (zone, reach): (f64, f64)) -> Self {
+        if !(distance <= reach) {
+            Self::Off
+        } else if crossed && inside && distance > zone {
+            Self::Beside
+        } else {
+            Self::On
+        }
+    }
 }
 
 /// What [`Insert::crossings`] finds at one end of a rail: the cuts, and whether an edge there
@@ -23314,6 +23346,7 @@ impl Insert<'_> {
                         t: c.t,
                         gap: 0.0,
                         proved: c.owed.is_none(),
+                        beside_end: false,
                     };
                     (cut, c.foot, Some(c.seam), c.owed)
                 }));
@@ -23326,6 +23359,7 @@ impl Insert<'_> {
                             t,
                             gap: 0.0,
                             proved: e.owed.is_none(),
+                            beside_end: false,
                         },
                         seam_exit::At::End(k) => {
                             let hit = SeamHit {
@@ -23358,20 +23392,17 @@ impl Insert<'_> {
                     )?,
                 };
                 let mut inner = Vec::with_capacity(cuts.len());
-                for (Cut { t, gap, proved }, v, seam, owed) in cuts {
+                for (cut, v, seam, owed) in cuts {
+                    let Cut { t, gap, proved, .. } = cut;
                     // a seam's exit inside a rail is no rail end's, however near one
                     // (row PF7074)
-                    let id = if seam.is_some_and(|x| self.exits.of(x, v).is_some()) {
-                        self.exit_vertex(v, r.curve().point(t), r.face())?
-                    } else {
-                        self.vertex_within(
-                            v,
-                            r.curve().point(t),
-                            Some(r.face()),
-                            self.end_reach(chain, f, (j, r), t, is_piece),
-                            None,
-                        )?
-                    };
+                    let exit = seam.is_some_and(|x| self.exits.of(x, v).is_some());
+                    let id = self.cut_vertex(
+                        v,
+                        (r.curve().point(t), r.face()),
+                        exit || cut.beside_end,
+                        self.end_reach(chain, f, (j, r), t, is_piece),
+                    )?;
                     if !proved {
                         self.owe(id, gap, owed.unwrap_or(Owed::RailEnd));
                     }
@@ -25883,18 +25914,24 @@ impl Insert<'_> {
             };
             let over = r.over();
             let stop = self.stop;
+            let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
             // the rail's end meets the edge within reach of the edge itself: a foot past the
             // edge's end is the nearer end's (an end on the seam's vertex read an ulp past it
-            // is on the seam, row PF2471)
-            let mut meets = |t: f64| -> Result<bool, InsertError> {
+            // is on the seam, row PF2471); a closed rail's end beside a seam does not (row PF8755)
+            let within = (self.body.resolution().zone().mm(), self.reach);
+            let mut stands = |t: f64| -> Result<EndAtEdge, InsertError> {
                 let p = r.curve().point(t);
                 let inv = invert_on(&curve, &interval, p, budget, stop)?;
-                Ok(inv
-                    .is_some_and(|inv| curve.foot_within(&interval, p, inv).distance <= self.reach))
+                Ok(inv.map_or(EndAtEdge::Off, |inv| {
+                    let distance = curve.foot_within(&interval, p, inv).distance;
+                    EndAtEdge::of(distance, inv.is_inside(), closed && !both && seam, within)
+                }))
             };
-            if meets(over.min())? || (both && meets(over.max())?) {
+            let start = stands(over.min())?;
+            if start == EndAtEdge::On || (both && stands(over.max())? == EndAtEdge::On) {
                 continue;
             }
+            let beside_end = start == EndAtEdge::Beside;
             let support = self
                 .draft
                 .face(r.face())
@@ -25903,7 +25940,6 @@ impl Insert<'_> {
                 .surface
                 .clone();
             budget.charge(1)?;
-            let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
             if seams_only && !seam {
                 continue;
             }
@@ -25945,7 +25981,12 @@ impl Insert<'_> {
                         let proved = places
                             .as_deref()
                             .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
-                        found.cuts.push(Cut { t, gap, proved });
+                        found.cuts.push(Cut {
+                            t,
+                            gap,
+                            proved,
+                            beside_end: false,
+                        });
                     }
                     continue;
                 }
@@ -25964,7 +26005,12 @@ impl Insert<'_> {
                     let proved = places
                         .as_deref()
                         .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
-                    let cut = Cut { t, gap, proved };
+                    let cut = Cut {
+                        t,
+                        gap,
+                        proved,
+                        beside_end,
+                    };
                     if seams_only {
                         found.seams.push(SeamHit {
                             seam: x,
@@ -26170,7 +26216,12 @@ impl Insert<'_> {
                         far.hits.push(SeamHit {
                             seam: x,
                             key: w,
-                            cut: Some(Cut { t, gap, proved }),
+                            cut: Some(Cut {
+                                t,
+                                gap,
+                                proved,
+                                beside_end: false,
+                            }),
                         });
                         hit = Some(t);
                     }
@@ -28252,6 +28303,22 @@ impl Insert<'_> {
         Ok(id)
     }
 
+    /// The vertex where a rail on `face` is cut at `p`, for old vertex `at`: its `own`, or one
+    /// already made within `reach` of it ([`Self::vertex_within`]).
+    fn cut_vertex(
+        &mut self,
+        at: VertexId,
+        (p, face): (Point3, FaceId),
+        own: bool,
+        reach: Reach,
+    ) -> Result<VertexId, InsertError> {
+        if own {
+            self.exit_vertex(at, p, face)
+        } else {
+            self.vertex_within(at, p, Some(face), reach, None)
+        }
+    }
+
     /// The vertex where a seam ending at old vertex `at` leaves the strip inside a rail on
     /// `face`, at `p`: always its own (row `PF7074`). The insert's reach takes two ends made at one
     /// old vertex for one point; the exit was read against the rail's ends already, and one
@@ -30135,7 +30202,12 @@ impl Insert<'_> {
                     .proved_places(over, &curve, interval, self.reach, self.stop)?;
                 let proved =
                     matches!(places.as_deref(), Some([p]) if p.at[0].contains_value(t, 0.0));
-                cuts.push(Cut { t, gap, proved });
+                cuts.push(Cut {
+                    t,
+                    gap,
+                    proved,
+                    beside_end: false,
+                });
             }
         }
         Ok(cuts)
@@ -42578,6 +42650,69 @@ mod touch_place_tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Row `PF8755`: an end within the reach of a seam and not the zone is beside it only for a
+    /// closed rail that crosses the seam, and only where its foot is on the seam. For any other
+    /// edge, a cliff, or an end past the seam's own, the reach holds.
+    #[test]
+    fn an_end_is_beside_only_a_seam_its_closed_rail_crosses() {
+        use super::EndAtEdge::{self, Beside, Off, On};
+        let of = |d, inside, crossed| EndAtEdge::of(d, inside, crossed, (1e-5, 2e-5));
+        for (d, on_seam) in [(1e-5, On), (1.1e-5, Beside), (2e-5, Beside), (2.1e-5, Off)] {
+            assert_eq!(of(d, true, true), on_seam, "{d}");
+            let by_reach = if d <= 2e-5 { On } else { Off };
+            for (inside, crossed) in [(true, false), (false, false), (false, true)] {
+                assert_eq!(of(d, inside, crossed), by_reach, "{d} {inside} {crossed}");
+            }
+        }
+        assert_eq!(of(f64::NAN, true, true), Off);
+    }
+
+    /// Row `PF8755`: only a cut that says so has a vertex of its own. An ordinary one within the
+    /// reach of the rail's end is that end, and one that coincides with another crossing is that
+    /// crossing's; one at a cut with its own vertex is still the end's, as without that cut.
+    #[test]
+    fn an_ordinary_cut_takes_the_vertex_within_reach() {
+        let (body, rail, _) = plate(0.0, false);
+        let far = body
+            .edges()
+            .find(|e| {
+                let q = [e.start().point(), e.end().point()];
+                q.iter()
+                    .all(|q| (q.x.abs() - 1.0).abs() < 1e-9 && q.y < -0.5)
+            })
+            .unwrap()
+            .id();
+        let asks = [BlendAsk {
+            edges: vec![far],
+            size: crate::Size::Radius(Length::from_mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let tol = body.resolution().approx();
+        let plan = crate::plan::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+        let rolls = OverflowPlan::default();
+        let mut draft = body.edit();
+        let reach = vertex_reach(tol.mm(), 0.0);
+        let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
+        let edge = body.edge(rail).unwrap();
+        let (v, face) = (edge.ends()[0], edge.fins().next().unwrap().face);
+        let p = |x: f64| (Point3::new(5.0 + x * reach, 7.0, 9.0), face);
+        let mut cut = |x: f64, own: bool| ins.cut_vertex(v, p(x), own, Reach::Wide(reach)).unwrap();
+        let end = cut(0.0, false);
+        assert_eq!(cut(0.9, false), end, "within the reach of the end");
+        let own = cut(0.75, true);
+        assert_ne!(own, end, "a cut with its own vertex");
+        assert_eq!(cut(0.75, false), end, "at that cut");
+        let other = cut(10.0, false);
+        assert_ne!(other, end, "out of the reach");
+        assert_eq!(cut(10.0, false), other, "at another crossing");
+        assert_eq!(
+            cut(10.5, false),
+            other,
+            "within the reach of another crossing"
+        );
     }
 
     /// Row `PF8450`: a block 2 long whose back edge `y = 0`, straight, is the rail and whose foot is
