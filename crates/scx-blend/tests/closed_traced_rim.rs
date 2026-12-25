@@ -78,11 +78,11 @@ fn block_past(at: [f64; 3], n: Vec3, x: Vec3) -> Brep {
     })
 }
 
-/// A shaft of radius 10 along x with a blind hole of radius 3 down from its top, the hole's
-/// seam `seam` degrees from the shaft's axis.
-fn drilled(seam: f64) -> Brep {
+/// A shaft of radius 10 along x, its seam toward `x`, with a blind hole of radius 3 down from its
+/// top, the hole's seam `seam` degrees from the shaft's axis.
+fn drilled(seam: f64, x: Vec3) -> Brep {
     let (s, c) = fmath::sin_cos(seam.to_radians());
-    let shaft = cylinder([-20.0, 0.0, 0.0], Vec3::X, -Vec3::Z, 10.0, 40.0);
+    let shaft = cylinder([-20.0, 0.0, 0.0], Vec3::X, x, 10.0, 40.0);
     minus(
         &shaft,
         &cylinder([0.0; 3], Vec3::Z, Vec3::new(c, s, 0.0), 3.0, 20.0),
@@ -199,14 +199,13 @@ fn chamfer(truth: f64) -> (f64, Size, f64) {
 /// round the rim, 18.960156 long: of the sections square to it, each foot 0.3 of arc along its wall,
 /// and for the round of the sections square to the ball's centre curve, each with its moment
 /// times the curve's curvature. One ball for the whole rim takes off 0.659922 for the chamfer.
-/// With the seam at 37 the shaft is asked on its NURBS image too (the hole's wall, its loops past
-/// one turn, has none). With the seam at 0 the chamfer on that image is still refused
-/// (row `PF8352`: `NoSection` at the rim's vertex, half a turn from the shaft's seam), so it is not
-/// asked here.
+/// The shaft is asked on its NURBS image too (the hole's wall, its loops past one turn, has none).
+/// With the seam at 0 the rim's vertex is on a knot line of that image, half a turn from its seam,
+/// and the section there runs along the line (row `PF8352`).
 #[test]
 fn a_drilled_shafts_mouth_is_blended_at_the_size_asked_wherever_its_vertex_is() {
     for seam in [0.0, 37.0] {
-        let b = drilled(seam);
+        let b = drilled(seam, -Vec3::Z);
         let mouth = rim(&b, radius_is(3.0), radius_is(10.0));
         assert_eq!((mouth.len(), closed(&b, &mouth)), (1, 1));
         let what = format!("seam {seam}");
@@ -216,20 +215,30 @@ fn a_drilled_shafts_mouth_is_blended_at_the_size_asked_wherever_its_vertex_is() 
         ];
         for blended in blends {
             takes_off(&what, &b, &mouth, 18.960_156, blended.clone());
-            if seam != 0.0 {
-                let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-                let nets = rim(&twin, |s| matches!(s, Surface::Nurbs(_)), radius_is(3.0));
-                assert!(nets.contains(&mouth[0]), "the shaft is no net");
-                takes_off(
-                    &format!("{what} on nets"),
-                    &twin,
-                    &mouth,
-                    18.960_156,
-                    blended,
-                );
-            }
+            let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            let nets = rim(&twin, |s| matches!(s, Surface::Nurbs(_)), radius_is(3.0));
+            assert!(nets.contains(&mouth[0]), "the shaft is no net");
+            takes_off(
+                &format!("{what} on nets"),
+                &twin,
+                &mouth,
+                18.960_156,
+                blended,
+            );
         }
     }
+}
+
+/// The shaft's own seam runs through the mouth, 5e-11 off the hole's: on the shaft's net the
+/// section at the start of one of the mouth's two edges runs along the seam (row `PF8352`; refused
+/// `NoSection` before).
+#[test]
+fn a_mouth_on_the_shafts_own_seam_is_chamfered_on_its_net() {
+    let b = drilled(1e-9, Vec3::Z);
+    let mouth = rim(&b, radius_is(3.0), radius_is(10.0));
+    assert_eq!(mouth.len(), 2);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    takes_off("on nets", &twin, &mouth, 18.960_156, chamfer(0.866_824_107));
 }
 
 /// A plane cuts a ring in two rims, each 78.608154 long, their walls 36 to 144 degrees apart. The

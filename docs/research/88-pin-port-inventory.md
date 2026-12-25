@@ -164002,3 +164002,37 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
 - sampled: none. retries: none. slow-downs: a ledge whose cap is not proved takes the crease trim, a Boolean. pin-shape: `Follow`. splits: none.
 - Cost, building the shape, a round of 9, the full check and a mesh together (instructions:u, release, Prove): a block on a log 0.20G under
   `Tangent`, 6.26G under `Follow`.
+## PF8352 as built (2026-12-25): a held chamfer's section that runs along a knot line
+- **Case.** A shaft of radius 10 with a crosswise hole of radius 3, its seam at 0 degrees, the shaft held as a net; the mouth
+  chamfered. Refused `NoSection` at the mouth's vertex, for every size, under Prove and Sample. With the shaft's own seam through
+  the mouth and the hole's 1e-9 degrees off it, refused the same way.
+- **Cause.** The section runs along a knot line of the net, the station's plane a rounding off it. The rate across the line has
+  one sign, so `cover::stretch` asked for the one place the plane meets the line, and there is none to find.
+- **Cure.** The crossing is solved for first (`cover::Graph::crossing`). In the box that holds the section the plane's distance
+  goes one way along the line, so the line's piece in the box brackets the one meeting there can be. Only a point surely on one side
+  of the plane, by its enclosure, shrinks the bracket, and one with no enclosure never does; Newton's steps say where to ask. A bracket no longer in space than 1e-9 mm is
+  the crossing (`Met::At`). A longer one, where the points are not known well enough, is `Met::Near`, with how far off the crossing
+  may be along the chord; it is a cut only if the section runs along the line over that part: its velocity across, enclosed, times
+  the part is no more than 1e-9 mm (`cover::runs_along`). Else the stretch is halved, and at the shortest the section does not read.
+- **A distance of zero is not enough:** at 1536 mm from the origin a point 7.6e-6 mm from the crossing reads as on the plane (t2
+  1285W; `a_point_that_reads_as_on_the_plane_is_no_crossing_located`).
+- **Nearness to the plane is not enough** either: Newton along the line may go to and fro and stop 6.1e-11 mm off the plane,
+  0.89 mm from the crossing (t2 1282Z; `a_crossing_is_located_along_its_line_or_not_given`).
+- **Nearness of an end is not enough,** in the parameter or in space. On a net whose parameters are 2^-35 wide a whole rib lies
+  within a rounding of the start (t2 1277O: 1 mm read for 1.396112823;
+  `a_rib_within_a_rounding_of_the_start_is_part_of_the_section`). A section may start 6.5e-11 mm beside a line and cross it 0.99
+  mm on (t2 1279K: 1.018823748 mm long, not read before; `a_line_crossed_far_from_the_end_beside_it_is_crossed_there`). A section whose
+  rate has no one sign is held to run along a line (`cover::along`) only where both ends are beside it in space too.
+- **Sides.** A section along a line is read on the span above it. Its length is the same from either side, on a crease too
+  (`a_section_along_a_crease_reads_alike_from_both_sides`).
+- **Truth** by an integral of the sections square to the rim: 0.094222086, 0.866824107 and 10.360511596 mm3 for chamfers of 0.1,
+  0.3 and 1. The cured bodies are within 5.8e-8 of them.
+- **Neighbours.** Hole seam 0, 1e-9, 0.01, 45 and 180 degrees; shaft seam 0, 45, 90, 174.26 and 180 degrees from its underside; the
+  shaft as made and as a net; chamfers 0.1, 0.3, 1 and a round of 0.5; Prove and Sample: 400 bodies. The base builds 367; this row
+  379, each solid, checked clean and within the zone's bound of its integral. None is lost. The other 21 all have the hole's seam
+  at 0.01 degrees, are refused on the shaft as made too, and have another cause: `SeamUndecided` for the chamfer of 0.3,
+  `EdgeEndOffVertex` for the round of 0.5 under Prove (2.24e-5 where 2e-5 is allowed).
+- sampled: no new site (`Owed::ChamferAlong` as before). retries: none. slow-downs: each crossing takes a few enclosed
+  points and one enclosure of the partials more. One section of a bent sheet, before (Newton alone) and after: 2 spans 7.3 to 9.5 us
+  along a line, 7.5 to 11.9 aslant; 8 spans 17.0 to 26.6 and 24.2 to 55.7. Timed on two runners, the second 1.18 times as slow on
+  a sheet of one span, where nothing changed: 1.1 to 2 times. No pin function was ported.
