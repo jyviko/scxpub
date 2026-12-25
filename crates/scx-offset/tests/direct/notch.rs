@@ -7,8 +7,10 @@ use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Proofs;
 use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
+use std::f64::consts::FRAC_PI_2;
 
 /// A corner along Z at the origin less a unit round about (-1, -1): the round opens to a cone
 /// of 45 degrees over the last `d` below `top`, as wide there as `1 + d`.
@@ -396,6 +398,13 @@ fn on_nets_by(b: &Brep, past: impl Fn(FaceId) -> f64, cx: &Cx<'_>) -> Brep {
     {
         let over = f.uv_box().unwrap();
         let (u, v) = (over.x_interval(), over.y_interval());
+        // A box that starts a hair before a quarter turn (1.8e-11 under Sample) gives the net a
+        // knot that near its end, and a net like that cannot be extended.
+        let turn = |x: f64| {
+            let k = (x / FRAC_PI_2).round() * FRAC_PI_2;
+            if (k - x).abs() < 1e-9 { k } else { x }
+        };
+        let u = Extent1d::new(turn(u.min()), turn(u.max())).unwrap();
         let past = past(f.id());
         let (a, h) = (u.length() * past, v.length() * past);
         let over =
