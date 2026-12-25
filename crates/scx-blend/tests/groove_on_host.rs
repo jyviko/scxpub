@@ -1263,7 +1263,7 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
 /// bevels: that stretch integrated over the section, each bevel the chord between its D59 feet
 /// (`rod_union.py` of the case lab's `tests/data/chamfer_wrap`, good to 1e-4). The untilted ones
 /// agree with the mirror plane's trim, `wrap_truth.py`, to that.
-const RODS: [(f64, [f64; 2], f64, f64, f64); 12] = [
+const RODS: [(f64, [f64; 2], f64, f64, f64); 16] = [
     (8.0, [45.0; 2], 0.0, 0.3, 25_105.411_038),
     (8.0, [45.0; 2], 15.0, 0.3, 25_104.454_810),
     (6.15, [5.0; 2], 0.0, 1.2, 25_082.417_399),
@@ -1275,14 +1275,19 @@ const RODS: [(f64, [f64; 2], f64, f64, f64); 12] = [
     (6.0, [5.0; 2], 5.0, 1.5, 25_053.648_425),
     (6.0, [5.0; 2], 20.0, 1.2, 25_080.293_669),
     (6.0, [5.0; 2], 20.0, 1.5, 25_053.643_497),
-    // the left wall square to the rod, and two leans on a turned slit
-    (7.0, [0.0, 30.0], 0.0, 1.0, 25_094.615_707),
+    // two leans, the bevels meeting: the blend's own mitre
+    (7.0, [5.0, 30.0], 0.0, 1.0, 25_091.886_283),
+    (7.0, [30.0, 5.0], 0.0, 1.0, 25_091.886_283),
     (7.0, [5.0, 30.0], 10.0, 1.0, 25_091.389_341),
+    // and running round, the last beside a wall square to the rod
+    (6.0, [5.0, 10.0], 0.0, 2.4, 24_943.668_652),
+    (6.0, [5.0, 10.0], 10.0, 2.4, 24_943.935_943),
+    (6.0, [0.0, 10.0], 0.0, 1.6, 25_042.411_199),
 ];
 
 /// Each of [`RODS`] cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
-/// run round just where they do, where the two rims' lowest points are within `2 s` of each other: on the plain slit past
-/// `s* = (10 + zA) tan(half)`.
+/// run round just where they do, where the rims are nowhere over `2 s` apart: on the plain slit
+/// past `s* = (10 + zA) tan(half)`.
 fn rods_at_option_f(proofs: Proofs) {
     let mut off = Vec::new();
     for (z_a, leans, tilt, s, want) in RODS {

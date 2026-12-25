@@ -37,6 +37,9 @@
 //! ([`plain_rod`]) and what they take is then taken off the part ([`Slit::less`], row `PF7999`).
 //! Where that would cut in under something standing on the rod, it is refused by name.
 //!
+//! A rod's slit whose walls lean by two angles stays with the blend while its bevels stop at each
+//! other ([`mitre_stops_them`]): its mitre is right there, and the union refuses single sizes.
+//!
 //! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
 //! through the union ([`scx_brep::Changes::reunite`]).
 //!
@@ -146,9 +149,13 @@ pub(super) fn option_f(
     let ends = match &host {
         Surface::Cylinder(c) => {
             // (the root is a chord inside the cylinder, in the material: the host is a rod, no bore)
-            let long = crate::rim_cone::one_distance(asks, opts)
-                .and_then(|s| rod_ends(c, t0, [a0, a1], s));
-            let Some(long) = long else {
+            let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+                return Ok(None);
+            };
+            if mitre_stops_them(c, t0, [a0, a1], s, zone) {
+                return Ok(None);
+            }
+            let Some(long) = rod_ends(c, t0, [a0, a1], s) else {
                 return Ok(None);
             };
             Some((c, long))
@@ -625,6 +632,32 @@ impl Slit<'_> {
     }
 }
 
+/// Whether the slit of the planes through `at` square to `axes` in the rod `c` is the blend's: its
+/// walls lean on the rod by two angles, and bevels `s` wide stop at each other, which the blend's
+/// own mitre at the tips makes option F (row `PF7999`, measured on nine sizes). The union of the
+/// two parts refuses single sizes of such a slit. Walls of one lean are option F's at every size,
+/// as are bevels that run round, which no mitre at the tips makes.
+///
+/// Along the axis the walls stand `|w . (p - at)|` apart at a point `p` of the section, `w` the
+/// difference of their normals each over its part along the axis; the bevels run round where the
+/// widest of that on the groove's side is not over `2 s`.
+fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64) -> bool {
+    let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
+    let from = c.frame().origin() - at;
+    let to_axis = from - z * from.dot(z);
+    let [a0, a1] = axes;
+    let [up0, up1] = axes.map(|n| n.dot(z));
+    if (up0.abs() - up1.abs()).abs() * (r + to_axis.length()) <= zone {
+        return false;
+    }
+    let mut w = a0 * (1.0 / up0) - a1 * (1.0 / up1);
+    // towards the groove's air, off both walls' material
+    if w.dot(a0 + a1) > 0.0 {
+        w = -w;
+    }
+    to_axis.dot(w) + r * w.length() > 2.0 * s
+}
+
 /// How far along its axis from its frame's origin the rod `c` runs to hold every wall's whole
 /// rim, a chamfer `s` past it and its own radius more: the walls are the planes through `at` square
 /// to `axes`, each of which leaves the rod within `r h / up` of where it meets the axis, `up` and
@@ -944,8 +977,11 @@ fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: 
     made.iter().all(|m| {
         held(m)
             || m.blend.rolled().is_some_and(|b| {
-                let Size::Offsets(r) = b.size() else {
-                    return false;
+                // (a ball's centre is off both faces by its radius: a wall square to the rod)
+                let r = match b.size() {
+                    Size::Offsets(r) => *r,
+                    Size::Constant(r) => [*r; 2],
+                    _ => return false,
                 };
                 let [mut on_wall, mut on_host] = r.map(Length::mm);
                 if b.supports()[0].surface() == host {
