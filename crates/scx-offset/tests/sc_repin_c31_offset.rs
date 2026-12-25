@@ -8,12 +8,13 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, Edge, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, Section, loft};
 use scx_num::fmath::{acos, asin, cos, sin, tan};
 use scx_num::frame::Sense;
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 use crate::sc_b12::{
     at, block, circle, counts, cut, cylinder, extrude_in, extrude_xy, fillet, frame, offset_at, p2,
@@ -202,54 +203,6 @@ fn a_link_s_side_moves_between_its_round_ends() {
     none(&bad);
 }
 
-/// The same move on the link of 12 and 5 with the edges where its sides touch the large round cut in
-/// two half way up, and each side's loop begun with the lower piece or the upper: a body that
-/// differs in nothing but where its edges end.
-#[test]
-fn a_link_s_side_moves_alike_with_its_edges_cut_in_two() {
-    let (a, b, l, d) = (12.0, 5.0, 30.0, 1.5);
-    let [p, q] = link_side(a, b, l);
-    let part = link(a, b, l);
-    let length = sqrt(l * l - (a - b) * (a - b));
-    let want = vol(&part) - 8.0 * (length * d + half_segment(a, d) + half_segment(b, d));
-    let on = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, 4.0];
-    let mut bad = Vec::new();
-    for upper in [[false, false], [false, true], [true, false], [true, true]] {
-        let mut draft = part.edit();
-        for (y, up) in [(p[1], upper[0]), (-p[1], upper[1])] {
-            let e = part
-                .edges()
-                .find(|e| {
-                    [e.start(), e.end()].iter().all(|v| {
-                        let v = v.point();
-                        (v.x - p[0]).abs() < 1e-9 && (v.y - y).abs() < 1e-9
-                    })
-                })
-                .unwrap();
-            let EdgeShape::Curve { interval, .. } = e.shape() else {
-                panic!("a curve");
-            };
-            let (_, rest) = draft.split_edge(e.id(), interval.mid()).unwrap();
-            let rises = e.end().point().z > e.start().point().z;
-            let first: EdgeId = if rises == up { rest } else { e.id() };
-            for n in e.fins() {
-                draft.edit_face(n.face, |r| {
-                    for lp in &mut r.loops {
-                        if let Some(i) = lp.uses.iter().position(|u| u.edge == first) {
-                            lp.uses.rotate_left(i);
-                        }
-                    }
-                });
-            }
-        }
-        let cut = draft.finish(&Document::default()).unwrap().0;
-        if let Some(e) = moved(&cut, on, -d, want, Some(6)) {
-            bad.push(format!("{upper:?}: {e}"));
-        }
-    }
-    none(&bad);
-}
-
 /// A lug 8 thick, its sides at `h` to its axis, its round tip `r` about a point `l` from the flat
 /// base, with one side moved in by `d`: its volume where the tip stays (less the strip along the
 /// side, cut slanting at the base, and half the round's segment), and where it follows (the
@@ -405,6 +358,76 @@ fn a_hole_at_a_link_s_large_end_does_not_move_its_small_end() {
     assert_eq!(wrong(&last, vol(&last), 1e-9), None);
     assert_eq!(wrong(&first, vol(&last), 1e-9), None);
     assert_eq!(counts(&first), counts(&last));
+}
+
+/// The same drilled link with its upright edges cut in two half way up: the side's with the hole, the
+/// hole's with the large round and the other side's with it, each loop begun with the lower piece or
+/// the upper. The body is the same, so the side moves to the same body.
+#[test]
+fn a_drilled_link_s_side_moves_alike_with_its_edges_cut_in_two() {
+    let (a, b, l, d) = (8.584, 2.458, 43.118, 0.272);
+    let bore = 0.15 * a;
+    let [p, q] = link_side(a, b, l);
+    let on = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, 4.0];
+    let hole = cylinder([0.0, a, -1.0], UP, bore, 10.0);
+    let part = cut(&link(a, b, l), &hole);
+    let want = vol(&cut(
+        &offset_at(&link(a, b, l), &[(on, -d)]).unwrap(),
+        &hole,
+    ));
+    // a cylinder's radius, a plane's none, smaller first
+    let between = |e: Edge<'_>| {
+        let mut of: Vec<f64> = e
+            .fins()
+            .map(|n| match part.face(n.face).unwrap().surface() {
+                Surface::Cylinder(c) => c.radius().mm(),
+                _ => 0.0,
+            })
+            .collect();
+        of.sort_by(f64::total_cmp);
+        of
+    };
+    let rise = |e: Edge<'_>| e.end().point().z - e.start().point().z;
+    let mut bad = Vec::new();
+    for order in 0..8 {
+        let mut draft = part.edit();
+        for (bit, pair) in [(1, [0.0, bore]), (2, [bore, a]), (4, [0.0, a])] {
+            let found: Vec<Edge<'_>> = part
+                .edges()
+                .filter(|&e| {
+                    let of = between(e);
+                    rise(e).abs() > 7.9 && (0..2).all(|i| (of[i] - pair[i]).abs() < 1e-9)
+                })
+                .collect();
+            let [e] = found[..] else {
+                panic!("{} edges between {pair:?}", found.len());
+            };
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("a curve");
+            };
+            let (_, rest) = draft.split_edge(e.id(), interval.mid()).unwrap();
+            let upper = order & bit != 0;
+            let first = if (rise(e) > 0.0) == upper {
+                rest
+            } else {
+                e.id()
+            };
+            for n in e.fins() {
+                draft.edit_face(n.face, |r| {
+                    for lp in &mut r.loops {
+                        if let Some(i) = lp.uses.iter().position(|u| u.edge == first) {
+                            lp.uses.rotate_left(i);
+                        }
+                    }
+                });
+            }
+        }
+        let split = draft.finish(&Document::default()).unwrap().0;
+        if let Some(e) = moved(&split, on, -d, want, Some(counts(&part)[0])) {
+            bad.push(format!("order {order}: {e}"));
+        }
+    }
+    none(&bad);
 }
 
 /// What a round of 2 lays over a pin 0.4 in radius whose middle is `off` from the wall, up to
