@@ -362,7 +362,7 @@ fn used_up(
                 (d, [*reach.start(), *reach.end()]),
             ];
             if !told_within(
-                [tracer.edge, e.id()],
+                [tracer.edge.named(), e.id()],
                 curve,
                 *interval,
                 middle,

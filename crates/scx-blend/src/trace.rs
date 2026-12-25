@@ -4592,7 +4592,7 @@ fn off_over_smooth(
         return Ok(false);
     };
     match edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)? {
-        Some(x) if x != ask.e => crate::chain::smooth_seam(ask.body, x, budget, ask.stop),
+        Some(x) if !ask.e.covers(x) => crate::chain::smooth_seam(ask.body, x, budget, ask.stop),
         _ => Ok(false),
     }
 }
