@@ -466,7 +466,10 @@ fn strip_error(
         if let Some(gap) = proved_gap(surface, p, strip.edge, aim, RECORD_POINTS, meter)? {
             if gap.most <= wide {
                 proved = true;
-            } else if gap.least > wide {
+            } else if gap.least > wide || gap.most * length <= asked {
+                // a proved bound past the record: the gap is wider than that, or the bound is so
+                // narrow that the whole strip is within what is asked (a record of zero, whose gap
+                // is its points' rounding)
                 (wide, proved) = (gap.most, true);
             }
         }

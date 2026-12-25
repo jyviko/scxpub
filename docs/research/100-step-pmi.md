@@ -304,7 +304,8 @@ validation property` on the element itself, one `REPRESENTATION` of:
 Each figure is written only where the integrator's own estimate is within the accuracy asked
 (`WriteOptions::validation`), as the part's volume and area are; otherwise it is left out and
 listed in `Written::omitted` as `Omitted::Affected { record, error }`, the record's other figures
-still written. A face integrated by scx's own retry (PF1222) is noted in `Written::pmi_owed`.
+still written. An area whose error counts gaps that are only sampled is written, and the file's `not
+certified: sampled figure_gaps` line counts it (PF8739). A face integrated by scx's own retry (PF1222) is noted in `Written::pmi_owed`.
 `pmi::elements::stated(&Exchange)` reads the three figures back, in millimetres, for a caller to
 check against the bodies it built.
 

@@ -151,7 +151,8 @@ pub struct Mass {
     /// Whether every gap between a face's trims and its edges that [`Mass::error`] allows for is
     /// proved no wider than it is taken for. False where one rests on a record nobody proved (a body
     /// made under [`Proofs::Sample`](scx_num::cert::Proofs::Sample), an imported file's stated
-    /// accuracy) and measuring had no cause to prove it, or on one that a sample contradicts and no
+    /// accuracy) and that a short search did not prove (row PF8739; a volume alone,
+    /// [`volume`](crate::volume), does not search), or on one that a sample contradicts and no
     /// search bounded: the error then counts the widest gap recorded or seen, and is no bound for
     /// one wider in between. True for a body with no recorded gap.
     pub gaps_proved: bool,
