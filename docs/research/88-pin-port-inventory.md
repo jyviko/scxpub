@@ -163426,3 +163426,18 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8635 as built (12-25)
+
+A blend of a closed edge that runs past the rim of the next face (the case lab's `slanted_cut` at h 12, t 0.575 to 0.597: the slanted cut's ellipse, blended past the base's circular rim). The route is the pin's `trim_at_creases`, ported before as `crease_sheet::sheet_trim`; three steps of it refused:
+
+- `crease_sheet::written`: a chain of one closed edge made no ring. Its one piece was dropped as of no length (it ends where it starts), and its loop could not be put in order by its vertices (each rail comes back to its own). Now `ring_order`.
+- `imprint_curves/uv.rs`: the base cuts the band in an arc that ends on the base's rim along it, at both ends. `shared_end` proved only curves that leave a shared end to opposite sides. `bends_apart` proves on a plane that two that leave it the same way part for good, from their enclosed second derivatives, cell by cell; the stretch before is a touch under four coincidences wide. Nothing is sampled there.
+- `trace/sections.rs`: a held chamfer's sections were started at the last section's feet, a sixteenth of the rim away, and Newton found the mirror root. They start on the traced rails, and past a rail's end at the last feet moved as the edge moves on its support.
+
+Volumes against integrals outside either kernel, Sample: rounds 11211.688680 (r 2, t 0.575; truth 11211.68868), 11214.021547 (r 1, t 0.5875; 11214.02155; the pin refuses), 11205.508158 (r 0.5, t 0.59375; 11205.50816); chamfers in docs/12 `equal-chamfer-distance-held-at-one-station`. Prove run at the first two rounds (clean) and at the chamfer of 2 (owes `ChamferAlong`): the same volumes.
+
+Not built, refused as before: the NURBS images; a round whose arc on the base ends a hair past the wall's seam (seam at 95 and 95.1 degrees and at 85, the arc's end at 95.17 and its mirror, r 2: the rim's piece between the two, 0.06 mm, lies whole within the touch; the other angles tried from 60 to 180 build); t = 0.6 (row PF8636).
+
+- retries: none.
+- slow-downs: the blend adds two inversions a foot past a held rail's end. The lab call takes 48 and 53 s at r 0.5, t 0.59375 and 0.595, 1 s at t 0.592 where the round stays on the wall; by a profile at 0.59375 the time is the Full check's face-crossing search (`scx_check::cross`), not the blend (about 1 percent).

@@ -287,7 +287,8 @@ fn a_round_of_a_slanted_rim_runs_past_the_base_s_rim() {
                 r,
                 &Settings::new().with_proofs(proofs),
             );
-            assert_eq!(done.faces().count(), body.faces().count() + 1);
+            // the round, and the wall in two: it is no ring any more, so its seam divides it
+            assert_eq!(done.faces().count(), body.faces().count() + 2);
             let got = scx_mass::volume(
                 &done,
                 RelAccuracy::new(1e-10).unwrap(),

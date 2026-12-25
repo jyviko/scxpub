@@ -356,6 +356,8 @@ scx slanted_cut flat_left_rim_round_4_5
 scx slanted_cut flat_left_round_12
 scx slanted_cut flat_left_round_3_5
 scx slanted_cut flat_left_round_8
+scx slanted_cut past_base_rim_chamfer_2
+scx slanted_cut past_base_rim_round_1
 scx slit_in_block blind_end_knife
 scx slit_in_block blind_run_off
 scx slit_in_block blind_run_off_prove

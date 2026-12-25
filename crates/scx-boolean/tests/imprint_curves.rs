@@ -1110,10 +1110,12 @@ fn an_arc_tangent_to_a_rim_at_both_ends_cuts_a_lune_from_its_cap() {
     // `middle` 0 leaves the wall's seam between the ends, a vertex of the rim there
     for (middle, back) in [(2.0, 0.7), (0.0, 0.7), (2.0, 0.95)] {
         let rim = |t: f64, z: f64| [fmath::cos(middle + t), fmath::sin(middle + t), z];
-        let split = run(&can, wall, &[-a, a].map(|t| line(rim(t, 0.0), rim(t, 1.0))))
-            .unwrap()
-            .done
-            .body;
+        let up = |t: f64| {
+            let [p, q] = [rim(t, 0.0), rim(t, 1.0)].map(|[x, y, z]| Point3::new(x, y, z));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            Cut::over(Curve::Line(Line::through(p, q).unwrap()), over)
+        };
+        let split = run(&can, wall, &[up(-a), up(a)]).unwrap().done.body;
         // the cubic nearest the rim has handles 4/3 tan(a/2): shorter ones bend off it inside
         let h = back * 4.0 / 3.0 * fmath::tan(0.5 * a);
         let handle = |t: f64, way: f64| {
