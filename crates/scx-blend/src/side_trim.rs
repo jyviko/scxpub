@@ -21,7 +21,7 @@ use scx_num::budget::Budget;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::carry_on::concave_edge;
-use crate::corner::Cap;
+use crate::corner::{Cap, FLUSH};
 use crate::flat::{Flats, line_of};
 use crate::round_into_wall::{Reached, leaving};
 use crate::{BlendAsk, InsertError, Size, opening};
@@ -35,36 +35,112 @@ pub(crate) struct Covering {
     plane: (Point3, Vec3),
 }
 
-/// The edge of `side` after `pick` at its end `v`, where its line, read on through the edges that
+/// What the edge of a picked edge's face past the pick's end tells of the pick's own stations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    /// It runs back over the picked edge.
+    Over(EdgeId),
+    /// It covers no station of the edge: it leaves square to it or past its end.
+    Clear,
+    /// It is no line, or the walls after its first turn run back over the edge.
+    Unread,
+}
+
+/// The edge of `side` after `pick` at its end `v`, by whether its line, read on through the edges that
 /// carry it on (a wall parted in two covers what the whole one does), runs back over the picked edge,
-/// the unit way `back` from its end, by more than `zone`. `None` where it does not, or is no line.
-fn foot_over(
+/// the unit way `back` from its end, by more than `zone`.
+fn foot_past(
     body: &Brep,
     (side, pick, v): (FaceId, EdgeId, VertexId),
     back: Vec3,
     (zone, tol): (f64, f64),
-) -> Option<EdgeId> {
+) -> Option<Foot> {
     let (uses, at) = opening::ring_of(body, side, pick)?;
     let n = uses.len();
     let on = uses.get(at)?.1[1] == v;
     let from = body.vertex(v)?.point();
-    // the edge `k` on from the pick, and its far end from the pick's
+    // the edge `k` on from the pick, the end it is come to at, and its far end from the pick's
     let step = |k: usize| {
         let &(e, [a, b]) = uses.get((if on { at + k } else { at + n - k }) % n)?;
-        Some((e, body.vertex(if on { b } else { a })?.point() - from))
+        let (near, far) = if on { (a, b) } else { (b, a) };
+        Some((e, near, body.vertex(far)?.point() - from))
     };
-    let (foot, first) = step(1)?;
+    let (foot, _, first) = step(1)?;
     let along = Vec3::from(first.normalized()?);
+    let mut turned = false;
     for k in 1..n {
-        let (e, far) = step(k)?;
-        if !straight(body, e, tol) || far.cross(along).length() > tol {
-            return None;
+        let (e, near, far) = step(k)?;
+        turned |= !straight(body, e, tol) || far.cross(along).length() > tol;
+        if !turned {
+            if far.dot(back) > zone {
+                return Some(Foot::Over(foot));
+            }
+            continue;
         }
-        if far.dot(back) > zone {
-            return Some(foot);
+        // (a foot that is no line can curve back over the edge, and the face narrow there, wall or none)
+        if k == 1 {
+            return Some(Foot::Unread);
+        }
+        // no wall stands on the face over a convex edge, and none is read on past one
+        if convex(body, e, near) {
+            return Some(Foot::Clear);
+        }
+        if !straight(body, e, tol) || far.dot(back) > zone {
+            return Some(Foot::Unread);
         }
     }
-    None
+    Some(Foot::Clear)
+}
+
+/// Whether the edge `e` is proved convex at its end `v`.
+fn convex(body: &Brep, e: EdgeId, v: VertexId) -> bool {
+    matches!(
+        scx_bodyq::convex_at(body, e, v, FLUSH),
+        Ok(scx_bodyq::Convexity::Convex)
+    )
+}
+
+/// Whether no wall beside the straight picked edge covers a station of it from its end `v`: the walls'
+/// feet there leave square to the edge or past its end. Such an end is the end of the whole section
+/// (row `PF8833`), at every size: the wall past it is carried on over nothing. `false` too where a foot is
+/// not read.
+pub(crate) fn clear(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
+    body.edge(pick)
+        .is_some_and(|e| e.fins().all(|f| clear_on(body, (f.face, pick, v))))
+}
+
+/// [`clear`] of the walls on the pick's face `side` alone.
+fn clear_on(body: &Brep, (side, pick, v): (FaceId, EdgeId, VertexId)) -> bool {
+    let (tol, zone) = (
+        body.resolution().approx().mm(),
+        body.resolution().zone().mm(),
+    );
+    leaving(body, pick, v).is_some_and(|back| {
+        straight(body, pick, tol)
+            && foot_past(body, (side, pick, v), back, (zone, tol)) == Some(Foot::Clear)
+    })
+}
+
+/// Whether the walls over `feet` on `side` meet the edges `picks` of that face only at ends where the edge
+/// runs on smoothly into another and no wall covers a station of it ([`clear`]): they hold nothing
+/// of those blends, which end there on their whole section. `false` where they meet none of them.
+pub(crate) fn past_the_ends(body: &Brep, side: FaceId, feet: &[EdgeId], picks: &[EdgeId]) -> bool {
+    let mut met = false;
+    for &pick in picks {
+        for v in body.edge(pick).into_iter().flat_map(scx_brep::Edge::ends) {
+            let Some(x) = body.vertex(v) else {
+                continue;
+            };
+            if !x.edges().any(|e| feet.contains(&e.id())) {
+                continue;
+            }
+            met = true;
+            if !(runs_on(body, pick, v) && clear_on(body, (side, pick, v))) {
+                return false;
+            }
+        }
+    }
+    met
 }
 
 /// Whether the edge `e` is a line, to `tol`.
@@ -108,7 +184,7 @@ pub(crate) fn covering(
     let mut flats = Flats::default();
     for side in edge.fins().map(|f| f.face) {
         // (no bend is read before a foot is seen to run back over the edge)
-        let Some(foot) = foot_over(body, (side, pick, v), back, (zone, tol)) else {
+        let Some(Foot::Over(foot)) = foot_past(body, (side, pick, v), back, (zone, tol)) else {
             continue;
         };
         if concave_edge(body, pick, size, budget, cx)? != Some(false) {

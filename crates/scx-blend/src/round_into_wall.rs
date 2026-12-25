@@ -1942,6 +1942,13 @@ fn plan(
                     continue;
                 }
                 let feet: Vec<EdgeId> = run.iter().map(|&(g, _)| g).collect();
+                // walls that start where a pick ends and cover none of it hold nothing of its blend: carried
+                // on through the face they would hold nearly all of it (row PF8833)
+                if !judged.iter().any(|r| r.side == f && feet.contains(&r.foot))
+                    && crate::side_trim::past_the_ends(body, f, &feet, &on_face)
+                {
+                    continue;
+                }
                 if near_run(body, &feet, &on_face, cx)? > REACH * size {
                     continue;
                 }

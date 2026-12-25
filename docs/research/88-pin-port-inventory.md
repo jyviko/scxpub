@@ -165875,6 +165875,30 @@ Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are 
   `sliver_passed_over`. A failed read: `past_opening::tests::an_unread_edge_does_not_clear_an_unpicked_piece`.
 - slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
   one End's read; on the route, a containment read of the edges to be blended per unpicked edge beside the rim. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.
+
+## PF8833 as built (12-25, area-lab-side-trim-5): a chamfer as wide as its face, beside a side that turns out
+
+A prism 20 high, its top 10 wide beside an edge 10 long, the side past the edge's end turned out by 0.1 over 5: a
+chamfer of 10 took 9.9333 for 500, and so at a millionth either side; the full check clean, nothing said.
+
+- **Causes.** At full width the plan has no crossing to cap the smooth end by, and only a ball round went to the crease
+  trim there: the chamfer was refused at the corner. The later route into a wall then took the turned side for a wall
+  leaning over the face (PF6516) and carried it on through the part.
+- **Fix.** One reading, `side_trim`'s `foot_past`: does the foot past the edge's end cover a station of the edge (PF8917's
+  rule, t2 1284G)? Where it covers none and the edge runs on smoothly, that wall is no column of `round_into_wall`'s
+  plan (`past_the_ends`), and a chamfer ends on its section at the vertex by the crease trim, as a round does (`clear`,
+  in `corner.rs`). It does not ask how wide the face is, so the sizes either side of full width take the same way.
+- A foot whose later walls turn back over the edge is not read, and its end is as before.
+- **Not cured: a side that starts as a curve past the edge's end** (an arc of 30, the edge 10 long). Its foot is not read:
+  turned out by 5 or 30 degrees 9.9 is right, 10 and 11 are refused (`AtSmooth`, `TooLarge`; 11 took 953.1 and 891.8 for 600
+  until PF9226); turned in by 5, 5 takes 186.1 for 125 and 10 takes 768.4 for 500, clean, nothing said.
+- **Table** (prisms with the side turned by -0.5 to 0.5, a box, steps, far faces leaning and bent; 9.9 to 15; planes and
+  nets; Prove and Sample; 3360 chamfers): 265 wrong and 1285 refused on the base are right, none wrong, none lost.
+- **Open.** Nets at exactly 10 where both faces are used up at once are refused (`CapShort`, `Crossing`), with no lean too.
+- pin: d917cbe37f is right at 10 and wrong past it (docs/12 `chamfer-wider-than-its-face-beside-a-turned-side`).
+- Tests: scx-blend `side_trim`, volumes in closed form.
+- sampled: none new. retries: none new.
+
 ## PF8876 as built (2026-12-25)
 
 A round or a chamfer as wide as a column's side, beside a shelf that slopes and runs on into a tangent

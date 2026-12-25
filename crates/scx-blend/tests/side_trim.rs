@@ -13,9 +13,12 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{Chamfer, InsertError, Size};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, Rho, Section, SmoothOrder};
@@ -23,8 +26,8 @@ use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 use crate::sc::{
-    Where, blended, block, chamfer, classify, common, cut, edge_at, mm, round, sound, union, vol,
-    with_cx,
+    Where, blended, block, chamfer, classify, common, cut, edge_at, extrude_xy, mm, polygon, round,
+    sound, union, vol, with_cx,
 };
 
 /// A block of 400 on the side of the plane through `at` that its normal `up` leaves, one of its
@@ -795,4 +798,133 @@ fn a_blend_deeper_than_the_shelf_is_long_keeps_nothing_past_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `edge` of `body` chamfered by `size` under `proofs`.
+fn chamfer_under(
+    body: &Brep,
+    edge: EdgeId,
+    size: Chamfer,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(size),
+        section: Section::Chord,
+    };
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, &[ask], &BlendOptions::default(), &mut cx).map(|b| b.done.body)
+}
+
+/// A prism 20 high and 10 wide whose side at x 0 turns out by `lean` over 5 past y 10.
+fn turned_side(lean: f64) -> Brep {
+    let far = [lean, 15.0];
+    extrude_xy(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 15.0], far, [0.0, 10.0]]),
+        Vec::new(),
+        0.0,
+        20.0,
+    )
+}
+
+/// Row `PF8833`: the top's edge at x 0 is 10 long and the top 10 wide beside it. The side past the
+/// edge's end covers no station of it, however it leans, so a chamfer of 10 takes its whole triangle,
+/// 500, and one wider what of its triangle is over the top: `10 (d^2 - (d - 10)^2) / 2`. Turned out by 0.1
+/// it took 9.9333 at 10, and at a millionth either side. A strip of the top no wider than the
+/// resolution may go with it: `10 d` times that.
+#[test]
+fn a_chamfer_as_wide_as_its_face_takes_its_whole_section() {
+    let mut missed = Vec::new();
+    for lean in [-0.5, -0.1, 0.0, 0.1] {
+        let planes = turned_side(lean);
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for d in [
+            9.9,
+            10.0 - 1e-6,
+            10.0 - 1e-9,
+            10.0,
+            10.0 + 1e-9,
+            10.0 + 1e-6,
+            11.0,
+            15.0,
+        ] {
+            let over = (d - 10.0_f64).max(0.0);
+            let want = 5.0 * (d * d - over * over);
+            let strip = if d < 10.0 && 10.0 - d < 1.1e-6 {
+                10.0 * d * 1.1e-6
+            } else {
+                0.0
+            };
+            for (on, body) in [("planes", &planes), ("nets", &nets)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("lean {lean}, {d} on {on}, {proofs:?}");
+                    let edge = edge_at(body, [0.0, 5.0, 20.0]);
+                    match chamfer_under(body, edge, Chamfer::Equal(mm(d)), proofs) {
+                        Ok(out) => {
+                            sound(&what, &out);
+                            let took = vol(body) - vol(&out);
+                            if (took - want).abs() > 1e-6 + strip {
+                                missed.push(format!("{what}: {took} for {want}"));
+                            }
+                        }
+                        Err(e) => missed.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+/// Row `PF8833` with a wall standing on the top along its far edge: a chamfer wider than the top is cut
+/// up to that wall, `10 (d^2 - (d - 10)^2) / 2`, the side turned out past the edge's end holding nothing.
+/// It took 10.9333 for 600.
+#[test]
+fn a_chamfer_wider_than_its_face_stops_on_the_wall_across_it() {
+    let body = union(
+        &turned_side(-0.1),
+        &block([10.0, 0.0, 0.0], [5.0, 15.0, 30.0]),
+    );
+    let edge = edge_at(&body, [0.0, 5.0, 20.0]);
+    for (d, want) in [(9.0, 405.0), (10.0, 500.0), (11.0, 600.0), (12.0, 700.0)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{d}, {proofs:?}");
+            let out = chamfer_under(&body, edge, Chamfer::Equal(mm(d)), proofs).unwrap();
+            sound(&what, &out);
+            let took = vol(&body) - vol(&out);
+            assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+        }
+    }
+}
+
+/// Row `PF8833` with unequal legs, `top` along the top and `down` the side: the triangle's area less what
+/// of it is over the top. At 10 along the top and 5 down it took 2.4917 for 250.
+#[test]
+fn unequal_legs_as_wide_as_the_face_take_their_whole_section() {
+    let body = turned_side(-0.1);
+    let edge = edge_at(&body, [0.0, 5.0, 20.0]);
+    let level = |f: FaceId| {
+        let mut uses = body.face(f).unwrap().uses();
+        uses.all(|u| (u.start().point().z - 20.0).abs() < 1e-9)
+    };
+    let mut beside = body.edge(edge).unwrap().fins().map(|f| f.face);
+    let along = beside.find(|&f| level(f)).unwrap();
+    for [top, down] in [[10.0, 5.0], [5.0, 10.0], [12.0, 4.0], [10.0, 12.0]] {
+        let over = (top - 10.0_f64).max(0.0);
+        let want = 5.0 * down * (top - over * over / top);
+        let legs = Chamfer::Distances {
+            first: mm(top),
+            second: mm(down),
+            along,
+        };
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{top} by {down}, {proofs:?}");
+            let out = chamfer_under(&body, edge, legs, proofs).unwrap();
+            sound(&what, &out);
+            let took = vol(&body) - vol(&out);
+            assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+        }
+    }
 }
