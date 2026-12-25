@@ -1891,7 +1891,8 @@ fn backing_slab(
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Slab, Brep)>, InsertError> {
     for (k, s) in p.slabs().into_iter().enumerate() {
-        if !which.takes(k) {
+        // an opening in the face too shallow for the slab to show (#38102)
+        if !which.takes(k) || !shows_ends(out, p, &s, cx)? {
             continue;
         }
         let [lo, hi] = s.levels;
@@ -1907,6 +1908,52 @@ fn backing_slab(
         }
     }
     Ok(None)
+}
+
+/// Whether the slab `s` of `out` shows all that the faces at the edge's ends do behind the slab's
+/// face (the pin's `RunOut::slab_shows_ends`, #38102). The slab starts a thousandth of the reach
+/// behind that face, so an opening let into the face less deep than that is not in it: a hole
+/// beside a wall that only nicks the wall. The part within the slab is then a uniform prism, and
+/// moved past the face it would fill the opening. `false` where a face at an end of the edge
+/// reaches behind the slab's face by more than the zone, and into the slab by no more than that.
+fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let Some(edge) = out.edge(p.edge) else {
+        return Ok(false);
+    };
+    let gap = (p.origin - s.origin).dot(s.x.cross(s.y));
+    let zone = cx.doc.resolution().zone().mm();
+    let mut at_ends: Vec<FaceId> = [edge.start(), edge.end()]
+        .into_iter()
+        .flat_map(|v| crate::past_opening::faces_at(out, v.id()))
+        .collect();
+    at_ends.sort_unstable();
+    at_ends.dedup();
+    // the part turned so that the slab's normal is z, where a tight box reads the depth
+    let Ok(turn) = Affine::into_plane_frame(p.origin, s.x, s.y) else {
+        return Ok(false);
+    };
+    let mut draft = out.edit();
+    if let Err(e) = draft.transform(&turn, cx.doc) {
+        failed(e, p.edge, cx)?;
+        return Ok(false);
+    }
+    let (turned, _) = draft
+        .finish(cx.doc)
+        .map_err(unfinished(cx.doc.resolution()))?;
+    for f in at_ends {
+        // the values reached, not the box grown by the zone: a flush face has no depth
+        let depth = match scx_bodyq::tight_boxes(&turned, Entity::Face(f), cx) {
+            Ok(b) => -b.inner.min().z,
+            Err(e) => {
+                failed(e, p.edge, cx)?;
+                return Ok(false);
+            }
+        };
+        if depth > zone && depth <= gap + zone {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The air within the prism backed by `behind` moved past the face by the slab's depth (the
