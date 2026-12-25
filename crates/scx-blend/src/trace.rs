@@ -1675,6 +1675,20 @@ type LinkAsked = (
     [bool; 2],
 );
 
+/// The refusal `e` of a link traced again to a joint moved onto a neighbour's section. Where the
+/// ball of a round of its chain folds over itself (`folding`, that round and what the scan found:
+/// it was to be cut along its crease, row `PF7108`) and `e` is the stations' planes folding, the
+/// chain is refused as such a round is where it is not cut, with the largest radius that does not
+/// fold (row `PF8731`). Any other refusal is as it is.
+fn of_the_fold(folding: Option<(EdgeId, Creased)>, e: TraceError) -> TraceError {
+    match (e, folding) {
+        (TraceError::Folds { .. }, Some((edge, Creased { radius, fits, .. }))) => {
+            TraceError::BallFolds { edge, radius, fits }
+        }
+        (e, _) => e,
+    }
+}
+
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
 /// the trace after it, as where the trace had stopped at that link: a spent budget or a stop
 /// stands.
@@ -2394,6 +2408,8 @@ fn trace_links(
             }
         }
     }
+    // row PF8731: a round of the chain whose ball folds over itself, to be cut along its crease
+    let folding = (runs.iter()).find_map(|r| r.creased().map(|c| (r.lead(), c)));
     for ((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr) in runs
         .iter_mut()
         .zip(again)
@@ -2412,7 +2428,8 @@ fn trace_links(
                 crossed: cr,
                 ..ask_of(r.sole(), m, joins, beside, across)
             };
-            *r = ask.run_from::<Whole>(first, true, on, budget)?;
+            *r = (ask.run_from::<Whole>(first, true, on, budget))
+                .map_err(|e| of_the_fold(folding, e))?;
             *off |= off_own(body, r);
         }
     }
@@ -9768,7 +9785,7 @@ fn march_run<R: Reach>(
     let (fwd, bwd) = match (joint, k0) {
         (Some(joint), _) => {
             if tracer.folds(&joint.near_knot) || tracer.folds(&joint.far_knot) {
-                return Err(tracer.folded(tm));
+                return Err(TraceError::Folds { edge: e, t: tm });
             }
             start_joint = Some(joint.net);
             let ahead = tracer.on(joint.far, joint.far_end);
@@ -9796,7 +9813,7 @@ fn march_run<R: Reach>(
         }
         (None, Some(k0)) => {
             if tracer.folds(&k0) {
-                return Err(tracer.folded(tm));
+                return Err(TraceError::Folds { edge: e, t: tm });
             }
             // row PF4468: the trace the caller samples starts at its one vanishing end and
             // runs away from it to the other, as the pin's ([`Tracer::start_at_tangent_end`]);
@@ -12769,21 +12786,6 @@ impl<'a> Tracer<'a> {
         })
     }
 
-    /// The refusal of a station at `t` that [`Self::folds`]. Where the ball is known to fold over
-    /// itself and its round was to be cut along the crease ([`Creased`], row `PF7108`), it is
-    /// refused as a round that is not cut is, with the largest radius that does not fold (row
-    /// `PF8731`); else the planes' fold at `t`.
-    fn folded(&self, t: f64) -> TraceError {
-        match self.creased {
-            Some(Creased { radius, fits, .. }) => TraceError::BallFolds {
-                edge: self.edge,
-                radius,
-                fits,
-            },
-            None => TraceError::Folds { edge: self.edge, t },
-        }
-    }
-
     /// Whether the held foot `p` of the station at `t`, read as running back there, runs back by no
     /// more than the tolerance over the whole stretch of the edge on which it does. Its rate along
     /// the spine is `1 - (P - C) . K`. From `t` both ways, in eighths of the way it takes to cover
@@ -13708,7 +13710,10 @@ impl<'a> Tracer<'a> {
                     }
                 };
                 if here.folds(&cur) {
-                    return Err(here.folded(cur.t()));
+                    return Err(TraceError::Folds {
+                        edge: here.edge,
+                        t: cur.t(),
+                    });
                 }
             }
             let rem = (limit - cur.t()).abs();
@@ -14140,7 +14145,10 @@ impl<'a> Tracer<'a> {
                     leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
                     break;
                 }
-                return Err(here.folded(knot.t()));
+                return Err(TraceError::Folds {
+                    edge: here.edge,
+                    t: knot.t(),
+                });
             }
             // each open rail's exit in this span; the march is cut at the first along it,
             // and every rail whose exit is not past the cut ends there with its own bracket
@@ -14307,7 +14315,10 @@ impl<'a> Tracer<'a> {
                         cause,
                     })?;
                 if here.folds(&kout) {
-                    return Err(here.folded(kout.t()));
+                    return Err(TraceError::Folds {
+                        edge: here.edge,
+                        t: kout.t(),
+                    });
                 }
                 budget.charge(2)?;
                 let cut = here.span(&cur, &kout).map_err(|cause| TraceError::Rail {
@@ -14567,7 +14578,10 @@ impl<'a> Tracer<'a> {
             leg.spans.push(span);
         }
         if self.folds(&joint.far_knot) {
-            return Err(self.folded(joint.t));
+            return Err(TraceError::Folds {
+                edge: self.edge,
+                t: joint.t,
+            });
         }
         leg.joints.push(joint.net);
         if let Some(lune) = valley {

@@ -154177,8 +154177,8 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 - **Refused still: the torus less one box**, analytic, at 1.25, 1.25001, 1.25005 and 1.2501 (1.24999 and 1.2503 build), so the row stays open. There an upright round's
   curve on the torus has its first knot 2.0e-5 mm from the joint. The spine of the cut edge runs on along that curve, and `tangent_end` (scx-surface
   `blend/spine.rs`) moves its end by 6.4e-9 mm onto the edge's; the move fades out over that one span, which bends it 95.5 per mm where the curve bends 0.74.
-  The march's guard refuses such a spine rightly. The refusal is `BallFolds` with the size that fits, 1.0812, as where a creased round is not cut
-  (`Tracer::folded`).
+  The march's guard refuses such a spine rightly. The refusal is `BallFolds` with the size that fits, 1.0812: the fold is the arc's beside the edge,
+  whose run the chain already holds when the edge is traced again (`of_the_fold`).
 - Refused in both forms, `BallFolds`: 16.25 at 1.27, 1.28 and 1.3, naming 1.0881, 1.0916 and 1.0984. Past 1.2732 no ball stands (PF7132).
 - The eight sizes of "PF7108 as built" keep their volumes to the last printed digit, their faces and their edges.
 - Tests: `torus_box_corner` `a_crease_near_the_largest_ball_that_stands_is_cut` and
