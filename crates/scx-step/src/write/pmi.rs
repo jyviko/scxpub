@@ -124,10 +124,12 @@ pub(crate) struct Unstated {
     pub error: Option<MassError>,
 }
 
-/// What the part's validation properties left out and owe.
+/// The records' entities, and what the part's validation properties left out and owe.
 #[derive(Default)]
 pub(crate) struct Written {
     pub unstated: Vec<Unstated>,
+    /// The entity each record is: a datum's `DATUM_FEATURE`, a composite tolerance's top frame.
+    pub entities: Vec<(Record, u64)>,
     pub owed: Option<Owed>,
 }
 
@@ -336,6 +338,7 @@ impl Out<'_, '_, '_> {
         let rec = Record::Datum(k);
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
+        self.done.entities.push((rec, feature));
         self.usages(rec, feature, &d.items)?;
         let datum = self.datum_of(&d.letters, feature)?;
         self.element(rec, datum, &d.items, None)
@@ -478,6 +481,7 @@ impl Out<'_, '_, '_> {
                 )?
             }
         };
+        self.done.entities.push((rec, dimension));
         match self.checks.and_then(|c| c.sizes.get(&k)) {
             // With no figure there is no property for the edition to take, only one to list.
             Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
@@ -729,6 +733,7 @@ impl Out<'_, '_, '_> {
                 s(&t.id),
             ],
         )?;
+        self.done.entities.push((rec, aspect));
         self.add(
             "SHAPE_ASPECT_RELATIONSHIP",
             vec![s(""), s("datum target"), r(aspect), r(datum)],
@@ -771,6 +776,7 @@ impl Out<'_, '_, '_> {
     fn tolerance(&mut self, k: usize, t: &Tolerance<On>) -> R<()> {
         let rec = Record::Tolerance(k);
         let upper = self.frame(rec, t)?;
+        self.done.entities.push((rec, upper));
         // Each frame is written before its frames below, so a relationship names both.
         let mut stack = vec![(upper, t)];
         while let Some((above, t)) = stack.pop() {

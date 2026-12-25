@@ -470,6 +470,30 @@ fn supplemental_geometry_is_found_by_either_usage() {
     }
 }
 
+/// The aspect of supplemental geometry may be a characterized object too, which is the first
+/// record of its complex instance. One that is something else beside is no such aspect.
+#[test]
+fn supplemental_geometry_is_found_on_a_characterized_aspect() {
+    let on = |aspect: &str| {
+        let data = PART.replace("#41=SHAPE_ASPECT('','',#7,.F.)", &format!("#41={aspect}"));
+        assert_ne!(data, PART);
+        let id = format!("#100=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#41)));");
+        read(&exchange(&(data + &id))).identifiers[0].on.clone()
+    };
+    let geometry = FileTarget::Geometry {
+        item: 44,
+        aspect: Some(41),
+    };
+    for aspect in [
+        "(SHAPE_ASPECT('','',#7,.F.))",
+        "(CHARACTERIZED_OBJECT($,$)SHAPE_ASPECT('','',#7,.F.))",
+    ] {
+        assert_eq!(on(aspect), [geometry], "{aspect}");
+    }
+    let zone = "(SHAPE_ASPECT('','',#7,.F.)TOLERANCE_ZONE((#34),#99))";
+    assert_eq!(on(zone), [FileTarget::Other(41)]);
+}
+
 #[test]
 fn a_pmi_record_is_found_by_the_entity_its_identifier_stands_on() {
     let ex = exchange(&format!(

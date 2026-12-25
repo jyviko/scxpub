@@ -40,6 +40,11 @@
 //!   caller asks for [`OnUnwritable::Refuse`], refuses the file. [`plan`] gives that list and the
 //!   edition before anything is written. A fault in the shape always refuses.
 //!
+//! - **Persistent identifiers.** The UUIDs a caller hands in ([`WriteOptions::ids`]) stand on the
+//!   parts, faces, edges and PMI records they are for, in edition 4 only. One that does not write
+//!   is left out and listed in [`Written::omitted`], or refuses the file, as a PMI record
+//!   does; with none handed in the file is unchanged. [`crate::ids`] reads them back.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
@@ -47,6 +52,7 @@ mod edition;
 mod error;
 mod files;
 pub mod geometry;
+mod ids;
 mod pmi;
 mod provenance;
 mod style;
@@ -66,11 +72,12 @@ use scx_p21::part42::write as p42;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
-use crate::pmi::{On, Pmi};
+use crate::pmi::{Item, On, Pmi};
 
 pub use edition::{EditionChoice, Element, Need};
-pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use error::{BodyCause, IdCause, IdPlace, PmiCause, Unwritable, WriteError};
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
+pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -96,7 +103,8 @@ pub enum ContextUncertainty {
 
 /// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
 /// requirement (a dimension of 0), one the writer has no form for, or one the edition named
-/// for the file does not hold. A fault in a body refuses the file in either case.
+/// for the file does not hold; and about such a persistent identifier
+/// ([`IdCause`]). A fault in a body refuses the file in either case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -109,7 +117,8 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]).
+    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]) or identifier
+    /// ([`WriteError::Id`]).
     Refuse,
 }
 
@@ -135,6 +144,11 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// The persistent identifiers the file carries, none by default. They need edition 4 of
+    /// AP242, so with some handed in and no [`edition`](Self::edition) named the file is in that
+    /// one. One that does not write, or that the edition named does not hold, is left out and
+    /// listed ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
+    pub ids: Ids,
 }
 
 /// The name of one face of one body of one part, for its `ADVANCED_FACE`.
@@ -160,6 +174,7 @@ impl Default for WriteOptions {
             validation: RelAccuracy::new(1e-6).ok(),
             unwritable: OnUnwritable::default(),
             face_names: Vec::new(),
+            ids: Ids::default(),
         }
     }
 }
@@ -199,6 +214,13 @@ impl WriteOptions {
     #[must_use]
     pub fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self {
         self.face_names.extend(names);
+        self
+    }
+
+    /// These options with the file carrying `ids`.
+    #[must_use]
+    pub fn identifying(mut self, ids: Ids) -> Self {
+        self.ids = ids;
         self
     }
 
@@ -359,7 +381,8 @@ pub struct Written {
     /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
     /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
     /// targets that got smaller, and its validation properties: those of single records that the
-    /// edition does not take ([`Omitted::Check`]), then what could not be measured.
+    /// edition does not take ([`Omitted::Check`]), then what could not be measured. After all
+    /// parts come the persistent identifiers, in the order they were handed in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -414,6 +437,14 @@ pub enum Omitted {
         given: usize,
         /// How many of them are in the file.
         written: usize,
+    },
+    /// A persistent identifier or a relationship between two ([`WriteOptions::ids`]). Its part is
+    /// that of the first item it was to stand on, or the root for one that names none.
+    Id {
+        /// Which of those handed in.
+        at: IdPlace,
+        /// Why.
+        cause: IdCause,
     },
     /// All of the part's PMI: each of its records is an [`Omitted::Pmi`] of its own.
     WholePmi {
@@ -721,6 +752,11 @@ fn write_with(
     if !external.is_empty() {
         lines.push(files::PRACTICE.to_owned());
     }
+    let is_id = |o: &&(usize, Omitted)| matches!(o.1, Omitted::Id { .. });
+    let identified = opts.ids.len() > out.omitted.iter().filter(is_id).count();
+    if identified && !lines.iter().any(|l| l == PRACTICE) {
+        lines.push(PRACTICE.to_owned());
+    }
     lines.extend(out.provenance.lines());
     let description = FileDescription {
         description: lines,
@@ -834,6 +870,16 @@ fn instances(
             held.insert(pi, checked);
         }
     }
+    let refused_id = |ids: &ids::Held<'_>| match ids.left.first() {
+        Some((at, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Id {
+            at: *at,
+            cause: cause.clone(),
+        }),
+        _ => Ok(()),
+    };
+    let ids = ids::Held::check(&opts.ids, parts, &held);
+    refused_id(&ids)?;
+    ids.needs(&mut needs);
     let mut taken = needs.take(opts.edition);
     for (&pi, held) in &mut held {
         if let Some(p) = parts.get(pi) {
@@ -868,6 +914,9 @@ fn instances(
             checks.insert(pi, (found, budget));
         }
     }
+    let ids = ids.within(&taken);
+    refused_id(&ids)?;
+    let mut identified = ids::Entities::default();
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
@@ -986,6 +1035,7 @@ fn instances(
         if let Some(file) = external.get(&pi) {
             files::reference(&mut w, file, d, srep, ctx)?;
         }
+        identified.part(pi, d, pds);
         for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
@@ -1002,7 +1052,8 @@ fn instances(
                     .get(&(pi, bi, f))
                     .map_or_else(String::new, |n| (*n).to_owned())
             };
-            let named = pmi::named(records, bi);
+            let mut named = pmi::named(records, bi);
+            ids.name_edges(pi, bi, &mut named);
             let written = topology::body(
                 &mut w,
                 b.body,
@@ -1027,6 +1078,9 @@ fn instances(
                 .chain(written.sheets)
                 .chain(written.closed)
                 .collect();
+            if !ids.is_empty() {
+                identified.body(pi, bi, &items);
+            }
             if let Some(c) = b.colour {
                 for &item in &items {
                     styled.push(style(&mut w, item, c)?);
@@ -1095,6 +1149,11 @@ fn instances(
                 if seen.insert(f) {
                     out.provenance.net(proof);
                 }
+            }
+            if !ids.is_empty() {
+                let faces = written.faces.iter().map(|&(f, id)| (Item::Face(f), id));
+                let edges = written.edges.iter().map(|&(e, id, _)| (Item::Edge(e), id));
+                identified.items(pi, bi, faces.chain(edges));
             }
             if let Some(v) = out.faces.get_mut(pi) {
                 v.push(written.faces);
@@ -1199,6 +1258,7 @@ fn instances(
                 (measure, &*checks)
             });
             let done = pmi::write(&mut w, &anchors, records, validation)?;
+            identified.records(pi, done.entities);
             out.pmi_owed = out.pmi_owed.or(done.owed);
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
@@ -1268,6 +1328,7 @@ fn instances(
                     Param::Unset,
                 ],
             ))?;
+            identified.occurrence(pi, k, nauo);
             let pds = w.add_distinct(Instance::simple(
                 "PRODUCT_DEFINITION_SHAPE",
                 vec![s(""), s(""), r(nauo)],
@@ -1305,12 +1366,19 @@ fn instances(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
+    ids.write(&mut w, &identified)?;
+    let left = ids.left.into_iter();
+    out.omitted.extend(left.map(|(at, cause)| {
+        let part = opts.ids.part(at).unwrap_or(root);
+        (part, Omitted::Id { at, cause })
+    }));
     out.needing = taken.needing(|element| match element {
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
         }),
-        // Asked for only where the record is in the file.
-        Element::Check { .. } => false,
+        // A check is asked for only where the record is in the file. An identifier that is left
+        // out asked for no edition, or for one the file is not in.
+        Element::Check { .. } | Element::Id { .. } => false,
     });
     Ok((out, w))
 }
