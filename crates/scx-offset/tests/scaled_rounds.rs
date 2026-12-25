@@ -26,10 +26,10 @@ use scx_surface::{Definition, Surface};
 use crate::sc_b11::{mm, vol, with_cx};
 
 /// The rounded body, and offset with its round, cone side and plane by 0.2, 0.8 and -0.8.
-const UNMOVED: f64 = 3397.704_507;
-const OUT_02: f64 = 3619.191_666;
-const OUT_08: f64 = 4321.523_507;
-const IN_08: f64 = 2575.337_807;
+const UNMOVED: f64 = 3_397.704_507;
+const OUT_02: f64 = 3_619.191_666;
+const OUT_08: f64 = 4_321.523_507;
+const IN_08: f64 = 2_575.337_807;
 const NEAR: f64 = 1e-4;
 
 /// The half frustum made `k` times the size, its edge not yet rounded.
@@ -301,6 +301,6 @@ fn a_round_stretched_unevenly_has_no_scale() {
     assert_eq!(under(&axes(4.0, 4.0, -4.0)), Some(4.0));
     assert_eq!(under(&axes(4.0, 4.0, 5.0)), None);
     // a part in 2^32 off is a real stretch, not a rounding
-    let off = 0.5 + 2.0_f64.powi(-32);
+    let off = 0.5 + 1.0 / 4_294_967_296.0;
     assert_eq!(under(&axes(0.5, off, off)), None);
 }

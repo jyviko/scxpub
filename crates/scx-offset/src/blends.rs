@@ -2760,3 +2760,96 @@ mod pf7052 {
         }
     }
 }
+
+#[cfg(test)]
+mod pf8767 {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs_surface::ParamAxis;
+
+    use super::*;
+
+    /// A rolled round of 1 between a cone and the plane through its axis, as made.
+    fn rolled() -> Surface {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let whole = scx_make::cone(&at(0.0, 0.0, 10.0), [mm(5.0), mm(15.0)], mm(20.0), cx);
+        let half = scx_make::block(&at(-40.0, -40.0, -5.0), [80.0, 40.0, 60.0].map(mm), cx);
+        let (whole, half) = (whole.unwrap().body, half.unwrap().body);
+        let b = boolean(&whole, &half, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let mid = Point3::new(10.0, 0.0, 20.0);
+        let edge = b.edges().find(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            (p + (q - p) * 0.5).distance(mid) < 1e-6
+        });
+        let ask = BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: AskSize::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let done = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+        let mut round = done
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+        round.next().unwrap().surface().clone()
+    }
+
+    fn radius(s: &Surface, along: f64) -> Option<f64> {
+        let Surface::Procedural(p) = s else {
+            panic!("another kind")
+        };
+        let Definition::Blend(b) = p.definition() else {
+            panic!("another kind")
+        };
+        round_radius(s, b, along)
+    }
+
+    /// The radius a round has after an offset goes by the face's own normal where it stands: the
+    /// same step grows it on one side of the face and shrinks it on the other, whichever way its
+    /// parameters run, scaled and mirrored. A map that is not the same all ways gives none,
+    /// however little it is off.
+    #[test]
+    fn a_placed_rounds_radius_goes_by_the_normal_it_shows() {
+        let made = rolled();
+        let axes = |x: f64, y: f64, z: f64| {
+            Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN)
+        };
+        for k in [1.0, 4.0, -4.0] {
+            let s = made.transformed(&axes(k, k, k)).unwrap().0;
+            let r = k.abs();
+            let run = [
+                s.clone(),
+                s.reversed(ParamAxis::U).0,
+                s.reversed(ParamAxis::V).0,
+            ];
+            let grown = run.map(|s| {
+                assert_eq!(radius(&s, 0.0), Some(r), "{k}");
+                let (out, back) = (radius(&s, 0.5).unwrap(), radius(&s, -0.5).unwrap());
+                assert_eq!((out - r).abs(), 0.5, "{k}");
+                assert_eq!(out + back, 2.0 * r, "{k}");
+                out > r
+            });
+            let [as_it_stands, u_back, v_back] = grown;
+            assert!(as_it_stands != u_back && as_it_stands != v_back, "{k}");
+        }
+        for off in [
+            axes(4.0, 4.0, 5.0),
+            axes(0.5, 0.5 + 1.0 / 4_294_967_296.0, 0.5),
+        ] {
+            let s = made.transformed(&off).unwrap().0;
+            assert_eq!(radius(&s, 0.5), None);
+        }
+    }
+}
