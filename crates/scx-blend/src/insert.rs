@@ -1133,7 +1133,8 @@ pub enum InsertError {
     },
     /// Rounds of both bends that hang together, whose corners ask for orders that run in a
     /// circle, one of the corners not the pin's concave N x N corner, which one call would fill
-    /// (row `PF7198`). Decided from the plan before anything is built.
+    /// (row `PF7198`); or a round between chamfers at one corner that another corner needs built
+    /// ahead of them (row `PF8759`). Decided from the plan before anything is built.
     MixedOrder {
         /// The first such corner.
         vertex: VertexId,
@@ -2029,8 +2030,8 @@ impl fmt::Display for InsertError {
             ),
             Self::MixedOrder { .. } => write!(
                 f,
-                "rounds of both convexities hang together and no order of them is right at \
-                 every corner, the one at the vertex included (row PF7198)"
+                "blends that hang together ask at their corners for orders that no one order \
+                 meets, the corner at the vertex included (rows PF7198, PF8759)"
             ),
             Self::WrapOffRound { at, .. } => write!(
                 f,
@@ -13524,6 +13525,15 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    // the chamfers a round runs into first, then the round on what they leave (row PF8759)
+    let bevels = corner::bevel_rim::bevel_rim(body, plan, asks, opts)
+        .map_err(|vertex| InsertError::MixedOrder { vertex })?;
+    if let Some(bevels) = bevels {
+        return match saddle_passes(body, plan, asks, opts, &bevels, cx, budget)? {
+            Passed::Built(done) => Ok(Some(*done)),
+            Passed::NoMitre(_) => Err(InsertError::Full),
+        };
+    }
     // the pin's saddle corners of three plane rounds, and the rounds ending on a chain that
     // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): each corner decides for itself, from the
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
@@ -13811,9 +13821,27 @@ fn saddle_passes(
         made,
         mut fills,
     } = first;
+    // the first pass wraps a blend round an arc of its own too (row PF8759: chamfers beside a
+    // round of the other bend): that face keeps the arc and is named by an asked edge of the
+    // same chain of that pass
+    let of_chain: Vec<(usize, EdgeId)> = made
+        .iter()
+        .filter(|m| chain_of(m.edge).is_ok())
+        .map(|m| (m.chain, m.edge))
+        .collect();
     let mut made: Vec<MadeFace> = made
         .into_iter()
-        .map(|m| named(m, &lead_places))
+        .map(|mut m| {
+            let beside = of_chain.iter().find(|&&(chain, _)| chain == m.chain);
+            if chain_of(m.edge).is_err()
+                && let Some(&(_, asked)) = beside
+            {
+                m.ask = lead_places.get(m.ask).copied().unwrap_or(m.ask);
+                m.chain = chain_of(asked)?;
+                return Ok(m);
+            }
+            named(m, &lead_places)
+        })
         .collect::<Result<_, _>>()?;
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)

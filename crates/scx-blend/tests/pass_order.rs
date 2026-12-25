@@ -516,9 +516,13 @@ fn chamfer(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
     }
 }
 
-/// Round uprights with a chamfered loop: one call does not fill a corner of one round and two
-/// chamfers, as a post's alone, and is refused. In passes the foot was cut about the still sharp
-/// uprights and the body came out 0.26 to 2.80 mm3 too full.
+/// Round uprights with a chamfered loop, and the L's other loop asked too: refused, whatever the
+/// other loop is. The chamfers go before the round of an upright of their own bend (row
+/// `PF8759`), and the L's one upright of the other bend goes before them; its far end stands
+/// among blends that hang together with the first uprights, so those would have to go first and
+/// last (`MixedOrder`; `CornerSolve` before that row, when one call was to fill the corner). In
+/// passes that cut the foot about the still sharp uprights the body came out 0.26 to 2.80 mm3 too
+/// full.
 #[test]
 fn a_chamfered_loop_beside_round_uprights_is_refused_not_built_wrong() {
     for boss in [true, false] {
@@ -534,11 +538,60 @@ fn a_chamfered_loop_beside_round_uprights_is_refused_not_built_wrong() {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let got = blended(&body, &asks, proofs);
                 assert!(
-                    matches!(got, Err(InsertError::CornerSolve { .. })),
+                    matches!(got, Err(InsertError::MixedOrder { .. })),
                     "{got:?}"
                 );
             }
         }
+    }
+}
+
+/// What a chamfer of 1 takes along a loop of straight runs `run` long, with `same` sharp corners of
+/// its own bend and `other` corners of the other bend rounded 1 before it: at the depth where it is
+/// `w` wide, `run w - same w^2` and a ring `pi / 2 (w + w^2 / 2)` a rounded corner, over `w`.
+fn chamfered(run: f64, same: f64, other: f64) -> f64 {
+    run / 2.0 - same / 3.0 + other * PI / 3.0
+}
+
+/// What a round of 1 then takes along an upright `long` that ends on two such chamfers: its
+/// section's area over the upright's length, less what the nearer chamfer has gone with,
+/// the integral of `1 - min(x, y)` over that section, `2 / 3 (1 - sqrt(1/2))`.
+fn upright_on_chamfers(long: f64) -> f64 {
+    S * long - 2.0 / 3.0 * (1.0 - fmath::cos(FRAC_PI_4))
+}
+
+/// Round uprights and one loop chamfered: the round of an upright of the chamfers' bend ends on
+/// them (row `PF8759`), and they run round the arc of one of the other bend, on a square post, an
+/// L boss and an L pocket's rim.
+#[test]
+fn round_uprights_end_on_a_chamfered_loop() {
+    let post = posted(&slab(40.0), [0.0; 2]);
+    let [boss, pocket] = [true, false].map(|b| l_body(b, 0.0, 40.0));
+    let ends_on = upright_on_chamfers;
+    let cases = [
+        (
+            "post",
+            &post,
+            (3.0, 8.0),
+            chamfered(24.0, 4.0, 0.0) + 4.0 * ends_on(8.0),
+        ),
+        (
+            "L boss",
+            &boss,
+            (6.0, 8.0),
+            chamfered(46.0, 5.0, 1.0) + 5.0 * ends_on(8.0) - 8.0 * S,
+        ),
+        (
+            "L pocket",
+            &pocket,
+            (6.0, 0.0),
+            chamfered(38.0, 1.0, 5.0) + ends_on(3.0) - 15.0 * S,
+        ),
+    ];
+    for (what, b, (half, z), off) in cases {
+        let [ups, top] = [None, Some(z)].map(|z| over(b, [0.0; 2], half, z));
+        let asks = [round(ups, 1.0), chamfer(top, 1.0)];
+        all_right(&[(what.to_owned(), b, &asks, vol(b) - off, 1e-6)]);
     }
 }
 
