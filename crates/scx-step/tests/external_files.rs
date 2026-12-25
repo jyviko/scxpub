@@ -1133,6 +1133,24 @@ fn a_shape_is_a_representation() {
             [true, false],
         ),
         ("APPLICATION_CONTEXT('')", [true, true]),
+        // Subtypes whose names do not end as a representation's, simple and complex.
+        (
+            "SHAPE_REPRESENTATION_WITH_PARAMETERS('',(),#9)",
+            [true, false],
+        ),
+        (
+            "(REPRESENTATION('',(),#9)SHAPE_REPRESENTATION()SHAPE_REPRESENTATION_WITH_PARAMETERS())",
+            [true, false],
+        ),
+        (
+            "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS('',(),#9,())",
+            [true, false],
+        ),
+        // One of them without a list of items is none.
+        (
+            "SHAPE_REPRESENTATION_WITH_PARAMETERS('',$,#9)",
+            [true, true],
+        ),
         // Links to a representation, whose names end as a representation's.
         ("SHAPE_DEFINITION_REPRESENTATION(#70,#72)", [true, true]),
         ("PROPERTY_DEFINITION_REPRESENTATION(#70,#72)", [true, true]),
