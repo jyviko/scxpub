@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! [`TessellatedMesh`]: the triangles of a tessellated item as the file gives them, each with
-//! its face.
+//! its face, and its polylines and points.
 
 use core::ops::Range;
 use std::sync::Arc;
@@ -11,7 +11,8 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::presentation::Style;
 
-/// The triangles of a tessellated item in millimetres, each with its face.
+/// The triangles of a tessellated item in millimetres, each with its face, and its polylines
+/// and points. An item can have only some of these: a curve set has no triangles.
 ///
 /// It is not a body and need not be watertight: the points and triangles are the file's, a
 /// triangle with two corners at one point (as an exporter writes between two strips it runs
@@ -20,7 +21,8 @@ use crate::presentation::Style;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TessellatedMesh {
-    /// The points the triangles use. Faces that share a coordinates list share its points.
+    /// The points the triangles, polylines and point sets use. Items that share a coordinates
+    /// list, at one placement, share its points.
     pub positions: Vec<Point3>,
     /// The triangles, face by face, each its corners' places in
     /// [`TessellatedMesh::positions`], counter-clockwise about its normal.
@@ -31,13 +33,19 @@ pub struct TessellatedMesh {
     pub normals: Vec<[Vec3; 3]>,
     /// Each triangle's face, its place in [`TessellatedMesh::faces`].
     pub face_of: Vec<u32>,
-    /// The faces, in the order the item lists them. A surface set is one face, itself.
+    /// The faces, in the order the item lists them. A surface set is one face, itself; one that
+    /// a set of the file places twice is two.
     pub faces: Vec<TessellatedFace>,
     /// Whether the triangles weld into a closed manifold ([`TessellatedMesh::weld`], then
     /// [`TriMesh::check_closed`]): `Err` says why not, its vertices and triangles those of
     /// the weld. Points are one only where they are exactly equal, so faces that miss each
-    /// other by any distance leave the mesh open.
+    /// other by any distance leave the mesh open. With no triangles it is
+    /// [`MeshRefusal::Empty`].
     pub closed: Result<(), MeshError>,
+    /// The polylines of curve sets and wires.
+    pub curves: Vec<TessellatedCurve>,
+    /// The points of point sets and of a wire's vertices.
+    pub points: Vec<TessellatedPoints>,
 }
 
 /// A face of a [`TessellatedMesh`].
@@ -48,10 +56,14 @@ pub struct TessellatedFace {
     pub entity: u64,
     /// Its name.
     pub name: Arc<str>,
+    /// The solid, shell or set that lists it (entity id); itself where the face is the item.
+    pub within: u64,
     /// The exact face or surface it stands for (its `geometric_link`: an `ADVANCED_FACE`, a
     /// `PLANE`, ...), where the file gives one.
     pub link: Option<u64>,
-    /// Its look, or that of the exact face it stands for.
+    /// Its look, or that of the exact face it stands for, or of the solid, shell or set within
+    /// the item that lists it. The item's own is
+    /// [`ImportedMesh::style`](crate::ImportedMesh::style).
     pub style: Option<Arc<Style>>,
     /// What normals the file gives it.
     pub given: GivenNormals,
@@ -70,16 +82,47 @@ pub enum GivenNormals {
     Each,
 }
 
+/// A polyline of a [`TessellatedMesh`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TessellatedCurve {
+    /// The `TESSELLATED_CURVE_SET` that has it, among others, or the tessellated edge it is.
+    pub entity: u64,
+    /// The wire or set that lists that (entity id); itself where it is the item.
+    pub within: u64,
+    /// The exact edge or curve it stands for, where the file gives one.
+    pub link: Option<u64>,
+    /// Its corners in order, two or more, their places in [`TessellatedMesh::positions`]. It
+    /// is closed where the last is the first.
+    pub points: Vec<u32>,
+}
+
+/// Points of a [`TessellatedMesh`] that stand alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TessellatedPoints {
+    /// The `TESSELLATED_POINT_SET` or `TESSELLATED_VERTEX`.
+    pub entity: u64,
+    /// The wire or set that lists it (entity id); itself where it is the item.
+    pub within: u64,
+    /// The exact vertex a tessellated one stands for, where the file gives one.
+    pub link: Option<u64>,
+    /// Their places in [`TessellatedMesh::positions`].
+    pub points: Vec<u32>,
+}
+
 impl TessellatedMesh {
-    /// No triangles yet, with room for `triangles` of them in `faces` faces.
-    pub(super) fn with_capacity(triangles: usize, faces: usize) -> Self {
+    /// Nothing yet, with room for `triangles`.
+    pub(super) fn with_capacity(triangles: usize) -> Self {
         Self {
             positions: Vec::new(),
             triangles: Vec::with_capacity(triangles),
             normals: Vec::with_capacity(triangles),
             face_of: Vec::with_capacity(triangles),
-            faces: Vec::with_capacity(faces),
+            faces: Vec::new(),
             closed: Err(MeshError::Refused(MeshRefusal::Empty)),
+            curves: Vec::new(),
+            points: Vec::new(),
         }
     }
 

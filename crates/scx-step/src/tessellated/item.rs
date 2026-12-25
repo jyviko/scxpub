@@ -13,8 +13,9 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::facets::Reader;
 use super::held::Holders;
+use super::pieces::Form;
 use super::soup::TessellatedMesh;
-use super::{Contexts, TessellatedError, is_item, kind_name};
+use super::{Contexts, MAX_ITEMS, MAX_LOOK_UPS, TessellatedError, is_item, kind_name};
 use crate::presentation::{Presentation, Style, presentation};
 
 /// What kind of tessellated item a mesh is read from.
@@ -27,8 +28,17 @@ pub enum MeshKind {
     Shell,
     /// `TRIANGULATED_FACE` or `COMPLEX_TRIANGULATED_FACE`, listed on its own.
     Face,
-    /// `TRIANGULATED_SURFACE_SET`.
+    /// `TRIANGULATED_SURFACE_SET` or `COMPLEX_TRIANGULATED_SURFACE_SET`.
     SurfaceSet,
+    /// `TESSELLATED_CURVE_SET`.
+    CurveSet,
+    /// `TESSELLATED_POINT_SET`.
+    PointSet,
+    /// `TESSELLATED_WIRE`.
+    Wire,
+    /// `TESSELLATED_GEOMETRIC_SET`: any of these together, each where a
+    /// `REPOSITIONED_TESSELLATED_ITEM` puts it.
+    Set,
     /// A tessellated item this crate does not read: its entity type.
     Other(String),
 }
@@ -36,17 +46,16 @@ pub enum MeshKind {
 impl MeshKind {
     /// The kind of instance `e`, a tessellated item.
     pub(super) fn of(e: &Instance) -> Self {
-        let is = |name| e.record(name).is_some();
-        if is("TESSELLATED_SOLID") {
-            Self::Solid
-        } else if is("TESSELLATED_SHELL") {
-            Self::Shell
-        } else if is("TRIANGULATED_FACE") || is("COMPLEX_TRIANGULATED_FACE") {
-            Self::Face
-        } else if is("TRIANGULATED_SURFACE_SET") {
-            Self::SurfaceSet
-        } else {
-            Self::Other(kind_name(e))
+        match Form::of(e) {
+            Form::Solid => Self::Solid,
+            Form::Shell => Self::Shell,
+            Form::Facets { face: true, .. } => Self::Face,
+            Form::Facets { face: false, .. } => Self::SurfaceSet,
+            Form::Curves => Self::CurveSet,
+            Form::Points => Self::PointSet,
+            Form::Wire => Self::Wire,
+            Form::Set => Self::Set,
+            Form::Edge | Form::Vertex | Form::CubicEdge | Form::Other => Self::Other(kind_name(e)),
         }
     }
 }
@@ -90,8 +99,9 @@ pub struct ImportedMesh {
     pub kind: MeshKind,
     /// The representation it is read in ([`ListedMesh::representation`]).
     pub representation: u64,
-    /// The exact body, shell, face or surface it stands for (a solid's or face's
-    /// `geometric_link`, a shell's `topological_link`), where the file gives one.
+    /// The exact body, shell, wire, face or surface it stands for (a solid's or face's
+    /// `geometric_link`, a shell's `topological_link`, a wire's `geometric_model_link`), where
+    /// the file gives one.
     pub link: Option<u64>,
     /// Its look, or that of what it stands for. A face with a look of its own
     /// ([`TessellatedFace::style`](super::TessellatedFace::style)) goes before it.
@@ -100,7 +110,7 @@ pub struct ImportedMesh {
     pub layers: Vec<Arc<str>>,
     /// Whether the file marks it invisible.
     pub invisible: bool,
-    /// Its triangles, or why it has none.
+    /// Its triangles, polylines and points, or why it has none.
     pub mesh: Result<TessellatedMesh, TessellatedError>,
 }
 
@@ -114,19 +124,6 @@ pub(super) fn name_of(e: &Instance) -> &str {
     params.first().and_then(Param::as_str).unwrap_or_default()
 }
 
-/// The exact geometry an item stands for.
-fn link_of(e: &Instance, kind: &MeshKind) -> Option<u64> {
-    let at = match kind {
-        MeshKind::Solid | MeshKind::Shell => 2,
-        MeshKind::Face => 4,
-        MeshKind::SurfaceSet | MeshKind::Other(_) => return None,
-    };
-    if e.is_complex() {
-        return None;
-    }
-    e.params().get(at)?.as_ref_id()
-}
-
 /// The items and context of an instance that is a representation of a shape: any but a
 /// `DRAUGHTING_MODEL`, whose items are drawn annotations.
 fn shape_representation(e: &Instance) -> Option<(&[Param], Option<u64>)> {
@@ -137,11 +134,12 @@ fn shape_representation(e: &Instance) -> Option<(&[Param], Option<u64>)> {
     Some((p.get(1)?.as_list()?, p.get(2).and_then(Param::as_ref_id)))
 }
 
-/// What a shell or solid lists; nothing of any other item.
-pub(super) fn faces_of(e: &Instance) -> &[Param] {
-    let holds = matches!(MeshKind::of(e), MeshKind::Solid | MeshKind::Shell) && !e.is_complex();
-    let listed = holds.then(|| e.params().get(1)?.as_list()).flatten();
-    listed.unwrap_or_default()
+/// The items of `e`, a solid, shell, wire or set; nothing of any other item.
+pub(super) fn items_of(e: &Instance) -> &[Param] {
+    match Form::of(e).children(e) {
+        Some(Ok(items)) => items,
+        _ => &[],
+    }
 }
 
 /// A representation of a shape.
@@ -168,53 +166,83 @@ fn representations(ex: &Exchange) -> Vec<Representation<'_>> {
     all.iter().filter_map(read).collect()
 }
 
-/// What a read of `meshes` answers for: each of a kind that is read, and the faces, edges and
-/// vertices a shell or solid of them lists.
+/// What a read of `meshes` answers for: each of a kind that is read, and the tessellated items a
+/// solid, shell, wire or set of them has, itself or in a set.
 pub(crate) fn parts(ex: &Exchange, meshes: &[ListedMesh]) -> BTreeSet<u64> {
     let read = meshes
         .iter()
         .filter(|m| !matches!(m.kind, MeshKind::Other(_)));
+    let mut todo: Vec<u64> = read.map(|m| m.entity).collect();
     let mut parts = BTreeSet::new();
-    for m in read {
-        parts.insert(m.entity);
-        let listed = ex.get(m.entity).map_or_default(faces_of);
-        parts.extend(listed.iter().filter_map(Param::as_ref_id));
+    while let Some(id) = todo.pop() {
+        if let Some(e) = ex.get(id).filter(|e| is_item(e))
+            && parts.insert(id)
+        {
+            todo.extend(items_of(e).iter().filter_map(Param::as_ref_id));
+        }
     }
     parts
 }
 
+/// Whether `e` is a drawn annotation.
+fn is_drawn(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        matches!(
+            r.name.as_str(),
+            "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
+        )
+    })
+}
+
 /// The meshes of the file, by entity id: every tessellated item a representation lists but
-/// the drawn annotations, and the faces that a shell or solid beside them has already. A face
-/// another representation lists alone is a mesh of its own. With them, the shells and solids
-/// that have a listed face.
+/// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
+/// One that another representation lists alone is a mesh of its own, and so is one beside a
+/// solid, shell, wire or set that does not read. With them, the solids, shells, wires and sets
+/// that have a listed item.
 pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
     let representations = representations(ex);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
         .flat_map(|r| r.items.iter().copied())
+        // One that is no mesh takes the place of none.
+        .filter(|(_, e)| !is_drawn(e))
         .collect();
-    let mut holders = Holders::new(&items);
+    let mut holders = Holders::new(ex, &items);
     let mut all = BTreeMap::new();
-    for r in representations {
-        let items: BTreeSet<u64> = r.items.iter().map(|(item, _)| *item).collect();
-        let had = holders.had(&items);
+    let ids = |r: &Representation<'_>| r.items.iter().map(|(item, _)| *item).collect();
+    let of: Vec<BTreeSet<u64>> = representations.iter().map(ids).collect();
+    // Where the units do not read no item does, and one that has others says so for them.
+    let mut nowhere = BTreeMap::new();
+    for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
+        if contexts.length(r.context).is_err() {
+            nowhere.insert(at, holders.had(items));
+        }
+    }
+    let mut reader = Reader::new(ex);
+    let mut left = MAX_LOOK_UPS;
+    holders.keep_read(&of, &nowhere, |holder, at| {
+        let context = representations.get(at).and_then(|r| r.context);
+        let Ok(mm) = contexts.length(context) else {
+            return false;
+        };
+        // All are looked through for as many items together; the rest is taken to read.
+        let read = reader.reads(holder, mm, left);
+        left -= left.min(MAX_ITEMS) - reader.items;
+        read != Some(false)
+    });
+    for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
+        let had = nowhere.remove(&at).unwrap_or_else(|| holders.had(items));
         for &item in items.difference(&had) {
             all.entry(item).or_insert((r.id, r.context));
         }
     }
     // The tree asks again where it places those that are meshes.
-    let holders = holders.only(|face| all.contains_key(face));
+    let holders = holders.only(|item| all.contains_key(item));
     let meshes = all
         .into_iter()
         .filter_map(|(entity, (representation, context))| {
             let e = ex.get(entity)?;
-            let drawn = e.records().iter().any(|r| {
-                matches!(
-                    r.name.as_str(),
-                    "TESSELLATED_ANNOTATION_OCCURRENCE" | "STYLED_TESSELLATED_ITEM_WITH_COLOURS"
-                )
-            });
-            (!drawn).then(|| ListedMesh {
+            (!is_drawn(e)).then(|| ListedMesh {
                 entity,
                 name: name_of(e).to_owned(),
                 kind: MeshKind::of(e),
@@ -228,10 +256,9 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
 }
 
 /// Reads each of `listed` ([`Imported::meshes`](crate::Imported::meshes)) in millimetres
-/// within `doc`, with its look and layers, in the same order. The limits of a read
-/// ([`MAX_VERTICES`](super::MAX_VERTICES), [`MAX_TRIANGLES`]) are for all
-/// of them together. One that does not read says why and the rest are read, until `stop` is
-/// set: every one after that is [`TessellatedError::Cancelled`].
+/// within `doc`, with its look and layers, in the same order. The limits of a read ([`Reader`])
+/// are for all of them together. One that does not read says why and the rest are read, until
+/// `stop` is set: every one after that is [`TessellatedError::Cancelled`].
 #[must_use]
 pub fn read(
     ex: &Exchange,
@@ -260,11 +287,11 @@ pub fn read(
         }
     }
     let styles = styles.into_iter().map(|(id, s)| (id, Arc::new(s)));
-    let mut reader = Reader::new(ex, styles.collect());
+    let mut reader = Reader::styled(ex, styles.collect());
     listed
         .iter()
         .map(|m| {
-            let link = ex.get(m.entity).and_then(|e| link_of(e, &m.kind));
+            let link = ex.get(m.entity).and_then(|e| Form::of(e).link(e));
             let mesh = if stop.is_set() {
                 Err(TessellatedError::Cancelled { entity: m.entity })
             } else {
@@ -272,8 +299,7 @@ pub fn read(
                     representation: m.representation,
                     fault,
                 })
-                .and_then(|mm| reader.read(m.entity, mm))
-                .map(|mesh| mesh.found_closed(*doc))
+                .and_then(|mm| reader.read(m.entity, mm, doc))
             };
             ImportedMesh {
                 entity: m.entity,

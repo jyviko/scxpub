@@ -1119,10 +1119,11 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Counts: `import` gains one branch on the option; the default path is otherwise unchanged.
 
 **Open.**
-- Tessellated curve and point sets, wires, repositioned items and complex surface sets (issue
-  #419, points 5 and 6). Its points 1 to 4 are done: TRIANGULATED_FACE,
-  COMPLEX_TRIANGULATED_FACE, TESSELLATED_SHELL and TESSELLATED_SOLID are read, and the meshes
-  are in `Import::meshes` and `ProductTree::meshes`.
+- Cubic Bézier faces and edges of tessellated items (`CUBIC_BEZIER_TRIANGULATED_FACE` and its
+  kin), and a `TESSELLATED_EDGE` or `TESSELLATED_VERTEX` that a representation lists by itself:
+  these two are read in a `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`, and in a solid or
+  shell they repeat points of its faces and are passed over. Every other tessellated kind of
+  AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
 - An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
   hand); the heal itself is tested in scx-repair.
 - Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them
@@ -165491,8 +165492,28 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   left out and named. (2) A length unit of a mesh's context that does not read is warned of as a body's is (`UnreadableUnit`, `IgnoredUnit`).
   (3) Units are compared two by two. The PR drew classes of units over the whole file, so an unrelated part could have a face placed twice.
   (4) What a read mesh is made of is not reported as unused; a tessellated solid, shell or face that is no mesh of the read still is.
-- **Not read:** curve and point sets, wires, repositioned items, complex surface sets, cubic Bezier faces: `Unsupported`, by name.
+- **Not read:** cubic Bezier faces and edges: `Unsupported`, by name. Curves, points, wires and sets: PF8841 below.
 - **A bad face refuses its item**, and the error names the face. The pin leaves the face out and names it.
 - Tests: `scx-step/tests/tessellated/`. The writer has no tessellated form; `written.rs` adds a mesh to a body scx wrote and reads both back.
   sampled: none. retries: none. pin-shape: none.
 - perf: `import` now reads every mesh of the file, and walks the representations once more to list them. Not measured.
+
+## PF8841 as built (2026-12-25): tessellated curves, points, wires and sets are read, and a part's alternative shapes are kept apart (PR #487)
+- **As built.** `Import::meshes` has the curve sets, point sets, wires and sets of a file too. A mesh has `curves` and `points` beside its
+  triangles, each with its entity, the item that holds it and the exact edge or vertex it stands for. An item a `REPOSITIONED_TESSELLATED_ITEM`
+  places is given where it is put, also in sets in sets. `tessellated::Reader` reads one item by its entity id. All of it is data: no body is
+  made of it, and `tessellated()` and `mesh()` still read surface sets only.
+- **Alternative shapes.** A `NAME_ATTRIBUTE('alternative shape representation', ...)` on a part's `SHAPE_DEFINITION_REPRESENTATION` marks
+  that shape an alternative (CAx-IF practice for Alternative Shapes 1.0, section 5). `ProductTree::placed` has the bodies of the main shapes only,
+  `ProductTree::alternatives` those of the marked ones, and `ProductTree::shapes` says which shape each is from. An import that has such bodies says
+  so (`ImportWarning::AlternativeBodies`). A file without the mark gives the same `placed` as before.
+- **Limits, for the whole file:** 1,000,000 items of solids, shells, wires and sets, counted each time one is reached; 1,000,000 corners of
+  polylines and points; sets 32 deep, and a set that holds itself is refused by that limit. Main shapes and alternatives have 10,000 placed bodies each.
+- **Ours on top.** (1) One rule says which marked shape is a main one all the same (`shapes::kept_apart`), for parts without components only: where
+  no other shape has a body, itself or by a mapped item, the first marked one that has; where none has and all are marked, the first. A part with
+  components has its shape from them, so its marked shapes stay alternatives and the warning counts their bodies, also where it has no shape
+  without the mark. `PartShape::alternative` says how a shape is used, not how it is marked. (2) `AlternativeBodies`. (3) What a read set has,
+  in sets too, and a mark that was read are not reported as unused. Another name given to a shape is, and marks nothing.
+- **solidcore** (d917cbe37f) has no code for the mark or for these tessellated kinds (searched, not run).
+- **Files we have:** no STEP file of the test data, of the SolidCraft calls or of NIST's PMI set has the mark, so none loses a body from `placed`.
+- Tests: `scx-step/tests/tessellated/{items,shapes}.rs`. sampled: none. retries: none. pin-shape: none.

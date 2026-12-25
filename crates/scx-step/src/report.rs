@@ -60,7 +60,7 @@ pub struct AssumedUnits {
     /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
     pub representation: Option<u64>,
     /// The units its bodies and meshes were read in, or placed in where another representation
-    /// lists them first, and its mapped items placed in.
+    /// lists them first, and its mapped items and the origins of the maps of it placed in.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
     pub which: MissingUnits,
@@ -102,6 +102,13 @@ pub enum ImportWarning {
     OnlyMeshes {
         /// How many ([`Imported::meshes`](crate::Imported::meshes)).
         meshes: usize,
+    },
+    /// The file gives a part in shapes that it marks alternatives, with bodies of their own. Where
+    /// the part has components it can have no other shape. They are placed in [`ProductTree::alternatives`](crate::ProductTree::alternatives),
+    /// not among the bodies of the main shapes.
+    AlternativeBodies {
+        /// How many are placed there.
+        placed: usize,
     },
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
@@ -229,9 +236,10 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
-    /// The file lists tessellated faces beside so many solids and shells that not all were
-    /// looked through ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out
-    /// for it, but a face can be a mesh of its own beside the solid that has it.
+    /// The file lists tessellated faces or other items beside so many solids, shells, wires and
+    /// sets that not all were looked through
+    /// ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out for it, but an
+    /// item can be a mesh of its own beside the one that has it.
     FacesNotCompared {
         /// The limit met.
         limit: usize,
@@ -268,6 +276,11 @@ impl core::fmt::Display for ImportWarning {
                     "the file lists no body, only tessellated geometry ({meshes})"
                 )
             }
+            Self::AlternativeBodies { placed } => write!(
+                f,
+                "bodies of alternative shapes of parts are kept apart from the main shapes \
+                 ({placed} placed)"
+            ),
             Self::SeveralUncertainties {
                 representation: Some(r),
             } => write!(

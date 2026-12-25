@@ -19,6 +19,10 @@ pub struct PlacedMesh {
     /// The instance whose shape it is part of (index into
     /// [`ProductTree::instances`](crate::ProductTree::instances)), so its part.
     pub instance: usize,
+    /// Which representation of that part's shape it is from (index into
+    /// [`ProductTree::shapes`](crate::ProductTree::shapes)), which says its name and whether it
+    /// is an alternative to the main shape.
+    pub shape: usize,
     /// The mapped items it is reached through, outermost first (entity ids), as for a body
     /// ([`PlacedBody::mapped_by`](crate::PlacedBody::mapped_by)).
     pub mapped_by: Vec<u64>,

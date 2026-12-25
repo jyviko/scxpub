@@ -12,8 +12,9 @@
 //! - any other kind is reported by its own entity name.
 //!
 //! Five things the kind does not say are looked up. A body is unused where the read neither
-//! took nor skipped it (its representation belongs to no product). So is a tessellated solid,
-//! shell or face that is no mesh of the read and no part of one. What a constructive
+//! took nor skipped it (its representation belongs to no product). So is a tessellated item
+//! that is no mesh of the read and no part of one, and a name given to a shape, unless it marks
+//! an alternative of a part that has another. What a constructive
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
@@ -196,7 +197,7 @@ impl<'a> Group<'a> {
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
 /// `files` the documents it gave as a part's external files, or found those by, and `meshes` its
-/// meshes with their faces, edges and vertices: the named groups
+/// meshes with all they have, and the marks of the alternative shapes: the named groups
 /// in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(

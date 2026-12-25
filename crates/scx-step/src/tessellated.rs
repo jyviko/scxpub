@@ -4,13 +4,17 @@
 //! from the public EXPRESS definitions of the entities and the CAx-IF Recommended Practices
 //! for 3D Tessellated Geometry 1.1.
 //!
-//! - **What is read**: `TRIANGULATED_SURFACE_SET`, `TRIANGULATED_FACE` and
-//!   `COMPLEX_TRIANGULATED_FACE` (strips and fans), and `TESSELLATED_SHELL` and
-//!   `TESSELLATED_SOLID` of such faces. Every other tessellated item is
+//! - **What is read**: `TRIANGULATED_SURFACE_SET` and `TRIANGULATED_FACE`, and their `COMPLEX_`
+//!   forms (strips and fans); `TESSELLATED_SHELL` and `TESSELLATED_SOLID` of such faces;
+//!   `TESSELLATED_CURVE_SET`, `TESSELLATED_POINT_SET` and `TESSELLATED_WIRE`; and
+//!   `TESSELLATED_GEOMETRIC_SET` of any of these, each placed where a
+//!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges, an edge or
+//!   vertex that a representation lists by itself and any other item are
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
 //!   repeat points of its faces and are not read.
 //! - **[`TessellatedMesh`]** is the result: the file's points and triangles, the face of each
-//!   triangle, and whether they weld into a closed mesh. [`import`](crate::import) gives them
+//!   triangle, whether they weld into a closed mesh, and the polylines and lone points.
+//!   [`Reader`] reads one by its entity id. [`import`](crate::import) gives them
 //!   beside the bodies ([`Import::meshes`](crate::Import::meshes), [`ImportedMesh`]) with
 //!   names, colours, layers and the exact geometry they stand for; the product tree places
 //!   them ([`ProductTree::meshes`](crate::ProductTree::meshes), [`PlacedMesh`]).
@@ -35,23 +39,35 @@ use crate::ReadOptions;
 mod facets;
 mod held;
 mod item;
+mod lines;
+mod pieces;
 mod placed;
 mod soup;
 
+pub use facets::Reader;
 pub(crate) use held::Holders;
 pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
 pub(crate) use item::{listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
-pub use soup::{GivenNormals, TessellatedFace, TessellatedMesh};
+pub use soup::{
+    GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
+};
 
-/// Most times the solids and shells listed beside a face are looked through for one that has
-/// it, over the whole file. A file that lists a face beside its one solid takes one each time.
+/// Most times the solids, shells, wires and sets listed beside an item are looked through for
+/// one that has it, over the whole file. A file that lists a face beside its one solid takes one
+/// each time.
 pub const MAX_LOOK_UPS: usize = 2_000_000;
 /// Most points the coordinates lists of one file have, all that are read together (the pin's
 /// bound).
 pub const MAX_VERTICES: usize = 1_000_000;
 /// Most triangles the items of one file have, all together (the pin's bound).
 pub const MAX_TRIANGLES: usize = 2_000_000;
+/// Most corners the polylines of the items of one file have, with the points of its point sets,
+/// all together: as many as it may have points.
+pub const MAX_CORNERS: usize = MAX_VERTICES;
+/// Most items the solids, shells, wires and sets of one file list, all together: as many as it
+/// may have points. An item counts for each time it is reached.
+pub const MAX_ITEMS: usize = MAX_VERTICES;
 /// Coordinates at or past this magnitude (mm) are refused (the pin's bound).
 const MAX_COORDINATE: f64 = 1e9;
 
@@ -59,8 +75,7 @@ const MAX_COORDINATE: f64 = 1e9;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TessellatedError {
-    /// A tessellated item of a type that is not read, or one written as a complex instance:
-    /// its entity type.
+    /// A tessellated item of a type that is not read, or not where it is: its entity type.
     Unsupported {
         /// The item.
         entity: u64,
@@ -74,12 +89,12 @@ pub enum TessellatedError {
         /// What is wrong.
         what: Malformed,
     },
-    /// The item has more points or triangles than the budget of the read still has
-    /// ([`MAX_VERTICES`], [`MAX_TRIANGLES`]). None were read.
+    /// The item has more of something than the budget of the read still has
+    /// ([`MAX_VERTICES`], [`MAX_TRIANGLES`], [`MAX_CORNERS`], [`MAX_ITEMS`]). None were read.
     TooMany {
-        /// The item, or its `COORDINATES_LIST`.
+        /// The item, or the `COORDINATES_LIST` or set of it.
         entity: u64,
-        /// Which of the two.
+        /// Of what.
         what: Counted,
         /// How many it has.
         count: usize,
@@ -114,6 +129,10 @@ pub enum Counted {
     Points,
     /// Triangles.
     Triangles,
+    /// The corners of polylines and the points of point sets.
+    Corners,
+    /// The items of solids, shells, wires and sets.
+    Items,
 }
 
 /// What is wrong with a tessellated item's data.
@@ -142,8 +161,14 @@ pub enum Malformed {
     Triangle,
     /// A triangle strip or fan is not a list of three indices or more.
     Strip,
-    /// An item of a shell or solid is not an entity of the file.
+    /// A polyline is not a list of two indices or more, or a curve or point set is empty.
+    Run,
+    /// An item of a shell, solid, wire or set is not an entity of the file.
     Item,
+    /// The placement of a repositioned item is not an `AXIS2_PLACEMENT_3D` that reads.
+    Placement,
+    /// Sets are in each other too deep, or one holds itself.
+    Nesting,
 }
 
 impl fmt::Display for Malformed {
@@ -160,7 +185,10 @@ impl fmt::Display for Malformed {
             Self::TriangleCount => "there are no triangles",
             Self::Triangle => "a triangle is not three indices",
             Self::Strip => "a triangle strip or fan is not three indices or more",
+            Self::Run => "a polyline is not two indices or more, or there are none",
             Self::Item => "it or an item of it is not in the file",
+            Self::Placement => "its placement does not read",
+            Self::Nesting => "its sets are nested too deep, or one holds itself",
         })
     }
 }
@@ -210,6 +238,8 @@ impl fmt::Display for TessellatedError {
                 match what {
                     Counted::Points => "points",
                     Counted::Triangles => "triangles",
+                    Counted::Corners => "corners of polylines and points",
+                    Counted::Items => "items",
                 }
             ),
             Self::Units {
@@ -322,7 +352,7 @@ pub fn mesh(ex: &Exchange, id: u64, len: f64, doc: &Document) -> Result<TriMesh,
     if e.is_complex() || e.name() != "TRIANGULATED_SURFACE_SET" {
         return Err(unsupported(id, e));
     }
-    let read = facets::Reader::new(ex, BTreeMap::new()).read(id, len)?;
+    let read = Reader::new(ex).soup(id, len)?;
     let soup: Vec<_> = read.corners().collect();
     weld(&soup, Weld::Exact, doc).map_err(|cause| TessellatedError::Mesh { entity: id, cause })
 }

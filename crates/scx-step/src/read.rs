@@ -11,6 +11,7 @@ use crate::error::StepError;
 use crate::external;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
+use crate::shapes;
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated::{self, Contexts, ListedMesh};
 use crate::units::{self, Resolved, UnitsFault};
@@ -369,12 +370,14 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         lengths.meshes.insert(m.representation, length);
         placing.push((m.representation, m.context));
     }
-    for r in &products.representations {
+    // Those that maps have their origins in: one can list no more than that.
+    let origins: BTreeSet<usize> = products.maps.iter().map(|m| m.representation).collect();
+    for (at, r) in products.representations.iter().enumerate() {
         let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
         let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
         let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
         let (body, mesh) = (r.items.iter().any(body), r.items.iter().any(mesh));
-        let mapped = r.items.iter().any(mapped);
+        let mapped = r.items.iter().any(mapped) || origins.contains(&at);
         if body {
             let units = units::resolve(ex, r.context, opts.assume_units);
             lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
@@ -388,8 +391,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         }
     }
     // A body or mesh is read in the first representation that lists it and placed by each, scaled
-    // by the length of both, and a mapped item is placed by the length of the one that lists it:
-    // so what the length rests on is said of each.
+    // by the length of both, and a mapped item is placed by the length of the one that lists it
+    // and of the one its map has the origin in: so what the length rests on is said of each.
     for (representation, context) in placing {
         if !said.insert(representation) {
             continue;
@@ -426,7 +429,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             }
         }
     }
-    let (mut tree, left_out) = products::tree(&products, &lengths, &read_in, &mut holders)?;
+    let (alternatives, marks) = shapes::alternatives(ex, &products);
+    let (mut tree, left_out) =
+        products::tree(&products, &lengths, &read_in, &mut holders, alternatives)?;
     warnings.extend(left_out);
     let (left_out, managed) = external::fill(ex, &products, &mut tree.parts);
     warnings.extend(left_out);
@@ -446,7 +451,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
-    let read = tessellated::parts(ex, &meshes);
+    let mut read = tessellated::parts(ex, &meshes);
+    read.extend(marks);
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
     warnings.extend(unused::warnings(
         ex,
