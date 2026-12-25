@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! `angled_corner_block`'s bore rim chamfered (PF6697), what its points file cannot hold: the
 //! points' relative allowance is 7 mm3 on this body and the whole chamfer removes less than 9.
+//! And the breakout edges chamfered over a chamfered cut (PF8623).
 
 use scx_lab::case::Value;
 use scx_lab::run::{Mode, run_mode_body};
@@ -99,6 +100,39 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
                 counts,
                 Some((21, 51, 32)),
                 "cut {cut}, rim {size}, {mode:?}"
+            );
+        }
+    }
+}
+
+/// PF8623: the breakout edges chamfered 2 where the cut's shared edge is chamfered: each side
+/// edge ends 0.1 from an edge between two flat faces at a cut of 6, and one of its chamfer's
+/// rails ends on the face beside the one it ends on. The truth is the height over the plan
+/// integrated without a kernel, each foot 2 along its face's section (ruling D59) and the
+/// chamfer run on past its ends for the flat faces to cut.
+#[test]
+fn a_breakout_chamfer_ends_on_two_flat_faces() {
+    for (cut, truth) in [
+        (5.0, 71_302.719_422),
+        (5.9, 71_250.334_491),
+        (6.0, 71_243.721_872),
+        (6.1, 71_236.944_991),
+        (7.0, 71_168.298_330),
+    ] {
+        let p: Point = [
+            ("cut", Value::Text("chamfer".to_string())),
+            ("cut_size", Value::Num(cut)),
+            ("side", Value::Text("chamfer".to_string())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        for mode in [Mode::Sample, Mode::Prove] {
+            let (m, _) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+            let got = m.volume.map(|(v, _)| v);
+            assert!(
+                got.is_some_and(|v| (v - truth).abs() < 1e-5),
+                "cut {cut}, {mode:?}: {got:?}, not {truth}"
             );
         }
     }

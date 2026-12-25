@@ -163426,3 +163426,42 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8622, PF8896 as built (12-25)
+
+**The end faces of a round that rolled over are read from the face it rolled off.** `angled_corner_block`, side round 2, cut round: at a corner round of 10.8125 refused `blend_unrolled`; past 9, the bore's radius, up to 10.8 a wrong body with
+nothing found at Full (71436.352 at 9.02 and 71441.897 at 10 for 71443.421). Prove built it at every size asked from 9.02 to 10.8, Sample refused 9.05 to 9.3 (`blend_crease`). 9.01 and 10.81 were refused, 9 was right.
+
+- The ball between the bore and the corner round's tangent line stands past that line, on the flat side, so the round is rolled over onto the side (`tangent_roll::decide`). The edge ends where three faces meet, and the round's rail on the bore
+  leaves onto a second end face joined smoothly to the first. `plan::past_end_faces` reads the end faces round the vertex starting from the run's supports, but the side rolled onto does not reach the vertex: no end chain was found and the
+  leave stayed an overflow. At 10.8125 the flat-face route then took the side itself for a face the blend comes level with; below it the crease trim built the round of the unrolled ball.
+- `tangent_roll::at_ends` gives the faces at the edge's ends: a face rolled onto is read as the face rolled off. `plan::past_end_faces` and `corner::split_faces` start from it. The end is then the ordinary one over two end faces.
+- Truth 71443.421179 at every corner radius from 9 to 10.8167: the height over the plan integrated without a kernel, the round run on past its ends. scx gives it at 9.01, 9.1, 9.72, 10, 10.78, 10.8125 in both modes, and 71443.404452 at 10.9.
+  The wrong body was in b5333a66c7 with the same figures.
+- pin: `roll_over_tangent_edges` puts the solver on the face beyond before the trace, its corner's topology (`make_nx1_corner_topology`) read from the body's edge at the vertex: 71443.421179 at both sizes.
+- Tests: scx-blend `blend_end_over_two_faces::a_round_rolled_onto_a_side_ends_across_a_rounded_top`. Lab points `side_round_corner_10`, `side_round_corner_10_8125`.
+
+### PF8623 as built (12-25)
+
+**A flat face the blend's own end stands past is an end face, not one it passes.** The same case, side chamfer 2, cut chamfer 6: refused `blend_unrolled`, a rail leaving partway.
+
+- The side edge ends 0.1 from the edge between the two flat faces at the top, so one rail ends on the face beside the one the edge ends on. `past_face::carried` (PF7084) is for a neck between the ends of an edge: a flat face no end of the
+  edge is on, which a contact passes. That face is one here, passed at the end only. It put a column on it and the blend made there was refused.
+- A flat face that a contact at the chain's own end stands past, or level with, is no longer taken there. The crease trim cuts the chamfer at the two end faces, as at cuts of 5 and 7.
+- 71243.589699 (truth 71243.5898, D59), and 71243.721873 without the rim's round (71243.721872). The pin's 71243.465 is the straight distance 2 (docs/12 `chamfer-section-chord-setback`).
+- Cuts of 5.9 and 6 were refused; 5, 5.5, 6.1, 6.5 and 7 built and are the same.
+- Tests: scx-lab `angled_corner_block::a_breakout_chamfer_ends_on_two_flat_faces`. Upright prisms with a level and a falling top (slopes 0.3 to 1.5, walls hollow or bulging) build without the change too and do not show it. Lab point `side_chamfer_2_cut_chamfer_6`.
+
+### PF8638 as built (12-25)
+
+**A closed rim whose blend is off its face at the edge's middle starts where it is on it.** `hole_rim_over_round`, big round 4.5, the rim 0.5 from its tangent line, rounded or chamfered 1: refused `blend_unrolled`.
+
+- The rim is one closed edge, and the middle of its parameter is where it comes nearest the round. The first station's foot there is off the flat top, past the tangent line, so the link was told off its face from the start. With the edge's own
+  vertex there instead, the run starts on the flat and PF2381's pieces roll over and back.
+- `trace::off_over_smooth`: where that foot is off over a smooth edge, the closed edge starts a quarter in (`lone_starts`), as a lone open one does. It is not asked for end faces at its ends (PF2602): it has none.
+- The piece on the round was then marched for a whole turn, to the edge's own start. Past the exit back onto the flat the ball stands on the bare cylinder, and at the height of its axis the march stops. A piece round a closed edge now ends
+  where its rolled-on rail leaves its face (`Tracer::ends_off`), and the roll-on past that exit carries it on, as a held chamfer's does (PF5212).
+- Rounds within 1.1e-5 of the integral under Sample and 1e-8 under Prove at seven sizes; the round 1 at 4.5 is 23990.198226 (the pin's 23990.198225). Chamfers hold D59: 23980.539404 and 23980.539334 for 23980.539333; the pin's 23980.2555 has a
+  ball's feet (docs/12 `chamfer-held-at-feet-short-on-a-round`). The NURBS twins build within 3e-5 of the same figures.
+- pin: it traces the whole ring on the face rolled off and splits it at the rails' crossings of the tangent edge, each part retraced on the face beyond (`Recovery::segments`).
+- Tests: scx-blend `rim_middle_over_round`. Lab points `rim_round_1_round_4_5`, `rim_chamfer_1_round_4_5`.
