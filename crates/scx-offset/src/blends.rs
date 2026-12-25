@@ -1564,11 +1564,10 @@ pub(crate) fn with_blends(
     let first = carried_offset(body, asks, carried.clone(), offsetting, None, cx);
     let kept = match &first {
         Ok(Some(done)) => Some(inner_loops(&done.body)),
-        Ok(None) => return first,
         Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
             DeleteRefusal::GapDoesNotClose { .. },
         )))) => None,
-        Err(_) => return first,
+        Ok(None) | Err(_) => return first,
     };
     if kept.is_some_and(|n| n >= inner_loops(body)) {
         return first;
