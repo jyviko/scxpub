@@ -287,6 +287,7 @@ pub(crate) fn carried(
             plans: &plans,
             columns,
             retry: false,
+            parted: false,
             clear: true,
             mark,
         };

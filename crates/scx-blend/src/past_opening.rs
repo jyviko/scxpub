@@ -63,7 +63,7 @@ use crate::chain::seam_continuation;
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
+use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
 pub(crate) mod past_face;
 
@@ -986,6 +986,14 @@ fn plan_over_at(
     if (end - base).dot(n) >= 0.0 {
         return None;
     }
+    // a step past the end along the edge, inside the opening: no further than halfway to where
+    // that line leaves the cylinder, which a blend wider than the opening would pass (PF8894)
+    let across = onward - axis * onward.dot(axis);
+    let half = -(end - base).dot(across) / across.dot(across);
+    if half.is_nan() || half <= 0.0 {
+        return None;
+    }
+    let beyond = end + onward * half.min(0.25 * radius);
     let frame = frame_square_to(base, axis)?;
     let ext = body.bounding_box()?;
     // the part's extent along the axis
@@ -1062,8 +1070,7 @@ fn plan_over_at(
         stands: None,
         supports: [sa, sc],
         lids,
-        // a step past the end along the edge, inside the opening
-        beyond: end + onward * (0.25 * radius),
+        beyond,
         tolerance: near,
         wall,
         both,
@@ -1149,6 +1156,188 @@ fn plan_over(
         }
     }
     Ok(witnessed.then_some(plans))
+}
+
+/// Two of the picked edges of `asks` that are pieces of one straight edge, parted by an opening
+/// cut through the part, where the blend passes beside that opening: the first piece's edge and
+/// the opening's wall, for [`round_over_opening`] (row `PF8894`). `None` where no pair is.
+///
+/// The pieces lie on one line between the same two surfaces, and the ends that face each other
+/// are the only things on one wall there, exactly a cylinder. Each line of the blend along the
+/// edge meets that wall or passes it; how far it passes the wall's axis is linear over the
+/// section, so its greatest is at the edge or at a rail. Where every line meets the wall, each
+/// piece's blend ends on it and this gives `None`. Where one passes beside it, there is no end
+/// on the wall at all: which refusal the blend then meets, or which route, turned on where the
+/// wall's seam lies. The section's rails are read exactly between planes; beside a curved face
+/// the blend is taken to pass.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn parted_picks(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(EdgeId, FaceId)>, InsertError> {
+    if asks.iter().map(|a| a.edges.len()).sum::<usize>() < 2 {
+        return Ok(None);
+    }
+    let Some((size, _, reach)) = one_size(asks, opts) else {
+        return Ok(None);
+    };
+    // each end of a picked edge that lies on one cylinder besides the edge's two faces
+    let mut ends: Vec<Parted> = Vec::new();
+    for e in asks.iter().flat_map(|a| a.edges.iter().copied()) {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let [s0, s1] = faces_of(body, e)[..] else {
+            continue;
+        };
+        for v in edge.ends() {
+            let mut others = faces_at(body, v);
+            others.retain(|f| *f != s0 && *f != s1);
+            let [wall] = others[..] else {
+                continue;
+            };
+            let Some(Quadric::Cone {
+                origin,
+                axis,
+                radius,
+                tan: 0.0,
+            }) = Quadric::of(body, wall)
+            else {
+                continue;
+            };
+            let Some((at, onward, _)) = end_onward(body, e, v) else {
+                continue;
+            };
+            ends.push(Parted {
+                edge: e,
+                faces: [s0, s1],
+                wall,
+                axis: (origin, axis, radius),
+                at,
+                onward,
+            });
+        }
+    }
+    let Some(ext) = body.bounding_box().filter(|_| ends.len() > 1) else {
+        return Ok(None);
+    };
+    let whole = ext.min().distance(ext.max());
+    let near = whole * FIND;
+    for (i, a) in ends.iter().enumerate() {
+        for b in ends.iter().skip(i + 1) {
+            if a.faces_across(b, body, near, whole)
+                && a.passes_beside(body, (&size, reach), near, cx)?
+            {
+                return Ok(Some((a.edge, a.wall)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// An end of a picked edge on the wall of a round opening ([`parted_picks`]).
+struct Parted {
+    /// The edge.
+    edge: EdgeId,
+    /// Its two faces.
+    faces: [FaceId; 2],
+    /// The opening's wall.
+    wall: FaceId,
+    /// The wall's axis (a point and its direction) and radius.
+    axis: (Point3, Vec3, f64),
+    /// The end.
+    at: Point3,
+    /// The direction on past it.
+    onward: Vec3,
+}
+
+impl Parted {
+    /// Whether `b` is the end of the same straight edge's next piece, across the same wall.
+    fn faces_across(&self, b: &Self, body: &Brep, near: f64, size: f64) -> bool {
+        let gap = b.at - self.at;
+        let straight = |e: EdgeId| {
+            matches!(
+                body.edge(e).map(scx_brep::Edge::shape),
+                Some(scx_brep::EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                })
+            )
+        };
+        let same = |f: FaceId, g: FaceId| {
+            f == g
+                || matches!((Quadric::of(body, f), Quadric::of(body, g)), (Some(p), Some(q))
+                    if p.same(&q, near, size))
+        };
+        let [f0, f1] = self.faces;
+        let [g0, g1] = b.faces;
+        self.edge != b.edge
+            && self.wall == b.wall
+            && straight(self.edge)
+            && straight(b.edge)
+            && gap.dot(self.onward) > 0.0
+            && gap.cross(self.onward).length() <= near
+            && self.onward.dot(b.onward) < 0.0
+            && self.onward.cross(b.onward).length() <= near / size
+            && ((same(f0, g0) && same(f1, g1)) || (same(f0, g1) && same(f1, g0)))
+    }
+
+    /// Whether a line of the blend of `size` along the edge passes beside the wall
+    /// ([`parted_picks`]): one within `near` of only touching it counts.
+    fn passes_beside(
+        &self,
+        body: &Brep,
+        (size, reach): (&Size, f64),
+        near: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let (origin, axis, radius) = self.axis;
+        // the wall's opening runs along the edge: no line of the blend crosses it
+        let Some(off): Option<Vec3> = self.onward.cross(axis).normalized().map(Into::into) else {
+            return Ok(false);
+        };
+        let [f0, f1] = self.faces;
+        let flat = |f| matches!(Quadric::of(body, f), Some(Quadric::Plane { .. }));
+        if !(flat(f0) && flat(f1)) {
+            return Ok(true);
+        }
+        let mut budget = cx.budget();
+        let bend = character(body, self.edge, reach, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        let away = match bend {
+            Ok(Character::Sharp(Bend::Convex)) => -1.0,
+            Ok(Character::Sharp(_)) => 1.0,
+            Err(e) if stops(e.kind()) => return Err(InsertError::Plan(e)),
+            Ok(_) | Err(_) => return Ok(false),
+        };
+        let (Some(n0), Some(n1)) = (
+            crate::cliff::outward_at(body, f0, self.at),
+            crate::cliff::outward_at(body, f1, self.at),
+        ) else {
+            return Ok(false);
+        };
+        // from the edge into each face, square to the edge
+        let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
+            Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
+        };
+        let (Some(d0), Some(d1)) = (into(n0, n1), into(n1, n0)) else {
+            return Ok(false);
+        };
+        let half = 0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
+        // how far from the edge the rails run
+        let back = match size {
+            Size::Radius(_) => reach / fmath::tan(half),
+            Size::ChordWidth(_) => 0.5 * reach / fmath::sin(half),
+            _ => reach,
+        };
+        let past = |p: Point3| (p - origin).dot(off).abs() > radius - near;
+        Ok(past(self.at + d0 * back) || past(self.at + d1 * back))
+    }
 }
 
 /// The picked `edges` joined to `from` through shared vertices: the run (chain) holding it.
@@ -1755,6 +1944,7 @@ pub(crate) fn round_past_opening(
         plans: &plans,
         columns,
         retry: true,
+        parted: false,
         clear: false,
         mark,
     };
@@ -1780,17 +1970,21 @@ pub(crate) enum Over {
 /// witness `failed` (its traced edge and end face, [`plan_over`]); a plan whose geometry does
 /// not fit ([`Columns::Inapplicable`]) leaves the refusal to the other routes, while a step
 /// that gives nothing once planned ([`Columns::Failed`]) or a blend refused on the filled part
-/// is the route's answer.
+/// is the route's answer. With `parted` the route is chosen before any blend
+/// ([`parted_picks`], row PF8894), so there is no refusal to stand: a blend too large on the filled
+/// part is refused as too large on the pick it was found by.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget or a stop, a step's defect, a piece run into that is not picked, and with
+/// `parted` a blend too large.
 pub(crate) fn round_over_opening(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     failed: (EdgeId, FaceId),
     spent: u64,
+    parted: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Over, InsertError> {
     let mark = cx.scratch.owed_mark();
@@ -1821,6 +2015,7 @@ pub(crate) fn round_over_opening(
         plans: &plans,
         columns,
         retry: false,
+        parted,
         clear: false,
         mark,
     };
@@ -1935,6 +2130,8 @@ struct Made<'a> {
     /// Whether the route is the pin's retry after the blend's refusal: each made face owes
     /// [`Owed::PinRetry`].
     retry: bool,
+    /// Whether the route was chosen before any blend ([`parted_picks`]).
+    parted: bool,
     /// Whether the blend on the filled part must keep off the columns' own sides and top (row
     /// `PF7084`, [`on_columns`]): where it meets one, the route gives nothing.
     clear: bool,
@@ -2137,6 +2334,7 @@ fn built(
         plans,
         columns: cols,
         retry,
+        parted,
         clear,
         mark,
     } = made_from;
@@ -2283,15 +2481,40 @@ fn built(
         size,
         section,
     };
+    // two pieces asked roll past a face's far edge as two edges do; here they are one edge, which
+    // keeps it, and `blend_step` counts the edges of this ask itself
+    let whole = BlendOptions {
+        edge_overflow: match opts.edge_overflow {
+            EdgeOverflow::KeepGrooveRim => EdgeOverflow::KeepEdges,
+            asked => asked,
+        },
+        ..opts.clone()
+    };
     let rounded = m.run(
         cx,
-        |cx| crate::insert::blend_seams(&filled, &[ask], opts, cx),
+        |cx| {
+            // chosen before any blend, nothing yet judged the undrilled part: a round deeper than
+            // its face, say, is that part's own blend, so all of it is asked
+            if parted {
+                crate::insert::blend_step(&filled, &[ask], &whole, cx)
+            } else {
+                crate::insert::blend_seams(&filled, &[ask], opts, cx)
+            }
+        },
         |r| r.as_ref().map_or(0, |b| b.done.report.work),
     )?;
     let rounded = match rounded {
         Ok(done) => done,
         // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
         Err(e) if m.hard_error(&e) => return Err(e),
+        Err(InsertError::TooLarge { edge, fits, .. }) if parted => {
+            // named on the part asked: the filled part's own edges and faces are not the caller's
+            let pick = found_by.iter().find(|(e, _)| *e == edge).map(|x| x.1);
+            let Some(edge) = pick.or_else(|| picked.first().copied()) else {
+                return Ok(None);
+            };
+            return Err(InsertError::too_large(edge, fits));
+        }
         Err(_) => return Ok(None),
     };
     let Blended { done, made, .. } = rounded;
@@ -2957,6 +3180,7 @@ mod tests {
                     &BlendOptions::default(),
                     (failed, wall(failed)),
                     0,
+                    false,
                     cx,
                 );
                 match got {

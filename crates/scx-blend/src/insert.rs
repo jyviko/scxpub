@@ -1051,6 +1051,15 @@ pub enum InsertError {
         /// The opening's wall.
         wall: FaceId,
     },
+    /// Two picked edges are pieces of one edge parted by a round opening, and the blend passes
+    /// beside the opening, so it is the whole edge's with the opening cut again (row `PF8894`,
+    /// [`crate::past_opening::parted_picks`]); a step of that gave nothing.
+    PastPartedEdge {
+        /// The first piece.
+        edge: EdgeId,
+        /// The opening's wall.
+        wall: FaceId,
+    },
     /// The intersection of the passes of chamfers whose bands cover a whole picked edge
     /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
     /// construction is tried.
@@ -1419,6 +1428,7 @@ impl InsertError {
         match self {
             Self::OtherDocument
             | Self::RunsIntoUnpicked { .. }
+            | Self::PastPartedEdge { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::BandsCross { .. }
@@ -1605,6 +1615,7 @@ impl InsertError {
             Self::Swallowed { .. } => "blend_swallowed",
             Self::OverOpening { .. } => "blend_over_opening",
             Self::RunsIntoUnpicked { .. } => "blend_runs_into_unpicked",
+            Self::PastPartedEdge { .. } => "blend_past_parted_edge",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::CrossingPasses { .. } => "blend_crossing_passes",
             Self::Fill { .. } => "blend_setback_fill",
@@ -1885,6 +1896,11 @@ impl fmt::Display for InsertError {
                 f,
                 "the blend is wider than the opening its edge ends on and runs on into an edge \
                  past it that is not picked; an end at the opening is not built here"
+            ),
+            Self::PastPartedEdge { .. } => write!(
+                f,
+                "the picked edges are pieces of one edge parted by an opening the blend passes \
+                 beside; the blend of the whole edge with the opening cut through it is not built"
             ),
             Self::OverOpening { cause, .. } => write!(
                 f,
@@ -4956,6 +4972,25 @@ fn blend_uncut(
     {
         return Ok(made);
     }
+    // two picked pieces of one straight edge parted by a round opening the blend passes beside:
+    // no end on the opening's wall closes such a blend, so it is the whole edge's with the opening
+    // cut again (row PF8894), chosen from the geometry before the blend, wherever the wall's seam
+    // lies; once chosen, its answer is the blend's
+    // perf: PF8894: on two or more picked edges only, a read of the faces at their ends; where a
+    // pair is found, the fill's Booleans, the blend on the filled part and the cut (PF6211's route)
+    // in place of the blend at each end and the routes after its refusal
+    if let Some(at) = crate::past_opening::parted_picks(body, asks, opts, cx)? {
+        let spent = cx.scratch.charged().saturating_sub(charged);
+        match over_opening(body, asks, opts, at, spent, true, cx)? {
+            crate::past_opening::Over::Planned(made) => {
+                return made.map(|m| *m).ok_or(InsertError::PastPartedEdge {
+                    edge: at.0,
+                    wall: at.1,
+                });
+            }
+            crate::past_opening::Over::NotPlanned => {}
+        }
+    }
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
@@ -5021,24 +5056,11 @@ fn blend_uncut(
             // end is planned, the fill's Booleans, the round on the filled part and the cut
             if let Some(failed) = crate::past_opening::passes_over(&refused) {
                 let spent = cx.scratch.charged().saturating_sub(charged);
-                match crate::past_opening::round_over_opening(body, asks, opts, failed, spent, cx) {
-                    Ok(crate::past_opening::Over::Planned(made)) => {
+                match over_opening(body, asks, opts, failed, spent, false, cx)? {
+                    crate::past_opening::Over::Planned(made) => {
                         return made.map(|m| *m).ok_or(refused);
                     }
-                    Ok(crate::past_opening::Over::NotPlanned) => {}
-                    // the edge goes on past the opening, not picked (row PF8589, Brett D133):
-                    // the blend ends square at its pick's end where that end builds
-                    Err(named @ InsertError::RunsIntoUnpicked { .. }) => {
-                        return crate::carry_on::carry_on(
-                            body,
-                            asks,
-                            opts,
-                            crate::carry_on::Route::PinRetry,
-                            cx,
-                        )?
-                        .ok_or(named);
-                    }
-                    Err(e) => return Err(e),
+                    crate::past_opening::Over::NotPlanned => {}
                 }
             }
             // a refusal at a corner goes there too, only where the foot of a wall leaning over
@@ -5098,6 +5120,32 @@ fn blend_uncut(
                 return Ok(made);
             }
             Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?)
+        }
+        done => done,
+    }
+}
+
+/// [`crate::past_opening::round_over_opening`] at the picked edge and wall `at`. Where the edge
+/// goes on past the opening and that piece is not picked (row PF8589, Brett D133), the blend
+/// ends square at its pick's end where that end builds ([`crate::carry_on`]).
+///
+/// # Errors
+///
+/// Those of the two routes.
+fn over_opening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    at: (EdgeId, FaceId),
+    spent: u64,
+    parted: bool,
+    cx: &mut Cx<'_>,
+) -> Result<crate::past_opening::Over, InsertError> {
+    match crate::past_opening::round_over_opening(body, asks, opts, at, spent, parted, cx) {
+        Err(named @ InsertError::RunsIntoUnpicked { .. }) => {
+            let route = crate::carry_on::Route::PinRetry;
+            let made = crate::carry_on::carry_on(body, asks, opts, route, cx)?.ok_or(named)?;
+            Ok(crate::past_opening::Over::Planned(Some(Box::new(made))))
         }
         done => done,
     }
@@ -35525,6 +35573,7 @@ impl scx_brep::Located for InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
+            Self::PastPartedEdge { edge, wall } => [edge.loci(), wall.loci()].concat(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -35624,6 +35673,7 @@ impl InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
+            Self::PastPartedEdge { edge, wall } => [edge.loci(), wall.loci()].concat(),
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }

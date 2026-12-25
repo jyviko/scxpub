@@ -162508,6 +162508,35 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   `the_refusal_names_the_pick_and_the_wall_that_lead_to_the_piece` (two bores, either order of the picks). sampled: none new. retries: the square end is the pin's own retry, its faces owe `PinRetry`.
   slow-downs: on that route alone, a point of each unpicked edge of the part held against the filled edges. pin-shape: none.
 
+## PF8894 as built: both pieces of an edge parted by a bore, blended past it (12-25, `area-lab-split-edge-1`)
+
+A block 60 x 30 x 20 with a bore of radius 0.602 through the middle of its top front edge, both pieces picked for one blend that passes beside
+the bore. At some places of the bore wall's seam it was refused: `blend_trim` (lean 10, seam 1.0, size 3; lean 70, seam -0.7, round 1.3),
+`blend_finish` (lean 20, along the edge 45, seam 1.0, chamfer 1.3), and on a half rod `blend_corner` (seam 0, every round from 0.65).
+
+- **Cause.** Such a blend has no end on the bore's wall, so each piece's own end always fails. How it fails turns on where the seam lies, and
+  the routes after a refusal are chosen by its kind: `PassesOverEndFace` led to the fill, blend and cut (PF6211), `RunsOut` between planes to
+  the run-out (`carry_on`), and `Trim`, `Finish` and `RunsOut` beside a curved face to nothing.
+- **As built.** `past_opening::parted_picks` reads it from the geometry before any blend: two picked edges, straight and on one line, between the
+  same two surfaces, whose facing ends lie on one cylinder. A line of the blend along the edge meets that cylinder where it passes the axis
+  within the radius, and that distance is linear over the section, so the edge and the two rails decide. Where a rail passes beside, the
+  route is `round_over_opening`; where all meet the wall, each piece ends on it as before. The seam is not read. Beside a curved face the route is
+  always taken.
+- **The whole blend is asked of the filled part** (`blend_step`), not only its rounding step: nothing has judged the undrilled part yet. A round
+  deeper than the front ends on the front's lower edge, as on the plain block (two picks drop that rule, and on the filled part they are one
+  edge again); a blend past the foot of a ridge runs into the ridge, where main refused 6, 8 and 28.
+- **Once chosen it is the answer.** A step that gives nothing is refused as `PastPartedEdge` (`blend_past_parted_edge`); a blend too large on
+  the filled part is `TooLarge` on the pick, but one running into material loses its own name. A blind bore is still not planned and goes the old way.
+- **A size limit that was none.** The plan tests a point a quarter of the size past the pick's end for lying in the opening. From a size of
+  four bores on it lay beyond the bore, and the plan was dropped (rounds of 5 on the half rod were refused). It now goes no further than
+  halfway across the opening. The witness route of PF6211 shares this.
+- **PF8893.** Two such bores 2 mm apart, only the outer pieces picked: PF8589's guard already keeps the middle piece sharp; only a test is new.
+- Tests: `unpicked_past_opening::both_pieces_are_blended_past_the_bore_wherever_its_seam_lies` (volumes from the integral over the section),
+  `a_round_deeper_than_the_front_is_the_plain_blocks_less_the_bore`,
+  `a_blend_into_a_ridge_behind_the_edge_is_the_undrilled_parts_less_the_bore`, `the_middle_piece_between_two_bores_stays_sharp`. sampled: none new. retries: none
+  added; the fill's Boolean joins the bore's wall again across its seam and there takes its own fallback more often (`Owed::ScxRetry`, PF1251).
+- Not covered: different sizes on the two pieces, an opening with flat walls, the spline copy of the block (refused by name as before).
+
 ## PF8712 as built (2026-12-25): the check on a tolerance or an ordinary size takes a STEP file to AP242 edition 2 (Brett, D153)
 
 - The schema of edition 1 takes no property on a tolerance or a `DIMENSIONAL_SIZE`. With validation properties on and no edition named,

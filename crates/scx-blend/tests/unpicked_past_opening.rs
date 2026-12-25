@@ -126,6 +126,146 @@ fn both_pieces_picked_are_blended_over_the_bore() {
     }
 }
 
+/// The bore through (30, 0, 20), leaning `lean` degrees off the top and `along` along the edge,
+/// its wall's seam `seam` round from the edge's side.
+fn leaning_bore(at: f64, lean: f64, along: f64, seam: f64) -> Brep {
+    let [s, sa, sin] = [lean.to_radians(), along.to_radians(), seam].map(fmath::sin);
+    let [c, ca, cos] = [lean.to_radians(), along.to_radians(), seam].map(fmath::cos);
+    let d = [sa, ca * c, -ca * s];
+    let (u, w) = ([ca, -sa * c, sa * s], [0.0, s, c]);
+    let from = [at - 20.0 * d[0], -20.0 * d[1], 20.0 - 20.0 * d[2]];
+    let f = frame(from, d, [0, 1, 2].map(|i| cos * u[i] + sin * w[i]));
+    with_cx(|cx| {
+        scx_make::cylinder(&f, mm(BORE), mm(100.0), cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// Both pieces picked, the blend passing beside the bore, wherever the seam of the bore's wall
+/// lies (row PF8894): one blend of the whole edge, the bore cut through it. Before, some seams
+/// were refused (`blend_trim`, `blend_finish`; on the half rod `blend_corner`). Expected: the
+/// integral over the blend's section of 60 less the bore's chord there.
+#[test]
+fn both_pieces_are_blended_past_the_bore_wherever_its_seam_lies() {
+    let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
+    let f = frame([0.0, 30.0, 20.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    let bar = with_cx(|cx| scx_make::cylinder(&f, mm(30.0), mm(60.0), cx).unwrap().body);
+    let rod = common(&bar, &block([-1.0, -1.0, -20.0], [62.0, 62.0, 40.0]));
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    for (part, lean, along, seams, ask, size, expected) in [
+        (&plain, 10.0, 0.0, [1.0, 0.0], round, 3.0, 114.665_696),
+        (&plain, 10.0, 0.0, [1.0, 0.0], chamfer, 3.0, 267.896_754),
+        (&plain, 70.0, 0.0, [-0.7, 0.0], round, 1.3, 21.406_180),
+        (&plain, 20.0, 45.0, [1.0, 0.0], chamfer, 1.3, 49.688_883),
+        // wider than four bores: a quarter of the size past the pick is beyond the bore
+        (&plain, 20.0, 0.0, [1.0, 0.0], round, 5.0, 319.602_759),
+        (&rod, 20.0, 0.0, [0.0, 1.0], round, 0.65, 5.521_441),
+        (&rod, 20.0, 0.0, [0.0, 1.0], round, 3.0, 135.726_977),
+        (&rod, 20.0, 0.0, [0.0, 1.0], round, 5.0, 430.616_238),
+    ] {
+        for (seam, proofs) in seams.into_iter().flat_map(|s| MODES.map(|p| (s, p))) {
+            let case = format!("{proofs:?} lean {lean} along {along} seam {seam} size {size}");
+            let body = cut(part, &leaning_bore(30.0, lean, along, seam));
+            let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+            let done = blended(&body, &picks, ask, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let took = vol(&body) - vol(&done.done.body);
+            assert!(
+                (took - expected).abs() < 1e-5,
+                "{case}: took {took}, not {expected}"
+            );
+        }
+    }
+}
+
+/// Both pieces picked, a round of 25 deeper than the block's 20: the plain block's own round, which
+/// ends on the front's lower edge, less the bore. On the lower edge the ball stands `sqrt(25^2 -
+/// 5^2)` in from the front, so the section taken is `20 sqrt(600)` less the circle's part from 5 to 25.
+#[test]
+fn a_round_deeper_than_the_front_is_the_plain_blocks_less_the_bore() {
+    let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
+    let bore = leaning_bore(30.0, 20.0, 0.0, 1.0);
+    let body = cut(&plain, &bore);
+    let (r, up) = (25.0_f64, 5.0_f64);
+    let part = 0.5 * (r * r * (0.5 * PI - fmath::asin(up / r)) - up * (r * r - up * up).sqrt());
+    let taken = 60.0 * (20.0 * (r * r - up * up).sqrt() - part);
+    for proofs in MODES {
+        let whole = blended(&plain, &[[14.7, 0.0, 20.0]], round_ask, r, proofs).unwrap();
+        let took = vol(&plain) - vol(&whole.done.body);
+        assert!(
+            (took - taken).abs() < 1e-5,
+            "{proofs:?}: took {took}, not {taken}"
+        );
+        let truth = vol(&cut(&whole.done.body, &bore));
+        let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+        let done = blended(&body, &picks, round_ask, r, proofs).unwrap();
+        sound(&format!("{proofs:?}"), &done.done.body);
+        let v = vol(&done.done.body);
+        assert!((v - truth).abs() < 1e-5, "{proofs:?}: {v}, not {truth}");
+    }
+}
+
+/// The block with a ridge standing on its top 5 mm behind the edge, both pieces picked, a blend that
+/// reaches past the ridge's foot: the undrilled part's own blend, which runs into the ridge, less
+/// the bore. Before, 6 and 8 were refused as too large.
+#[test]
+fn a_blend_into_a_ridge_behind_the_edge_is_the_undrilled_parts_less_the_bore() {
+    let whole = union(
+        &block([0.0; 3], [60.0, 30.0, 20.0]),
+        &block([0.0, 5.0, 19.0], [60.0, 25.0, 11.0]),
+    );
+    let bore = leaning_bore(30.0, 20.0, 0.0, 1.0);
+    let body = cut(&whole, &bore);
+    let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    for (ask, size) in [(round, 6.0), (round, 12.0), (chamfer, 8.0)] {
+        for proofs in MODES {
+            let plain = blended(&whole, &[[14.7, 0.0, 20.0]], ask, size, proofs).unwrap();
+            let truth = vol(&cut(&plain.done.body, &bore));
+            let done = blended(&body, &picks, ask, size, proofs)
+                .unwrap_or_else(|e| panic!("{proofs:?} {size}: {e:?}"));
+            sound(&format!("{proofs:?} {size}"), &done.done.body);
+            let v = vol(&done.done.body);
+            assert!(
+                (v - truth).abs() < 1e-5,
+                "{proofs:?} {size}: {v}, not {truth}"
+            );
+        }
+    }
+}
+
+/// Two bores 2 mm apart through the edge, only the two outer pieces picked: the short middle
+/// piece stays sharp (row PF8893; main blended it too, with no warning). Each outer piece's blend
+/// ends square at its bore, 29 - 0.602 long. Under Sample a prism that only touches the bore's
+/// wall may be refused (row PF8794), by name.
+#[test]
+fn the_middle_piece_between_two_bores_stays_sharp() {
+    let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
+    let one = cut(&plain, &leaning_bore(29.0, 20.0, 0.0, 1.0));
+    let body = cut(&one, &leaning_bore(31.0, 20.0, 0.0, 1.0));
+    let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+    for (proofs, size) in MODES.into_iter().flat_map(|p| [(p, 2.0), (p, 3.0)]) {
+        for (round, ask) in [(true, round_ask as Ask), (false, chamfer_ask as Ask)] {
+            let case = format!("{proofs:?} round {round} {size}");
+            match blended(&body, &picks, ask, size, proofs) {
+                Ok(done) => {
+                    sound(&case, &done.done.body);
+                    let took = vol(&body) - vol(&done.done.body);
+                    let expected = 2.0 * section(round, size) * (29.0 - BORE);
+                    assert!(
+                        (took - expected).abs() < 1e-6,
+                        "{case}: took {took}, not {expected}"
+                    );
+                }
+                Err(InsertError::RunsIntoUnpicked { .. }) if proofs == Proofs::Sample && round => {}
+                Err(e) => panic!("{case}: {e:?}"),
+            }
+        }
+    }
+}
+
 /// A bore right through from each long edge of the top, clear of each other, both pieces picked at the front and one at the
 /// back: the front's blend runs over its bore, the back's ends square at the pick, in either
 /// order of the picks. Expected: the front's two rounded alone, less the back piece's prism.
