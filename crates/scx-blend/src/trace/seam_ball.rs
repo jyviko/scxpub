@@ -36,12 +36,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::Support;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Definition, Generator, Surface, SurfaceError};
 
 use super::ABOVE;
 use crate::TraceError;
 use crate::chain::curve_of;
+use crate::leave::iso::iso_of;
 
 /// The most plane boxes [`plane_misses`] judges before it gives up undecided: a bound on the
 /// work of a decision, not a tolerance (an undecided plane keeps the edge's route).
@@ -871,19 +873,60 @@ struct Touch {
     by: [(V3, V3); 2],
 }
 
-/// [`Touch`] of `s` over the box `[u, v]`, kept on its domain; `None` where it has no
-/// enclosure or its normal may vanish.
+/// Whether a direction's parameters `x` lie in its knots' domain and meet no inner knot there of
+/// full multiplicity, where the partials, and with them the normal, may jump.
+fn on_one_smooth_run(knots: &scx_nurbs::KnotVector, x: Ivl) -> bool {
+    let (p, d) = (knots.degree(), knots.domain());
+    let all = knots.knots();
+    let met = all.partition_point(|&k| k < x.lo)..all.partition_point(|&k| k <= x.hi);
+    d.min() <= x.lo
+        && x.hi <= d.max()
+        && all.get(met).is_some_and(|met| {
+            met.iter()
+                .all(|&k| k == d.min() || k == d.max() || knots.multiplicity(k) < p)
+        })
+}
+
+/// Whether the box `uv` lies in the surface's own domain and its unit normal is continuous over
+/// it, so that a jet's hull over the box holds for every step between two of its points. A box
+/// past an end is not cut back to it: the jet at the end says nothing of the rest (t2 1274L).
+fn whole(s: &Surface, uv: [Ivl; 2]) -> bool {
+    let of = |g: &Generator| match g {
+        Generator::Nurbs(n) => Some(Some(n.knot_vector().clone())),
+        Generator::Line { .. } | Generator::Conic { .. } => Some(None),
+        // a screw's section, which neither an extrusion nor a revolution has
+        _ => None,
+    };
+    let knots = match s {
+        Surface::Nurbs(n) => {
+            [ParamAxis::U, ParamAxis::V].map(|axis| Some(n.knot_vector(axis).clone()))
+        }
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => match of(&e.generator()) {
+                Some(k) => [k, None],
+                None => return false,
+            },
+            Definition::Revolution(r) => match of(&r.generator()) {
+                Some(k) => [None, k],
+                None => return false,
+            },
+            _ => return false,
+        },
+        _ => [None, None],
+    };
+    let d = s.domain();
+    uv.iter().zip([d.u, d.v]).zip(knots).all(|((&x, d), k)| {
+        d.holds(x.lo) && d.holds(x.hi) && k.is_none_or(|k| on_one_smooth_run(&k, x))
+    })
+}
+
+/// [`Touch`] of `s` over the box `[u, v]`; `None` where the box is not [`whole`] on it, where it
+/// has no enclosure or where its normal may vanish.
 fn touch(s: &Support, [u, v]: [Ivl; 2]) -> Option<Touch> {
-    let mut b = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
-    if let Surface::Nurbs(net) = s.surface() {
-        let (lo, hi) = (net.domain().min(), net.domain().max());
-        b = Extent2d::from_bounds(
-            u.lo.clamp(lo.x, hi.x),
-            v.lo.clamp(lo.y, hi.y),
-            u.hi.clamp(lo.x, hi.x),
-            v.hi.clamp(lo.y, hi.y),
-        )?;
+    if !whole(s.surface(), [u, v]) {
+        return None;
     }
+    let b = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
     let j = s.surface().swept_jet_over(b)?;
     let [su, sv, suu, suv, svv] = [j.su, j.sv, j.suu, j.suv, j.svv].map(|d| [d.x, d.y, d.z]);
     let up = cross(su, sv);
@@ -911,7 +954,8 @@ fn touch(s: &Support, [u, v]: [Ivl; 2]) -> Option<Touch> {
 ///
 /// with every term and partial enclosed from the surfaces' own jets: one root in the box, both
 /// feet moving on their surfaces with it, so there is no choice of foot along the way. `None`
-/// where that is not shown.
+/// where that is not shown, as where the box leaves the seam's range or a support's domain, or
+/// meets a knot the normal may turn at ([`whole`]).
 fn proved_ball(
     [net, wall]: [&Support; 2],
     seam: &Curve2,
@@ -920,10 +964,21 @@ fn proved_ball(
 ) -> Option<SeamTouch> {
     // the ball's centre from the net and its derivative along the seam, with the net's point
     // and normal
+    let held = iso_of(seam);
     let from_net = |s: Ivl| {
+        let run = seam.domain();
+        if !(run.holds(s.lo) && run.holds(s.hi)) {
+            return None;
+        }
         let j = seam.jet_over::<Ivl, 1>(s, scx_nurbs::Approach::Above);
-        let [d] = j.d;
-        let t = touch(net, [j.point.x, j.point.y])?;
+        let ([mut d], mut at) = (j.d, j.point);
+        // a seam along the net's own rim holds that parameter exactly, with no rounding past it
+        match held {
+            Some((0, u)) => (at.x, d.x) = (Ivl::from(u), Ivl::from(0.0)),
+            Some((_, v)) => (at.y, d.y) = (Ivl::from(v), Ivl::from(0.0)),
+            None => {}
+        }
+        let t = touch(net, [at.x, at.y])?;
         let [(pu, nu), (pv, nv)] = t.by;
         let along = |a: V3, b: V3| add(scale(a, d.x), scale(b, d.y));
         let c = add(t.p, scale(t.n, Ivl::from(on)));
@@ -1025,6 +1080,14 @@ mod tests {
             assert!((ball.centre - Point3::new(4.0, 0.0, 1.0)).length() < 1e-9);
             assert!(ball.tangent.x.abs().max(ball.tangent.z.abs()) < 1e-9);
         }
+        // the same plane from y = 0.01 up (t2 1274L): the ball's foot would stand just off it
+        let short = net([
+            [5.0, 0.01, -5.0],
+            [5.0, 0.01, 5.0],
+            [5.0, 10.01, -5.0],
+            [5.0, 10.01, 5.0],
+        ]);
+        assert!(proved_ball([&floor, &short], &seam, [1.0, ow], [0.4, 0.0, 0.6]).is_none());
         let beside = net([
             [0.0, 1.0, -5.0],
             [0.0, 1.0, 5.0],
@@ -1033,6 +1096,26 @@ mod tests {
         ]);
         for ow in [1.0, -1.0] {
             assert!(proved_ball([&floor, &beside], &seam, [1.0, ow], [0.4, 0.4, 0.6]).is_none());
+        }
+    }
+
+    /// A box is read past no end and over no knot the partials may jump at, and over a smooth one
+    /// it is.
+    #[test]
+    fn a_box_is_whole_inside_the_knots_and_over_smooth_ones() {
+        let kv = |p, k: &[f64]| scx_nurbs::KnotVector::new(p, k.to_vec()).unwrap();
+        let smooth = kv(2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
+        let creased = kv(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        for (k, lo, hi, want) in [
+            (&smooth, 0.4, 0.6, true),
+            (&smooth, 0.0, 1.0, true),
+            (&smooth, -1e-12, 0.1, false),
+            (&smooth, 0.9, 1.0 + 1e-12, false),
+            (&creased, 0.4, 0.6, false),
+            (&creased, 0.5, 0.6, false),
+            (&creased, 0.51, 1.0, true),
+        ] {
+            assert_eq!(on_one_smooth_run(k, Ivl::new(lo, hi)), want, "[{lo}, {hi}]");
         }
     }
 
