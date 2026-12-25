@@ -161576,3 +161576,21 @@ allowance do not cross. One centre, a shared vertex and faces side by side acros
 Seconds, one busy host, release, Prove, r 9.9 / 9.99 / 9.999: blend b5333a66c7 0.015 / 0.015 / 0.015,
 f61b022f77 0.28 / 2.2 / 24, now 0.024 / 0.022 / 0.023; full check f61b022f77 0.33 / 2.2 / 22, now 0.06 at
 each. At 9.9999 as at 9.9.
+
+## PF8806 as built (12-25)
+
+A round of 0.5 on the start edge of a coil joined to a cylinder never came back once the coil ran on past
+its own start, 1.25 turns and more, where the cylinder's seam was turned from the coil's start. The
+cylinder's face then has a uv box of two whole turns. Before a pair is asked, `within_surface` tells whether
+a vertex's record reaches the other face: it cuts that face's box into cells across the longer way, a way's
+length read by two chords through the cell's middle. Over two turns the ends and the middle are one point,
+so it read no length round the axis and cut the cell thinner along the axis without end; the box of a whole
+turn, on axes turned from the world's, held the vertex 3 mm off the wall, so no cell was told apart.
+
+The search now reads at most one period in each direction that has one: the surface takes the same points
+over the rest. Over one turn both ends are one point and the middle is the one across from it, so the chords
+read two diameters, and no part of a turn has its middle on its ends.
+
+`tube`'s `cell_halves` and `parted`'s cells are measured by the same chords. Both stop at 2048 and 4096
+pairs of cells, so a box of two turns costs them their proof there, not their end, and the pair is asked as
+before. They read a face's trims in the cell, so their boxes are not cut to one period.

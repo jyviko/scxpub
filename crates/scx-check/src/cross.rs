@@ -2506,10 +2506,15 @@ fn vertex_near(
 /// taken by a scan of all (`PF4060`, the Full check of a cube's corner dipped `1.01e-5`
 /// under a block's top, ran for minutes).
 fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
-    let Some(uv) = face.uv_box() else {
-        return true;
+    face.uv_box()
+        .is_none_or(|uv| near_over(face.surface(), uv, p, reach, zone).0)
+}
+
+/// [`within_surface`]'s search over the box `uv` of `surface`, and how many cells it read.
+fn near_over(surface: &Surface, uv: Extent2d, p: Point3, reach: f64, zone: f64) -> (bool, usize) {
+    let Some(uv) = one_period(surface, uv) else {
+        return (true, 0);
     };
-    let surface = face.surface();
     let lower = |c: Extent2d| {
         surface.box_over(c).map(|bx| {
             let iv = [
@@ -2521,9 +2526,10 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
         })
     };
     let Some((d, len)) = lower(uv) else {
-        return true;
+        return (true, 0);
     };
     let mut cells = vec![(d, len, uv)];
+    let mut read = 0;
     loop {
         let Some(k) = cells
             .iter()
@@ -2531,15 +2537,16 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
             .min_by(|x, y| x.1.0.total_cmp(&y.1.0))
             .map(|(k, _)| k)
         else {
-            return false;
+            return (false, read);
         };
         let (d, len, c) = cells.swap_remove(k);
+        read += 1;
         if d > reach {
-            return false;
+            return (false, read);
         }
         let m = c.mid();
         if (surface.point(m) - p).length() <= reach || len <= zone {
-            return true;
+            return (true, read);
         }
         let (lo, hi) = (c.min(), c.max());
         let at = |u: f64, v: f64| surface.point(Point2::new(u, v));
@@ -2553,7 +2560,7 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
         let cut = |a: f64, b: f64| (2.0 * a).partial_cmp(&b) != Some(Ordering::Less);
         let (cut_u, cut_v) = (cut(long_u, long_v), cut(long_v, long_u));
         if (cut_u && !(lo.x < m.x && m.x < hi.x)) || (cut_v && !(lo.y < m.y && m.y < hi.y)) {
-            return true;
+            return (true, read);
         }
         let us: &[(f64, f64)] = if cut_u {
             &[(lo.x, m.x), (m.x, hi.x)]
@@ -2570,12 +2577,30 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
                 let Some((q, (d, len))) =
                     Extent2d::from_bounds(x0, y0, x1, y1).and_then(|q| lower(q).map(|l| (q, l)))
                 else {
-                    return true;
+                    return (true, read);
                 };
                 cells.push((d, len, q));
             }
         }
     }
+}
+
+/// `uv` cut to one period in each direction of `surface` that has one: over more of it the surface
+/// only takes the same points again. A face whose trims wind on, a cylinder's under a coil joined to
+/// it, has a box of two turns and more (row `PF8806`). [`near_over`] measures a cell by two chords
+/// through its middle. Over one turn both its ends are one point and the middle is the one across from
+/// it, so the chords are two diameters. Over two turns the middle is that point too: no width is read,
+/// and the cell was cut thinner along the axis without end. A cell of one turn or less, and every part
+/// of it, has its middle off its ends. The end is rounded up, so the period is held whole.
+fn one_period(surface: &Surface, uv: Extent2d) -> Option<Extent2d> {
+    let end = |d: ParamDomain, lo: f64, hi: f64| {
+        d.period().map_or(hi, |p| {
+            let slack = 4.0 * f64::EPSILON * (lo.abs() + p);
+            hi.min(lo + p + slack)
+        })
+    };
+    let (d, lo, hi) = (surface.domain(), uv.min(), uv.max());
+    Extent2d::from_bounds(lo.x, lo.y, end(d.u, lo.x, hi.x), end(d.v, lo.y, hi.y))
 }
 
 /// The pieces two faces of one surface in one parameterization share (module doc, "One NURBS
@@ -8728,6 +8753,83 @@ mod tests {
             assert!(within_surface(f, c, 1.1 * d, zone), "{}: near", f.id());
         }
         assert_eq!(slanted, 4, "four slanted sides");
+    }
+
+    /// Row PF8806: a point 0.01 off a cylinder and off a torus is near at twice that and apart at half
+    /// of it, over a box of any number of turns that holds the place, and not near over one that does not:
+    /// just under a turn, a turn, just over it, two (where a cell's ends and its middle are one point)
+    /// and more, in either direction of the torus and in both. Each is told in few cells. The bodies'
+    /// frames are turned off the axes, as the cylinder's was under the coil.
+    #[test]
+    fn a_point_beside_a_face_that_winds_on_is_told_in_few_cells() {
+        let zone = 1e-5;
+        let mm = Length::from_mm;
+        let Some(frame) = Frame::new(
+            Point3::new(1.0, 2.0, 3.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(fmath::cos(0.6131), fmath::sin(0.6131), 0.0),
+        ) else {
+            panic!("frame")
+        };
+        let (Ok(cylinder), Ok(torus)) = (
+            scx_surface::Cylinder::new(frame, mm(19.0), scx_num::frame::Sense::Forward),
+            scx_surface::Torus::new(frame, mm(19.0), mm(4.0), scx_num::frame::Sense::Forward),
+        ) else {
+            panic!("surfaces")
+        };
+        let turns = [
+            0.75,
+            1.0 - 1e-9,
+            1.0,
+            1.0 + 1e-9,
+            1.25,
+            2.0 - 1e-9,
+            2.0,
+            2.0 + 1e-9,
+            4.0,
+            7.7,
+        ];
+        // the place, a part of a period on from the box's start, and the boxes too short to hold it
+        let (place, short) = (0.6, [0.1, 0.5]);
+        for (surface, both) in [
+            (Surface::Cylinder(cylinder), false),
+            (Surface::Torus(torus), true),
+        ] {
+            let d = surface.domain();
+            let Some(pu) = d.u.period() else {
+                panic!("no turn")
+            };
+            let pv = d.v.period();
+            assert_eq!(pv.is_some(), both);
+            for start in [0.0, -1.3, 2.4] {
+                let u0 = start * pu;
+                // the cylinder's other direction runs over the coil's 60
+                let (v0, high) = pv.map_or((-15.0, 60.0), |p| (start * p, p));
+                let at = Point2::new(u0 + place * pu, v0 + place * high);
+                let (foot, n) = (surface.point(at), surface.normal(at, [Approach::Above; 2]));
+                let Some(n) = n else { panic!("normal") };
+                let p = foot + n.as_vec() * 0.01;
+                let up: &[f64] = if both { &turns } else { &[1.0] };
+                for &tu in &turns {
+                    for &tv in up {
+                        let Some(uv) = Extent2d::from_bounds(u0, v0, u0 + tu * pu, v0 + tv * high)
+                        else {
+                            panic!("box")
+                        };
+                        let (near, a) = near_over(&surface, uv, p, 0.02, zone);
+                        let (far, b) = near_over(&surface, uv, p, 0.005, zone);
+                        assert!(near && !far, "{start} {tu} {tv}: {near} {far}");
+                        assert!(a.max(b) < 2000, "{start} {tu} {tv}: {a} {b}");
+                    }
+                }
+                for tu in short {
+                    let Some(uv) = Extent2d::from_bounds(u0, v0, u0 + tu * pu, v0 + high) else {
+                        panic!("box")
+                    };
+                    assert!(!near_over(&surface, uv, p, 0.02, zone).0, "{start} {tu}");
+                }
+            }
+        }
     }
 
     /// PF4060: a point off the middle of a sliver face (a slab 1e-4 thick, 50 mm wide, turned
