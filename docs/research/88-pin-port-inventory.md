@@ -162560,7 +162560,7 @@ sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also r
   bracket, certified on the edge's own faces where they allow it (`Claim::CurveOnSurfaces`); one proved past it to the writer's width, or as the use's
   certified bound where that is less. Never less than the gap. A first form recorded every such gap at the wider bound, `Measured`, and took the place of an opened
   mouth's corner record (PF3159) and of a torus seam's (PF3550); their tests caught it.
-- **An unfinished search is no measurement** (review 1276F). A search the budget ends is the Boolean's exhaustion, a stop its cancel, and its own fault the defect `EdgeGap`,
+- **An unfinished search is no measurement** (review 1276F), in the fitting writer's new checks and the shared certificate check; the older loops writer still brackets some. A search the budget ends is the Boolean's exhaustion, a stop its cancel, and its own fault the defect `EdgeGap`,
   here and where the edge's own faces are asked for the certificate; only a bracket floating point ended is read. Every search ends before the first
   record is written, and the merged face's splice records only once its loops are placed.
 - **Callers of the fitting writer.** The two loop writes of `imprint` (whole faces, and faces cut) are where the cases land. The merged face's splice and a contact
@@ -162636,7 +162636,7 @@ finished body no longer said it.
 
 - **What was wrong.** PF8446's end, with every face a net and every edge a NURBS curve, promotion on: the blend still ran on through the narrow end. Of 80 bodies
   (narrow part 2 and 6 long, its bottom edge chamfered or rounded 1, rounds and chamfers of 4.5 to 9) 64 were wrong, each clean under the full check and with no
-  message, under Sample and under Prove (round 9 beside a part 6 long: 1086.700833 taken for 1077.909665). Ten were right and six refused.
+  message, under Sample and under Prove (round 9 beside a part 6 long: 1086.700833 taken for 1077.909665). Under Sample ten were right and six refused, under Prove eleven and five.
 - **Cause.** `crease.rs` `ended_past_side` asked the side edge for a stored `Curve::Line` and `corner::reflex_at` asked the support for a stored `Surface::Plane`. The end face
   itself was read as the plane it is already.
 - **Cure.** The side edge is read by `line_of`, within the body's resolution, as `turned_back::at_rail` reads it. The support is read as the end face is (`Flats::reflex_read`): a net not
@@ -165181,7 +165181,7 @@ Both from the fillet map (PF8591), case lab `disc_rim_overflow`: a disc whose to
 - The pin solves the crossing on the edge itself from guesses along it (`calc_rail_int_edgeuse`).
 - Radii 1.99998 and 1.999999 beside a bite of 2 end at their first crossings from either side, 2.000001 and 2.00002 pass the bite; each at the volume of the rounded disc less the bite.
 
-**PF8630, a radius a hair over the wall.** `outline::sides_at` counted a rim only where the rolled ball passes inside it by more than the resolution (the pin's test), so r 20.007812 on 20 (1.5e-6) was to roll past, and `rolled` refuses a crossing that near the rim. Now a rim counts where the rail runs past it: the rim is kept at every radius over the wall. Asked to roll past, such a round on an open arc is still the rolled one (`MadeBlend::Rolled`), its region run on down the arc to its foot on the wall continued and closed a thousandth of the radius past the wall, for want of a side as short as the 1.5e-6 between arc and rim; where anything else of the part reaches that strip (a small ball in the bite 0.015 off the wall, `circle_bite.rs`), or the strip is no wider than four tolerances, the round is refused as before. docs/12 `pin-keep-edges-hair-past-rolls-past`.
+**PF8630, a radius a hair over the wall.** `outline::sides_at` counted a rim only where the rolled ball passes inside it by more than the resolution (the pin's test), so r 20.007812 on 20 (1.5e-6) was to roll past, and `rolled` refuses a crossing that near the rim. Now a rim counts where the rail runs past it: the rim is kept at every radius over the wall. Asked to roll past, such a round on an open arc is still the rolled one (`MadeBlend::Rolled`), its region run on down the arc to its foot on the wall continued and closed a thousandth of the radius past the wall, for want of a side as short as the 1.5e-6 between arc and rim; where the guard cannot show other material clear of the enlarged cut (a small ball in the bite 0.015 off the wall, and one 0.025 off, clear of the strip but not by the bound of its box, `circle_bite.rs`), or the strip is no wider than four tolerances, the round is refused as before. docs/12 `pin-keep-edges-hair-past-rolls-past`.
 
 - perf: on a stop beside the side edge the rail's closed form is read once more; not measured.
 - sampled: no new kind; the end at a touch owes `RailEnd` as every run-out end does (its doc names the tangent crossing). retries: none.

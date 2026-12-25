@@ -738,12 +738,13 @@ fn a_ball_of_another_solid_in_the_bite_is_not_cut() {
 /// Asked to roll past the wall by a hair (row PF8630, r 20.007812 on 20) the region goes 0.0200
 /// past the wall. A ball of its own solid in the bite, of radius 0.015, that reaches into that
 /// strip alone is not cut, the round refused: from 50.015 off the axis, and by the bound the
-/// region is held clear by (its box's own ball) from 50.004, off the wall. Moved out by 0.03 it is
+/// region is held clear by (its box's own ball) from 50.004, off the wall: at 50.04 the ball itself
+/// is clear of the strip and only that bound is not. Moved out by 0.03 from 50.03 it is
 /// clear of the strip, and the round is the rolled one, the ball whole.
 #[test]
 fn a_ball_in_the_strip_past_the_wall_alone_is_not_cut() {
     let (r, rb) = (20.007_812, 0.015);
-    for (x, clear) in [(50.03, false), (50.06, true)] {
+    for (x, clear) in [(50.03, false), (50.04, false), (50.06, true)] {
         let body = disc_and_ball([x, 0.0, 10.0], rb, 1.0);
         let out = blended(&body, top_arc(&body, PI), r, EdgeOverflow::RollPast);
         if clear {

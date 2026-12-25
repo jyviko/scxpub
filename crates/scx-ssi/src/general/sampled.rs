@@ -2933,6 +2933,11 @@ mod tests {
             let other = read(-own);
             assert!(other.on.iter().all(|&o| o <= 1e-12), "{what}: {other:?}");
             assert_eq!(other.held(true, tol), in_strip, "{what}: {other:?}");
+            // the crossing the cubic turns away from is not read: no distance holds it
+            assert!(
+                what != "cubic" || !other.held(false, tol),
+                "{what}: {other:?}"
+            );
         }
     }
 

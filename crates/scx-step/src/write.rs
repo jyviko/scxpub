@@ -123,7 +123,8 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record, mesh or identifier ([`WriteError::Pmi`],
+    /// Refuse the whole file with the first such record, mesh or identifier, also a record's
+    /// check that the edition named does not hold though the record itself does ([`WriteError::Pmi`],
     /// [`WriteError::Mesh`], [`WriteError::Id`]).
     Refuse,
 }
@@ -218,8 +219,9 @@ impl WriteOptions {
         self
     }
 
-    /// These options with the file refused where a PMI record does not write: nothing is left
-    /// out of it.
+    /// These options with the file refused where a PMI record, a mesh or an identifier does not
+    /// write, or the edition named does not hold a record's check ([`OnUnwritable::Refuse`]). A
+    /// figure that could not be measured is still only reported ([`Written::omitted`]).
     #[must_use]
     pub fn refusing_unwritable(mut self) -> Self {
         self.unwritable = OnUnwritable::Refuse;

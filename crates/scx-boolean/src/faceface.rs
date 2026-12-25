@@ -2976,8 +2976,8 @@ fn circles_apart(a: &scx_curve::Circle, b: &scx_curve::Circle) -> f64 {
 /// # Errors
 ///
 /// [`BooleanError::Cancelled`] and the budget's end.
-// perf: one proved curve search for each traced section of two leaning walls with a seam near
-// their crossing; no other pair is asked.
+// perf: one proved curve search for each traced curve of two walls whose axes lean at a crossing
+// taken up on a seam, or stand nearly on one axis; no other pair is asked.
 fn turns_under(
     ops: Operands<'_>,
     s: &Section,
