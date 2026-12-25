@@ -282,9 +282,9 @@ impl core::fmt::Display for CreaseError {
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
             Self::NoRound => write!(f, "a round's region has no face on the round"),
             Self::PastEnds => write!(f, "the part runs past the ends of the blend's solid"),
-            Self::SideUnread { face } => write!(
+            Self::SideUnread { .. } => write!(
                 f,
-                "whether the side {face:?} past the edge's end turns out from it or in is not read"
+                "whether the side past the edge's end turns out from it or in is not read"
             ),
             Self::Flatten(e) => write!(f, "the faces read as planes are not put on them: {e}"),
             Self::Net(e) => write!(f, "a curved law's net is not made: {e}"),
