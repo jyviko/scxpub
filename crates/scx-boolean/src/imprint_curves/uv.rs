@@ -23,7 +23,8 @@
 //!    leave it to opposite sides (a chain's rail continued from one piece onto the next,
 //!    tangent at the joint, `PF2558`) meet there and nowhere near it (`shared_end`); only
 //!    the rest of their ranges is halved. So do two on a plane that leave it the same way,
-//!    tangent, and are proved to bend apart (`bends_apart`, `PF8635`: the cut of a round by a
+//!    tangent, and are proved to bend apart (`bends_apart`, a spline's single
+//!    polynomial piece against a line or a circle only, `PF8635`: the cut of a round by a
 //!    base its foot runs past ends on the base's rim along it, at both of its ends).
 //!    On a surface with a period the second of a pair is met at every whole period at which
 //!    its reach comes to the first's (`lifted_meets`, `PF7147`): the seam is crossed, and
@@ -823,34 +824,34 @@ struct Bent {
     bend: Ivl,
 }
 
-/// Whether `c`'s slope is known to be continuous over the range `r`, its ends included: no
-/// interior knot there where a NURBS curve may turn a corner. A traced curve's inverse through a
-/// chart is not asked for its corners, and is not taken.
-fn one_slope(c: &Curve2, r: [f64; 2]) -> bool {
-    let corner = |knots: Vec<f64>| knots.iter().any(|k| r[0] <= *k && *k <= r[1]);
-    match c {
-        Curve2::Nurbs(n) => !corner(n.c0_knots()),
-        Curve2::OnChart(o) => matches!(
-            o.curve(),
-            Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) | Curve::Parabola(_)
-        ),
-        _ => true,
-    }
+/// Whether `c` is, over the range `r`, one polynomial piece of degree three or less of a NURBS
+/// curve without weights: no interior knot in the range, its ends included.
+fn one_piece(c: &Curve2, r: [f64; 2]) -> bool {
+    let Curve2::Nurbs(n) = c else {
+        return false;
+    };
+    let ends = [n.knots().first(), n.knots().last()];
+    n.degree() <= 3
+        && n.weights().is_none()
+        && !(n.knots().iter()).any(|k| r[0] <= *k && *k <= r[1] && !ends.contains(&Some(k)))
 }
 
-/// The first and second derivative of `c` over `[lo, hi]`. A polynomial piece of degree three or
-/// less has a second derivative linear in `t`, so its values at the two ends bound it; the net's
+/// Whether [`bends_apart`] takes the two curves over the ranges `r`: a spline over [`one_piece`]
+/// (the cut of a round's sampled ring) and a line or a circle (the rim), in either order.
+fn taken(c: [&Curve2; 2], r: [[f64; 2]; 2]) -> bool {
+    let plain = |c: &Curve2| matches!(c, Curve2::Line(_) | Curve2::Circle(_));
+    plain(c[0]) && one_piece(c[1], r[1]) || plain(c[1]) && one_piece(c[0], r[0])
+}
+
+/// The first and second derivative over `[lo, hi]` of a curve [`taken`] there. A
+/// spline's second derivative is linear in `t`, so its values at the two ends bound it; the net's
 /// own hull is the whole span's however short the cell.
 fn first_two(c: &Curve2, lo: f64, hi: f64) -> [[Ivl; 2]; 2] {
     let at = |t: Ivl| {
         let [d1, d2] = c.enclose_derivs_over::<2>(t).d;
         [[d1.x, d1.y], [d2.x, d2.y]]
     };
-    let one_piece = matches!(c, Curve2::Nurbs(n) if n.degree() <= 3
-        && n.weights().is_none()
-        && !n.knots().iter().any(|k| lo <= *k && *k <= hi
-            && Some(k) != n.knots().first() && Some(k) != n.knots().last()));
-    if !one_piece {
+    if !matches!(c, Curve2::Nurbs(_)) {
         return at(Ivl::new(lo, hi));
     }
     let [[d1, a], [_, b]] = [lo, hi].map(|t| at(Ivl::from(t)));
@@ -859,13 +860,16 @@ fn first_two(c: &Curve2, lo: f64, hi: f64) -> [[Ivl; 2]; 2] {
     [[d1[0] + d2[0] * h, d1[1] + d2[1] * h], d2]
 }
 
-/// The point of a clamped NURBS curve at an end of its knots, its own first or last control
-/// point: with no rounding, where a gap of the coordinates' last bits decides
-/// ([`last_common`]).
+/// The point of a clamped NURBS curve without weights at an end of its knots, its own first or
+/// last control point: with no rounding, where a gap of the coordinates' last bits decides
+/// ([`last_common`]). With weights the stored point is a quotient, rounded, and is not taken.
 fn end_point(c: &Curve2, t: f64) -> Option<Point2> {
     let Curve2::Nurbs(n) = c else {
         return None;
     };
+    if n.weights().is_some() {
+        return None;
+    }
     let (first, last) = (n.knots().first()?, n.knots().last()?);
     let clamped = |k: f64| n.knots().iter().filter(|x| **x == k).count() > n.degree();
     let [x, y] = if t == *first && clamped(t) {
@@ -930,18 +934,18 @@ fn graph(
 
 /// The one meet of two curves of a plane that share the end `end` and leave it the same way
 /// (row `PF8635`), as a base's cut of a round leaves the base's rim. Over the first curve's
-/// tangent there each is a graph over its range next to the end ([`graph`]), and the height `h`
-/// of one over the other, `x` along the tangent, is `h(0) + h'(0) x + h''(x*) x^2 / 2`. Where
-/// `h''` is proved to keep one sign, at least `c` in size, `h` read to that side is no less than
-/// `g + s x + c x^2 / 2`, `g` and `s` the least the gap and the slope at the end may be, and has no
-/// zero past that parabola's. Where that lies within `coin` of the end, whatever the two have in
-/// common over the ranges is the end's own meet. A gap or a slope to the other side opens a
-/// second crossing, and where that may lie farther off it is one of its own.
+/// tangent there each is a graph over its range next to the end ([`graph`]). From the later of
+/// the two starts on, `x` along the tangent, the height `h` of one over the other is
+/// `h(0) + h'(0) x + h''(x*) x^2 / 2`, and before it only one of the two is there. Where `h''`
+/// is proved to keep one sign, at least `c` in size, `h` read to that side is no less than
+/// `g + s x + c x^2 / 2`, `g` and `s` the least the height and the slope may be at the later
+/// start, and has no zero past that parabola's. Where that lies within `coin` of the end, whatever
+/// the two have in common over the ranges is the end's own meet. A gap or a slope to the other
+/// side opens a second crossing, and where that may lie farther off it is one of its own.
 ///
-/// The formula needs both slopes continuous over the ranges, the end included ([`one_slope`]).
-/// Both ranges are halved toward the end until it is proved, at most [`DEPTH`] times; `None`
-/// where it never is, and off a plane, where a distance in uv is not one on the surface (the
-/// halving search then decides).
+/// Only a spline's single piece and a line or a circle are read ([`taken`]). Both ranges are halved toward the end until it is
+/// proved, at most [`DEPTH`] times; `None` where it never is, and off a plane, where a distance
+/// in uv is not one on the surface (the halving search then decides).
 fn bends_apart(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
@@ -971,8 +975,7 @@ fn bends_apart(
     for _ in 0..=DEPTH {
         let near = [next(t[0], s, sa, w[0]), next(t[1], u, sb, w[1])];
         w = w.map(|x| 0.5 * x);
-        if one_slope(c[0], near[0])
-            && one_slope(c[1], near[1])
+        if taken(c, near)
             && let (Some(a), Some(b)) = (
                 graph(c[0], near[0], (s, sa), along),
                 graph(c[1], near[1], (u, sb), along),
@@ -985,6 +988,24 @@ fn bends_apart(
     None
 }
 
+/// The height over the tangent and the slope of the graph of `cells`, `rise` high and `slope`
+/// steep at its start, at any place `d` on from there: `h + s d + k d^2 / 2` and `s + k d`, `k`
+/// its bend over every cell that `d` reaches. `None` where the graph may end before.
+fn carried(cells: &[Bent], (rise, slope): (Ivl, Ivl), d: Ivl) -> Option<(Ivl, Ivl)> {
+    if d.hi == 0.0 {
+        return Some((rise, slope));
+    }
+    if cells.last()?.x.lo < d.hi {
+        return None;
+    }
+    let bend = (cells.iter())
+        .filter(|c| c.x.lo <= d.hi)
+        .map(|c| c.bend)
+        .reduce(Ivl::hull)?;
+    let turned = slope * d + (bend * d.square()).times_point(0.5);
+    Some((rise + turned, slope + bend * d))
+}
+
 /// No less than how far from their shared end two graphs over `along` may have a point in common
 /// ([`bends_apart`]); `None` where their bends are not proved to differ to one side.
 fn last_common(
@@ -993,22 +1014,15 @@ fn last_common(
     [dx, dy]: [f64; 2],
 ) -> Option<f64> {
     let (ox, oy) = (pb.x - pa.x, pb.y - pa.y);
-    // the second starts so far along the tangent from the first
+    // the second starts so far along the tangent from the first, and so high over it
     let shift = ox.times_point(dx) + oy.times_point(dy);
-    let mut turn: Option<Ivl> = None;
-    let (mut long, mut bent) = (0.0_f64, 0.0_f64);
-    for p in a {
-        for q in b {
-            let x = q.x + shift;
-            if p.x.lo <= x.hi && x.lo <= p.x.hi {
-                let k = q.bend - p.bend;
-                turn = Some(turn.map_or(k, |t| t.hull(k)));
-            }
-        }
-        (long, bent) = (long.max(p.x.mag()), bent.max(p.bend.mag()));
-    }
-    let steep = ma.mag() + long * bent;
-    let turn = turn?;
+    let rise = oy.times_point(dx) - ox.times_point(dy);
+    // over the places both have, and so from the later start on
+    let turn = (a.iter())
+        .flat_map(|p| b.iter().map(move |q| (p, q, q.x + shift)))
+        .filter(|(p, _, x)| p.x.lo <= x.hi && x.lo <= p.x.hi)
+        .map(|(p, q, _)| q.bend - p.bend)
+        .reduce(Ivl::hull)?;
     let side = if turn.lo > 0.0 {
         1.0
     } else if turn.hi < 0.0 {
@@ -1016,13 +1030,13 @@ fn last_common(
     } else {
         return None;
     };
-    // both read at the first's end: the second's graph carried back by the shift
-    let most = b.first()?.bend.mag();
-    let carried = Ivl::from(shift.mag()) * Ivl::from(most);
-    let slope = (*mb - *ma + Ivl::new(-carried.hi, carried.hi)).times_point(side);
-    let back = (Ivl::from(mb.mag()) + carried) * Ivl::from(shift.mag());
-    let gap = oy.times_point(dx) - ox.times_point(dy) + Ivl::new(-back.hi, back.hi);
-    let (g, s, c) = (gap.times_point(side).lo, slope.lo, turn.mig());
+    // each read at the later start, however the two starts lie
+    let on = |x: Ivl| Ivl::new(x.lo.max(0.0), x.hi.max(0.0));
+    let (ya, sa) = carried(a, (Ivl::from(0.0), *ma), on(shift))?;
+    let (yb, sb) = carried(b, (rise, *mb), on(-shift))?;
+    let g = (yb - ya).times_point(side).lo;
+    let s = (sb - sa).times_point(side).lo;
+    let c = turn.mig();
     let x = if g >= 0.0 && s >= 0.0 {
         0.0
     } else {
@@ -1033,6 +1047,10 @@ fn last_common(
             (under.hi.sqrt() - s + 8.0 * f64::EPSILON * s.abs()) / c
         }
     };
+    let (long, bent) = a.iter().fold((0.0_f64, 0.0_f64), |(l, k), p| {
+        (l.max(p.x.mag()), k.max(p.bend.mag()))
+    });
+    let steep = ma.mag() + long * bent;
     let far = (x.max(0.0) + shift.mag()) * (1.0 + steep) * (1.0 + 1e-9);
     far.is_finite().then_some(far)
 }
@@ -1357,7 +1375,48 @@ mod tests {
         }
     }
 
-    /// The same curve without the dip, `y = 0.0001 t^2`: 0.316 long within the coincidence, and
+    /// Row PF8635 (t2 1295M): a smooth spline that starts 9e-6 before the line's end, 1e-8 over
+    /// it, bends down before the line begins and comes back through it at 3.7967e-5, outside the
+    /// end's merge ball, is met there too whichever curve is first.
+    #[test]
+    fn a_bend_before_the_later_of_two_starts_does_not_hide_the_next_crossing() {
+        let h = 1e-8;
+        let points = vec![
+            [-9e-6, h],
+            [-7e-6, h],
+            [-4e-6, h],
+            [26e-6, h - 30e-6],
+            [55e-6, h - 30e-6 + 29e-6 * 1.9],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 0.0625, 0.09375, 1.0, 1.0, 1.0];
+        for found in beside_a_line(knots, points) {
+            let found = found.unwrap();
+            assert_eq!(found.len(), 2, "{found:?}");
+            assert!(found[0].abs() < 1e-5 && (found[1] - 3.796_664e-5).abs() < 1e-9);
+        }
+    }
+
+    /// The same within one polynomial piece: in micrometres from its start, 9 before the line's, the
+    /// cubic `0.01 - 0.01 x^2 (1 - x / 25.5)` bends down until 8.5 and up over all the line has. Undecided or both,
+    /// never the shared end alone.
+    #[test]
+    fn one_piece_s_bend_before_the_later_start_does_not_hide_the_next_crossing() {
+        let points = vec![
+            [-9e-6, 0.01e-6],
+            [11e-6, 0.01e-6],
+            [31e-6, -11.99e-6],
+            [51e-6, (0.01 - 36.0 + 36.0 * 60.0 / 25.5) * 1e-6],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        for found in beside_a_line(knots, points) {
+            let both = found.as_ref().is_none_or(|m| {
+                m.iter().any(|t| t.abs() < 1e-5) && m.iter().any(|t| (t - 16.46e-6).abs() < 1e-8)
+            });
+            assert!(both, "{found:?}");
+        }
+    }
+
+    /// The dip's curve without its dip, `y = 0.0001 t^2`: 0.316 long within the coincidence, and
     /// met at the shared end alone.
     #[test]
     fn a_curve_that_bends_off_a_line_from_a_shared_end_meets_it_there_alone() {

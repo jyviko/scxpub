@@ -1639,7 +1639,9 @@ impl Placed {
 /// first face's surface, run on past it, does not follow (row PF8635: a hole's rim in the flat of
 /// a plate, its chamfer 12 past the flat onto the round beside it, came out the cone of the flat
 /// run on, 125 of 19072 too large). An edge proved farther from the run's edge than the feet
-/// reach ([`reach_of_feet`]) is no exit; any other that is smooth, or is not read, may be.
+/// reach ([`reach_of_feet`]) is no exit; any other that is smooth, or is not read, may be. That
+/// is a sample, not a proof: an edge is read at five places, and one smooth only between them is
+/// taken for a crease, so an exit there is not seen and the sheet is run on past it.
 fn may_leave_smoothly(
     body: &Brep,
     trace: &crate::Trace,
