@@ -10,31 +10,30 @@
 //! that edge and refused the body.
 //!
 //! **The rule.** The two contacts give way to one, at a representative: the middle of the two places on
-//! each curve. It stands for both only where all of this is shown, with either curve read over the
-//! other's stretch as well (so the operands' order does not matter), and what is not shown stays two:
+//! each curve. It stands for both only where all of this is shown, of every pair of a place `s` on the
+//! one's stretch between its two hits and a place `t` on the other's, and what is not shown stays two.
+//! With `D = A(s) - B(t)`, enclosed from the difference at the middles and the curves' own derivatives, so
+//! that where the edges stand in space costs the difference's rounding alone:
 //!
 //! - **A bounded move.** Each contact's point on each curve is within the contacts' reach of the
-//!   representative's point on it, and the representative's two points are within it of each other: the
-//!   merge would join either contact with it. However alike a longer stretch is, its two ends are two.
-//! - **Nothing meets between them.** Take `u` along the edges, `w` across, in the direction their
-//!   curvatures differ, and `v` square to both. As long as each edge goes on along `u`, the two at one
-//!   place `x` along it differ by `h(x) = f(x) w + g(x) v`, and a function whose second derivative is at
-//!   most `k` in size stays within `k L^2 / 8` of the straight run between its values at the two hits, `L`
-//!   apart. `f` has one sign at both hits and is more than its `k L^2 / 8` there, so it keeps that sign.
-//!   Two edges that cross at a hit have no gap there: two crossings stay two, however shallow the dip
-//!   between them (two circles that overlap by a zone cross 0.015 mm apart, and the build needs both).
-//!   Nor is there a crossing recorded between them.
-//! - **They are near all the way.** `f` and `g` together stay within the reach over the whole stretch.
-//! - **No second nearest place.** The squared distance of `a` at `x` and `b` at `y` is
-//!   `F = (x - y)^2 + |h|^2`, `h` the difference of their heights. Where the edges bend away from each other
-//!   (`h.h'' > 0`) `F` is shown strictly convex over the stretch: one nearest pair. Its second derivative
-//!   along `(1 + d, 1)` is at least `2 (h.h'' - 2 m d + (1 - m) d^2)` with `m >= |h| |a''|`, so
-//!   `h.h'' > m^2 / (1 - m)` does. Where they overlap, bending toward each other, `|h'|^2 + h.h'' < 0`
-//!   at every pair: along `(1, 1)` `F` bends down, so no pair of the stretch, its two ends included, is a
-//!   nearest one, and none is lost. Both contacts are then of the overlap's one deep stretch. The bore's
-//!   rims are this case. Where neither is shown, two nearest places can stand there, and stay two.
+//!   representative's: the derivative over the stretch times the change of the parameter. The merge would
+//!   join either contact with it. However alike a longer stretch is, its two ends are two.
+//! - **They are near all the way.** From the middles to either contact, both run at once, `|D|` is at most
+//!   its size at the middles and what the two runs differ by, and that is within the reach.
+//! - **Nothing meets between them.** `D` has a positive part along one fixed direction, at every pair. Two
+//!   edges that cross at a hit have no gap there: two crossings stay two, however shallow the dip between
+//!   them (two circles that overlap by a zone cross 0.015 mm apart, and the build needs both). Nor is
+//!   there a crossing recorded between them.
+//! - **No second nearest place.** Run each curve by its length: `a`, `b` are the unit tangents and `P`, `Q`
+//!   the curvature vectors, square to them. Half the squared distance has the Hessian
+//!   `[[1 + D.P, -a.b], [-a.b, 1 - D.Q]]`, whose determinant is at least `D.P - D.Q - (D.P)(D.Q)`. Where
+//!   that and `1 + D.P` are positive at every pair the distance is strictly convex: one nearest pair. As
+//!   both run at once the second derivative is `|a - b|^2 + D.P - D.Q`. Where it is negative at every pair
+//!   no pair of the two stretches, their ends included, is a nearest one, and none is lost: the edges
+//!   overlap, bending toward each other, and both contacts are of the overlap's one deep stretch. The
+//!   bore's rims are this case. Where neither is shown, two nearest places can stand there, and stay two.
 //!
-//! Two edges running along each other have no sign of `f''`, and keep both ends.
+//! Two edges running along each other meet or bend alike, and keep both ends.
 //!
 //! **What it is a proof of.** The curves as they are held. An edge with a recorded accuracy stands for
 //! a true curve within it, and that bounds no curvature: how often the true curves touch is not proved.
@@ -45,9 +44,8 @@
 use scx_brep::{Edge, EdgeId};
 use scx_curve::Curve;
 use scx_num::cert::DecisionSite;
-use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::contact::{Contact, Member, On, Refusal, Sampling};
@@ -203,121 +201,117 @@ fn one_touch(
 /// [`one_touch`] on the curves, `ta` and `tb` the two places' parameters on each: the
 /// representative's.
 fn one_place(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f64) -> Option<[f64; 2]> {
-    let mid = |[s, t]: [f64; 2]| 0.5 * (s + t);
-    let (s, t) = (mid(ta), mid(tb));
-    let (p, q) = (a.point(s), b.point(t));
-    let moved = p.distance(q) <= reach
-        && ta.iter().all(|&t| a.point(t).distance(p) <= reach)
-        && tb.iter().all(|&t| b.point(t).distance(q) <= reach);
-    // each curve read over the other's stretch
-    (moved && one_event(a, ta, b, tb, reach) && one_event(b, tb, a, ta, reach)).then_some([s, t])
-}
-
-/// A curve over a stretch as two heights, along `w` and along `v`, over its place along `u`,
-/// enclosed.
-struct Heights {
-    /// Each height's slope and second derivative over the place.
-    slope: [Ivl; 2],
-    second: [Ivl; 2],
-    /// How far along `u` the inner part of the stretch goes.
-    length: Ivl,
-}
-
-/// Whether `a` and `b` stay near each other over `a`'s stretch between the two places, with no
-/// meeting and no second nearest place in it (see the module).
-fn one_event(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f64) -> bool {
-    // Read as far again past either place: the two hits of one place stand a little apart along
-    // the edges, and each edge is read over the other's stretch.
-    let wide = |[s, t]: [f64; 2]| {
-        let (lo, hi) = (s.min(t), s.max(t));
-        (lo - (hi - lo), hi + (hi - lo))
-    };
-    let (ra, rb) = (wide(ta), wide(tb));
-    // on one span of a net: a knot may break the slope, and past the last there is no curve
-    let one_span = |c: &Curve, (lo, hi): (f64, f64)| match c {
-        Curve::Nurbs(n) => {
-            let k = n.knots();
-            !k.iter().any(|&k| lo < k && k < hi)
-                && k.iter().any(|&k| k <= lo)
-                && k.iter().any(|&k| k >= hi)
-        }
-        _ => true,
-    };
-    if !one_span(a, ra) || !one_span(b, rb) {
-        return false;
+    let (a, b) = (Run::of(a, ta, reach)?, Run::of(b, tb, reach)?);
+    let b = if a.way.dot(b.way) < 0.0 { b.back() } else { b };
+    // how far a contact moves along its curve
+    let moved = |r: &Run| r.to.iter().all(|&h| length(r.first * h).hi <= reach);
+    let apart = a.mid - b.mid;
+    let near = [0, 1].iter().all(|&i| match (a.to.get(i), b.to.get(i)) {
+        (Some(&h), Some(&k)) => (length(apart) + length(a.first * h - b.first * k)).hi <= reach,
+        _ => false,
+    });
+    // One direction across both at the middles; any would do, this one makes the test succeed.
+    let gap = Vec3::new(apart.x.mid(), apart.y.mid(), apart.z.mid());
+    let along = a.way + b.way;
+    let across = gap - along * (gap.dot(along) / along.dot(along));
+    let n = exact(across);
+    let clear = apart.dot(n) + a.first.dot(n) * a.half - b.first.dot(n) * b.half;
+    let clear = clear.lo > 0.0;
+    if !(moved(&a) && moved(&b) && near && clear) {
+        return None;
     }
-    // The directions, from the middles: any two would do, these make the test succeed.
-    let bend = |c: &Curve, (lo, hi): (f64, f64)| {
-        let d = c.jet::<2>(0.5 * (lo + hi), Approach::Above).d;
-        let speed = d[0].length();
-        let u = d[0] / speed;
-        (u, (d[1] - u * d[1].dot(u)) / (speed * speed))
+    // `D.P` and `D.Q` at every pair. Each curve's own tangent is square to its curvature at the same
+    // place, so it is taken off the runs' directions, which leaves what little they turn.
+    let pull = |r: &Run| {
+        let turned = |x: &Run| (x.first - r.first).dot(r.bend) * x.half;
+        apart.dot(r.bend) + turned(&a) - turned(&b)
     };
-    let ((u, ka), (_, kb)) = (bend(a, ra), bend(b, rb));
-    let across = ka - kb;
-    let square = across - u * across.dot(u);
-    let w = square / square.length();
-    let v = u.cross(w);
-    let exact = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
-    let (u, sides) = (exact(u), [exact(w), exact(v)]);
-    let heights = |c: &Curve, (lo, hi): (f64, f64), [s, t]: [f64; 2]| {
-        let d = c.enclose_derivs_over::<2>(Ivl::new(lo, hi)).d;
-        let along = d[0].dot(u);
-        if !(along.lo > 0.0 || along.hi < 0.0) {
+    let (p, q) = (pull(&a), pull(&b));
+    let one_nearest = (Ivl::from(1.0) + p).lo > 0.0 && (p - q - p * q).lo > 0.0;
+    let tilt = a.first - b.first;
+    let bent = tilt.x.square() + tilt.y.square() + tilt.z.square() + p - q;
+    let none_nearest = bent.hi < 0.0;
+    (one_nearest || none_nearest).then_some([a.at, b.at])
+}
+
+/// `v` as intervals of no width.
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// The length of `v`.
+fn length(v: Vec3<Ivl>) -> Ivl {
+    (v.x.square() + v.y.square() + v.z.square()).sqrt()
+}
+
+/// A curve's stretch between two places, run by its length from its middle.
+struct Run {
+    /// The middle's parameter, its point enclosed and its direction to rounding.
+    at: f64,
+    mid: Point3<Ivl>,
+    way: Vec3,
+    /// The unit tangent over the stretch, and the curvature vector.
+    first: Vec3<Ivl>,
+    bend: Vec3<Ivl>,
+    /// The two places' lengths from the middle, and every place's between them.
+    to: [Ivl; 2],
+    half: Ivl,
+}
+
+impl Run {
+    /// `c` between the parameters `ends`; `None` where it has no one smooth run there.
+    /// Nor of a stretch plainly longer than two moves within `reach`.
+    fn of(c: &Curve, ends: [f64; 2], reach: f64) -> Option<Self> {
+        let [s, t] = ends;
+        let (lo, hi, at) = (s.min(t), s.max(t), 0.5 * (s + t));
+        // on one span of a net: a knot may break the slope, and past the last there is no curve
+        let one_span = match c {
+            Curve::Nurbs(n) => {
+                let k = n.knots();
+                !k.iter().any(|&k| lo < k && k < hi)
+                    && k.iter().any(|&k| k <= lo)
+                    && k.iter().any(|&k| k >= hi)
+            }
+            _ => true,
+        };
+        let d = c.jet::<2>(at, Approach::Above).d;
+        let speed = d[0].length();
+        if !(one_span && lo < hi && speed > 0.0 && speed.is_finite()) {
             return None;
         }
-        let turn = |w: Vec3<Ivl>| d[1].dot(w) * along - d[0].dot(w) * d[1].dot(u);
-        Some(Heights {
-            slope: sides.map(|w| d[0].dot(w) / along),
-            second: sides.map(|w| turn(w) / (along * along * along)),
-            length: along * (Ivl::from(t) - Ivl::from(s)),
+        // perf: nothing is enclosed for two places far apart, which the move would refuse.
+        if speed * (hi - lo) > 4.0 * reach {
+            return None;
+        }
+        let over = c.enclose_derivs_over::<2>(Ivl::new(lo, hi)).d;
+        let speeds = length(over[0]);
+        if !(speeds.lo > 0.0 && speeds.is_finite()) {
+            return None;
+        }
+        let first = over[0] / speeds;
+        let to = ends.map(|t| (Ivl::from(t) - Ivl::from(at)) * speeds);
+        Some(Self {
+            at,
+            mid: c.point_over(Ivl::from(at)),
+            way: d[0] / speed,
+            first,
+            bend: (over[1] - first * over[1].dot(first)) / speeds.square(),
+            to,
+            half: to[0].hull(to[1]),
         })
-    };
-    let (Some(ha), Some(hb)) = (heights(a, ra, ta), heights(b, rb, tb)) else {
-        return false;
-    };
-    let least = |l: Ivl| if l.lo > 0.0 { l.lo } else { -l.hi };
-    let margin = least(ha.length).min(least(hb.length));
-    let off = |s: f64, t: f64| a.point_over(Ivl::from(s)) - b.point_over(Ivl::from(t));
-    let [at0, at1] = [off(ta[0], tb[0]), off(ta[1], tb[1])];
-    // past the stretch `b` was read over
-    if at0.dot(u).mag() >= margin || at1.dot(u).mag() >= margin {
-        return false;
     }
-    // Along each of the two sides: `a`'s height over `b`'s at `a`'s two places (the two points'
-    // difference, and what `b` climbs from its own place to `a`'s), its second derivative, and
-    // how far it can stand from the straight run between the two values.
-    let [slope_w, slope_v] = hb.slope;
-    let [w, v] = sides;
-    let ends = |w: Vec3<Ivl>, slope: Ivl| [at0, at1].map(|p| p.dot(w) - slope * p.dot(u));
-    let (f, g) = (ends(w, slope_w), ends(v, slope_v));
-    let bends = [ha.second[0] - hb.second[0], ha.second[1] - hb.second[1]];
-    let [sag_f, sag_g] = bends.map(|k| {
-        let k = Ivl::from(k.mag());
-        (k * ha.length * ha.length).hi / 8.0
-    });
-    // the least `|f|` over the stretch where it keeps its sign, and the most of both
-    let signed = f.iter().all(|x| x.lo > 0.0) || f.iter().all(|x| x.hi < 0.0);
-    let low = f[0].mig().min(f[1].mig()) - sag_f;
-    let most = |x: [Ivl; 2], sag: f64| x[0].mag().max(x[1].mag()) + sag;
-    // the three directions are square to rounding
-    let near = fmath::hypot(most(f, sag_f), most(g, sag_g)) * (1.0 + 1e-12) <= reach;
-    if !(signed && low > 0.0 && near) {
-        return false;
+
+    /// The same stretch run the other way.
+    fn back(self) -> Self {
+        let [s, t] = self.to;
+        Self {
+            way: -self.way,
+            first: -self.first,
+            to: [-s, -t],
+            half: -self.half,
+            ..self
+        }
     }
-    // `h` of `a` at any place of the stretch and `b` at any other: `b` climbs between them.
-    let any = |x: [Ivl; 2], sag: f64, slope: Ivl| {
-        let slip = (Ivl::from(slope.mag()) * Ivl::from(ha.length.mag())).hi;
-        x[0].hull(x[1]) + Ivl::new(-sag, sag) + Ivl::new(-slip, slip)
-    };
-    let h = [any(f, sag_f, slope_w), any(g, sag_g, slope_v)];
-    let bent = h[0] * bends[0] + h[1] * bends[1];
-    let tilt = [ha.slope[0] - hb.slope[0], ha.slope[1] - hb.slope[1]];
-    let size = |x: [Ivl; 2]| (x[0].square() + x[1].square()).sqrt();
-    let m = Ivl::from((size(h) * size(ha.second)).hi);
-    let one_nearest = m.hi < 1.0 && (bent - m.square() / (Ivl::from(1.0) - m)).lo > 0.0;
-    let none_nearest = (tilt[0].square() + tilt[1].square() + bent).hi < 0.0;
-    one_nearest || none_nearest
 }
 
 #[cfg(test)]
@@ -395,9 +389,57 @@ mod tests {
         }
     }
 
+    /// t2's control in 1291D: a line and a unit circle 3.3e-7 off it, both `far` along y, contacts
+    /// `s` either way of the middle. Far out the points round to 1.9e-6 (or 9e-13) mm and a move past
+    /// the reach read as one within it. Within the reach it is one touch at 6144 as at 0; where the
+    /// points' rounding could hide a move or a meeting, two.
+    #[test]
+    fn a_move_past_the_reach_is_none_wherever_the_edges_stand() {
+        for (far, s, one) in [
+            (0.0, 1.04e-5, false),
+            (12_884_901_888.0, 1.04e-5, false),
+            (6144.0, 1.000_000_01e-5, false),
+            (0.0, 9.9e-6, true),
+            (6144.0, 9.9e-6, true),
+        ] {
+            let from = Point3::new(0.0, far, 0.0);
+            let line = Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap());
+            let frame = Frame::new(
+                Point3::new(0.0, far, 1.0 + 3.3e-7),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+            )
+            .unwrap();
+            let round = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+            let round = Curve::Circle(round);
+            let way = (round.point(1e-3).y - far).signum();
+            let on = [-s, s].map(|y| way * scx_num::fmath::asin(y));
+            assert_eq!(joined(&round, on, &line, [-s, s]), one, "{far} {s}");
+        }
+    }
+
+    /// Two stretches that stick out past each other, asked in both orders. 5e-6 mm along, over an
+    /// overlap 3.3e-7 deep, they are one. A crossing on the part that sticks out alone (at 1.233e-5,
+    /// the line's stretch ending at 1.1e-5 and the round's at 1.3e-5) keeps two.
+    #[test]
+    fn what_sticks_out_past_the_other_stretch_is_read_too() {
+        let line = along_y(0.0, 0.0);
+        let asked = |deep: f64, on_line: [f64; 2], by: f64| {
+            let round = circle(1.0, true, -deep);
+            let way = round.point(1e-3).y.signum();
+            let on = on_line.map(|y| way * scx_num::fmath::asin(y + by));
+            joined(&round, on, &line, on_line)
+        };
+        for by in [5e-6, -5e-6] {
+            assert!(asked(3.3e-7, [0.0, 1.5e-5], by));
+        }
+        assert!(asked(3.3e-7, [0.0, 1.1e-5], 2e-6));
+        assert!(!asked(7.6e-11, [0.0, 1.1e-5], 2e-6));
+    }
+
     /// t2's second control in 1288W: two radial feet of one circle and a line, taken with the
-    /// circle first and refused with the line first, whose own stretch leaves the reach
-    /// (10.03e-6 at y = 0.1). Not shown on both stretches, so two in either order.
+    /// circle first and refused with the line first, by the first rule. They pass at a tenth of a
+    /// radian, bending toward each other: neither kind of touch, so two in either order.
     #[test]
     fn the_order_of_the_operands_does_not_matter() {
         let h = 0.99_f64.sqrt() - 10.03e-6;

@@ -163435,10 +163435,11 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   is met on a face beside the other, so the one touch gives two contacts. Where a touch stands along its edges is badly conditioned: Sample's fitted rim is 3.3e-7 mm from the arc, and its two contacts stood 1.5e-5 mm apart, past the merge's
   reach of 1e-5. Under Prove the rim is 3.3e-9 mm off and the two were 4.5e-7 apart. So Sample made two points and an edge 1.5e-5 long between them. The second Boolean read a wall 1.6e-11 mm thick along that edge, on a curve no lean bounds,
   and refused (`ThinnerThanResolution`).
-- **As built** (`one_touch`). Two touches of the same two edges give way to one contact at a representative, the middle of the two places on each curve, where four things are shown, each with either curve read over the other's
-  stretch, so the operands' order does not matter. (1) Each contact's point on each curve is within the contacts' reach of the representative's. (2) The edges do not meet between the places: their separation stays off zero by more than
-  the `k L^2 / 8` it can stray, and no crossing is recorded there. (3) They are within the reach all the way, in both directions across. (4) No second nearest place: the squared distance of a place on one and a place on the other is
-  strictly convex over the stretch (one nearest pair), or bends down along both at once at every pair (none, the two ends included: the edges overlap there). What is not shown stays two.
+- **As built** (`one_touch`). Two touches of the same two edges give way to one contact at a representative, the middle of the two places on each curve, where four things are shown of every pair of a place on the one's stretch and a
+  place on the other's. All are enclosed in space from the two middles' difference and the curves' derivatives; no frame is taken. (1) Each contact moves by no more than the contacts' reach along each curve: the derivative times the
+  change of the parameter, so far from the origin the points' rounding hides nothing. (2) The edges are within the reach all the way between the places. (3) They do not meet: their difference keeps a positive part along one fixed
+  direction, and no crossing is recorded there. (4) No second nearest place: the squared distance is strictly convex (one nearest pair), or as both run at once it bends down at every pair where a nearest one could stand (none: the
+  edges overlap there). What is not shown stays two.
 - **The sweep's touches** are all of the overlapping kind: 43 in the 480 blends below and 5 in this file's other tests. Against a reach of 1e-5, contacts move by 5.1e-6 to 7.5e-6 and the edges are at most 1.13e-6 apart; the separation is at
   least 4600 times what it can stray; the bend that rules out a nearest place is at least 34 times the tilt that could make one. None was lost to the tighter rule.
 - **Near at both ends is not near between, and near all the way is not one event.** An arc and a chord line 9e-6 apart at two places can be 1.35e-5 apart in the middle. And a circle leaning a little over a line can be nearest it at
