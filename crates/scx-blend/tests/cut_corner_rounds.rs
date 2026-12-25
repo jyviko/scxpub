@@ -45,7 +45,7 @@ fn picks(b: &Brep, at: &[[f64; 3]]) -> Vec<EdgeId> {
                 EdgeShape::Curve { curve, interval } => {
                     (curve.point(interval.mid()) - p).length() < 1e-9
                 }
-                _ => false,
+                EdgeShape::Collapsed => false,
             });
             let (Some(e), None) = (on.next(), on.next()) else {
                 panic!("not one edge at {p:?}");
