@@ -1633,18 +1633,36 @@ impl Placed {
     }
 }
 
-/// Whether `run` of `trace` is traced past a face that another continues smoothly, one no link
-/// of the chain runs along (a link's own face is that link's to follow): there the foot rolls on
-/// onto that face, which the sheet on the first face's surface, run on past it, does not follow
-/// (row PF8635: a hole's rim in the flat of a plate, its chamfer 12 past the flat onto the round
-/// beside it, came out the cone of the flat run on, 125 of 19072 too large).
-fn past_a_smooth_seam(
+/// Whether `run` of `trace`, its pieces placed as `these`, may run off a face it is traced past
+/// onto another that continues it smoothly, one no link of the chain runs along (a link's own
+/// face is that link's to follow): there the foot rolls on onto that face, which the sheet on the
+/// first face's surface, run on past it, does not follow (row PF8635: a hole's rim in the flat of
+/// a plate, its chamfer 12 past the flat onto the round beside it, came out the cone of the flat
+/// run on, 125 of 19072 too large). An edge proved farther from the run's edge than the feet
+/// reach ([`reach_of_feet`]) is no exit; any other that is smooth, or is not read, may be.
+fn may_leave_smoothly(
     body: &Brep,
     trace: &crate::Trace,
     run: &crate::Run,
+    these: &[Placed],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
+    if run.past() == [false; 2] {
+        return Ok(false);
+    }
+    let rim = body.edge(run.sole()).map(scx_brep::Edge::shape);
+    let Some(EdgeShape::Curve {
+        curve: rim,
+        interval: over,
+    }) = rim
+    else {
+        return Ok(true);
+    };
+    let Some(reach) = reach_of_feet(body, run.sole(), these, budget, cx)? else {
+        return Ok(true);
+    };
+    let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
     let scale = run.blend().size().length().mm();
     for (&f, past) in run.faces().iter().zip(run.past()) {
         if !past {
@@ -1654,20 +1672,87 @@ fn past_a_smooth_seam(
             .flat_map(scx_brep::Face::loops)
             .flat_map(|lp| lp.uses().map(|u| u.record().edge));
         for e in edges {
+            let Some(edge) = body.edge(e) else {
+                return Ok(true);
+            };
             // the face's own seam leads back to it
-            let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
-            if !(body.edge(e)).is_some_and(|x| x.fins().any(|fin| !in_chain(fin.face))) {
+            if edge.fins().all(|fin| in_chain(fin.face)) {
                 continue;
             }
-            match crate::sides(body, e, scale, budget, cx.stop) {
-                Err(crate::TraceError::Smooth { .. }) => return Ok(true),
-                Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-                _ => {}
+            // a collapsed edge is a point, which no foot runs off over
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            cx.stop.check()?;
+            budget.charge(1)?;
+            if matches!(
+                rim.proved_apart(*over, curve, *interval, reach, cx.stop),
+                Ok(true)
+            ) {
+                continue;
+            }
+            for k in [0.125, 0.3, 0.5, 0.7, 0.875] {
+                let t = interval.min() + k * interval.length();
+                let sharp = crate::chain::read(body, e, t, budget, cx.stop)
+                    .and_then(|r| crate::chain::decide_sides(body, e, &r, scale));
+                match sharp {
+                    Ok(_) => {}
+                    Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(true),
+                }
             }
         }
     }
     Ok(false)
+}
+
+/// No less than any foot of the pieces `these` stands from the edge `rim`: each foot lies in the
+/// hull of the neighbouring points of its net's row, so it is no farther than the farthest of
+/// them from the edge and the widest such hull. `None` where a row is not read or a weight is
+/// not positive.
+fn reach_of_feet(
+    body: &Brep,
+    rim: EdgeId,
+    these: &[Placed],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Length>, InsertError> {
+    let mut reach = 0.0_f64;
+    for p in these {
+        let Surface::Procedural(net) = &p.surface else {
+            return Ok(None);
+        };
+        for v in p.v {
+            let Ok(row) = net.net().iso(ParamAxis::V, v) else {
+                return Ok(None);
+            };
+            if row.weights().is_some_and(|w| w.iter().any(|w| *w <= 0.0)) {
+                return Ok(None);
+            }
+            let points: Vec<Point3> = row
+                .points()
+                .iter()
+                .map(|&[x, y, z]| Point3::new(x, y, z))
+                .collect();
+            let (mut far, mut wide) = (0.0_f64, 0.0_f64);
+            for (i, a) in points.iter().enumerate() {
+                match scx_bodyq::edge_distance(body, rim, *a, budget, cx.stop) {
+                    Ok(d) => far = far.max(d.mm()),
+                    Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                        return Err(InsertError::Exhausted(Exhausted { limit }));
+                    }
+                    Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                }
+                for b in points.iter().skip(i + 1).take(row.degree()) {
+                    wide = wide.max(a.distance(*b));
+                }
+            }
+            reach = reach.max(far + wide + p.bound);
+        }
+    }
+    Ok(reach.is_finite().then(|| Length::from_mm(reach)))
 }
 
 /// The sheet of `plan`'s one chain (the module docs).
@@ -1690,9 +1775,6 @@ pub(crate) fn sheet_of(
         let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
         };
-        if past_a_smooth_seam(body, trace, run, budget, cx)? {
-            return Ok(None);
-        }
         let [lo, hi] = match crate::trace::station_reach(body, run) {
             Ok(over) => over,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
@@ -1731,6 +1813,9 @@ pub(crate) fn sheet_of(
                 return Ok(None);
             };
             these.push(one);
+        }
+        if may_leave_smoothly(body, trace, run, &these, budget, cx)? {
+            return Ok(None);
         }
         if !link.is_forward() {
             these.reverse();

@@ -25,7 +25,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chain, chamfer, cut, edge_at, frame, mm, refused, rel, round, sound, union, vol, with_cx,
+    block, chain, chamfer, cut, cylinder, edge_at, frame, mm, refused, rel, round, sound, union,
+    vol, with_cx,
 };
 
 /// The ball of radius `r` about `c`, its poles along z.
@@ -260,6 +261,87 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
             );
             assert!(ball, "{case}: the pocket is no sphere");
         }
+    }
+}
+
+/// The chamfer 2 of the pocket's rim on the NURBS twin of `plain`, the net kept (geometry
+/// promotion off), its rim one closed edge on the circle `r` about `[x, y]` at height `z`, cut in
+/// two at a vertex with `split`.
+fn on_the_net(
+    plain: &Brep,
+    [x, y, z]: [f64; 3],
+    (r, d): (f64, f64),
+    split: bool,
+) -> (Brep, Result<Brep, InsertError>) {
+    let mut b = scx_bodyq::nurbs_twin(plain, &[]).unwrap().body;
+    let rim = |b: &Brep| -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                [0.0, 0.37, 0.8].into_iter().all(|k| {
+                    let q = curve.point(interval.min() + k * interval.length());
+                    (fmath::hypot(q.x - x, q.y - y) - r).abs() < 1e-7 && (q.z - z).abs() < 1e-7
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    assert_eq!(rim(&b).len(), 1, "the rim is one edge");
+    if split {
+        let e = rim(&b)[0];
+        let EdgeShape::Curve { interval, .. } = b.edge(e).unwrap().shape() else {
+            panic!("the rim has no curve");
+        };
+        let mut draft = b.edit();
+        draft.split_edge(e, interval.mid()).unwrap();
+        b = draft.finish(&scx_brep::Document::default()).unwrap().0;
+        assert_eq!(rim(&b).len(), 2, "the rim is two edges");
+    }
+    let doc = scx_brep::Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: rim(&b),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let done = blend(&b, &[ask], cx).map(|b| b.done.body);
+    (b, done)
+}
+
+/// Row `PF8635` (t2 1290U): the plate of [`a_ball_pocket_s_chamfer_runs_past_the_plate_s_side`]
+/// with the far edge of its top rounded 2, 13 from the pocket. The chamfer runs past the top's
+/// near side, a crease; the top's smooth end at the round is out of its reach and changes nothing.
+#[test]
+fn a_ball_pocket_s_chamfer_runs_past_a_side_of_a_top_rounded_far_off() {
+    let plate = block([-20.0, -24.0, -10.0], [40.0, 30.0, 10.0]);
+    let plate = round(&plate, &[edge_at(&plate, [-20.0, 0.0, 0.0])], 2.0).unwrap();
+    let plain = cut(&plate, &ball([0.0; 3], 5.0));
+    let (b, done) = on_the_net(&plain, [0.0; 3], (5.0, 2.0), false);
+    let after = done.unwrap();
+    sound("rounded far off", &after);
+    let taken = vol(&b) - vol(&after);
+    let want = 62.128_810_801_355;
+    assert!((taken - want).abs() < 1e-6 * want, "{taken}, not {want}");
+}
+
+/// Row `PF8635` (t2 1290U), the case lab's `hole_rim_over_round` at `hx` 20, chamfer 12: a hole in
+/// the flat of a plate whose edge is rounded 10, chamfered so far that its foot on the top rolls
+/// on down the round, a face the rim does not run along. The body is 19071.615069 (an integral
+/// apart from the kernel); the sheet of the flat run on past it gave 19197.036. Refused, whether
+/// the rim is one edge or two.
+#[test]
+fn a_hole_s_chamfer_that_rolls_on_onto_a_round_beside_its_top_is_refused() {
+    let plate = block([0.0; 3], [50.0, 50.0, 10.0]);
+    let plate = round(&plate, &[edge_at(&plate, [0.0, 25.0, 10.0])], 10.0).unwrap();
+    let hole = cylinder([20.0, 25.0, -1.0], [0.0, 0.0, 1.0], 5.0, 12.0);
+    let plain = cut(&plate, &hole);
+    for split in [false, true] {
+        let e = refused(on_the_net(&plain, [20.0, 25.0, 10.0], (5.0, 12.0), split).1);
+        assert_eq!(e.name(), "blend_unrolled", "split {split}: {e:?}");
     }
 }
 
