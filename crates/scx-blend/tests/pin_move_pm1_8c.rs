@@ -319,8 +319,8 @@ fn retried(b: &Brep) -> bool {
 }
 
 /// The two turns are for a plate's full round only: past it, on a cube or bar whose faces
-/// would become a point or a line (a corner of two short edges), as a chamfer, with the
-/// uprights at another radius, and on an L plate (a concave corner), the request stays refused.
+/// would become a point or a line (a corner of two short edges), with the uprights at another
+/// radius, and on an L plate (a concave corner), the request stays refused.
 #[test]
 fn what_is_not_a_plate_s_full_round_stays_refused() {
     let plate = [40.0, 30.0, 6.0];
@@ -339,7 +339,10 @@ fn what_is_not_a_plate_s_full_round_stays_refused() {
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
         section: Section::Chord,
     };
-    assert!(run(&b, &[chamfer]).is_err(), "plate chamfer 3");
+    // the chamfer builds since the pin's #35064, each cut by its own plane: 7200 less
+    // `2 d^2 (L + W + H) - 6 d^3` (`chamfer_limits.rs`)
+    let cut = run(&b, &[chamfer]).unwrap();
+    assert!((vol(&cut) - 5994.0).abs() < 1e-6, "plate chamfer 3");
     // box_edges lists the uprights third in each group of three
     let (uprights, rest): (Vec<_>, Vec<_>) =
         edges.iter().enumerate().partition(|(i, _)| i % 3 == 2);

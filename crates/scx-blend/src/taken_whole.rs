@@ -25,7 +25,10 @@
 //! ([`Taken::AtLimit`], the pin's `taken_whole::at_limit_apart`). A convex blend removes only
 //! material beside its own edge, and two that meet where the third edge stays sharp and convex
 //! meet where their surfaces cross, which is what the intersection keeps. The pin builds this
-//! after its session refuses; here the face's geometry decides it first.
+//! after its session refuses; here the face's geometry decides it first. Chamfers between planes
+//! may also meet all three at a corner (row `PF8950`, #35064), each being the part cut by its own
+//! plane; and a plate's corner chamfered by exactly its thickness goes the same way
+//! ([`at_thickness`], #39488).
 //!
 //! How near the bound that is, is read on the face ([`judged`]): the bands that meet there each stand
 //! off their place at the bound by no more than their own edge's accuracy, so the strip left is
@@ -229,8 +232,14 @@ pub(crate) fn taken_whole(
         return Ok(Taken::Refused(refused));
     }
     let sized = sized_edges(asks);
+    // each chamfer keeps the size asked there, so no strip goes with it
+    let at_thickness = if mitres && at_thickness(body, asks, &sized, &mut budget, cx.stop)? {
+        Taken::AtLimit(vec![None; asks.len()], Vec::new())
+    } else {
+        Taken::No
+    };
     if sized.len() < 3 {
-        return Ok(Taken::No);
+        return Ok(at_thickness);
     }
     let of = |e: EdgeId| sized.get(&e).copied();
     let mut faces: BTreeSet<FaceId> = BTreeSet::new();
@@ -443,12 +452,221 @@ pub(crate) fn taken_whole(
         // one ask of two rings that would take two sizes: neither is what was asked
         taken = true;
     }
+    // the faces' own limits first: a plate's thickness says nothing of a top passed or closed
+    if !taken && !past && limit.is_empty() {
+        return Ok(at_thickness);
+    }
     Ok(taken
         .then_some(least)
         .flatten()
         .map_or(Taken::No, |(fits, edge)| {
             Taken::Refused(InsertError::too_large(edge, fits))
         }))
+}
+
+/// Whether `asks` are equal chamfers between planes whose rails, somewhere two of them meet, end
+/// on the far edge of a face they stand on: a plate's corner chamfered by exactly the plate's
+/// thickness (the pin's #39488). The top edges' chamfers take the plate's sides whole there, so
+/// the upright's has no rail left on them. Each is the part cut by its own plane, so the corner
+/// is cut by each alone, as at a face's limit ([`mitred`]). Within the edge's accuracy of the
+/// thickness, neither short of it nor past it.
+// perf: true costs one blend an edge and one Boolean an edge but the first (`blend_at_limit`),
+// only at sizes refused before
+fn at_thickness(
+    body: &Brep,
+    asks: &[BlendAsk],
+    sized: &BTreeMap<EdgeId, &BlendAsk>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let chamfers = |a: &BlendAsk| {
+        matches!(a.size, Size::Chamfer(Chamfer::Equal(_))) && a.section == Section::Chord
+    };
+    if sized.len() < 2 || !asks.iter().all(chamfers) {
+        return Ok(false);
+    }
+    // an asked edge that meets another, its rail on a face's far edge
+    let mut reaches = false;
+    for (&e, ask) in sized {
+        budget.charge(1)?;
+        let d = ask.size.scale().mm();
+        let (Some(edge), Some(pick)) = (body.edge(e), Straight::of(body, e)) else {
+            return Ok(false);
+        };
+        let Some(sides) = pick.sides(body, e) else {
+            return Ok(false);
+        };
+        if reaches {
+            continue;
+        }
+        let mut meets = false;
+        // what ends the rails: at each end the face there and the cuts of the picks met there
+        let mut stops: Vec<Stop3> = Vec::new();
+        for v in [edge.start(), edge.end()] {
+            let at = v.point();
+            let own = sides.map(|(f, _)| f);
+            for x in v.edges().filter(|x| x.id() != e) {
+                budget.charge(1)?;
+                for f in x.fins().map(|f| f.face).filter(|f| !own.contains(f)) {
+                    if let Some(n) = crate::runout::outward(body, f) {
+                        stops.push(Stop3::keeping((at, n), pick.middle()));
+                    }
+                }
+                let Some(other) = sized.get(&x.id()) else {
+                    continue;
+                };
+                meets = true;
+                let cut = Straight::of(body, x.id())
+                    .and_then(|s| s.cut(body, x.id(), other.size.scale().mm()));
+                let Some(cut) = cut else { return Ok(false) };
+                stops.push(cut);
+            }
+        }
+        if !meets {
+            continue;
+        }
+        for (f, inward) in sides {
+            let Some(face) = body.face(f) else { continue };
+            let rail = (pick.ends[0] + inward * d, pick.along);
+            let Some(run) = run_of(rail, &stops) else {
+                continue;
+            };
+            for far in face.loops().flat_map(|l| l.uses().map(|u| u.edge().id())) {
+                budget.charge(1)?;
+                if far == e || sized.contains_key(&far) {
+                    continue;
+                }
+                let Some(on) = Straight::of(body, far) else {
+                    continue;
+                };
+                let near = pick.accuracy.max(on.accuracy);
+                reaches |= lies_along(rail, inward, run, on.ends, near);
+            }
+        }
+    }
+    Ok(reaches && mitred(body, asks, budget, stop)?.is_some())
+}
+
+/// A straight edge: its ends, its unit direction and its accuracy.
+#[derive(Debug, Clone, Copy)]
+struct Straight {
+    ends: [Point3; 2],
+    along: Vec3,
+    accuracy: f64,
+}
+
+/// A plane and the side of it that stays: where `(x - at) . out <= 0`.
+#[derive(Debug, Clone, Copy)]
+struct Stop3 {
+    at: Point3,
+    out: Vec3,
+}
+
+impl Straight {
+    fn of(body: &Brep, e: EdgeId) -> Option<Self> {
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let accuracy = crate::chain::accuracy(body, edge);
+        line_of(curve, *interval, accuracy)?;
+        let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let along = (ends[1] - ends[0]).normalized()?.into();
+        Some(Self {
+            ends,
+            along,
+            accuracy,
+        })
+    }
+
+    fn middle(&self) -> Point3 {
+        self.ends[0] + (self.ends[1] - self.ends[0]) * 0.5
+    }
+
+    /// The two plane faces of the convex edge `e`, each with the unit direction in it square to
+    /// the edge and into the face: away from the other's outside. `None` beside any other face.
+    fn sides(&self, body: &Brep, e: EdgeId) -> Option<[(FaceId, Vec3); 2]> {
+        let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+        let [f, g] = *faces.as_slice() else {
+            return None;
+        };
+        let (n, m) = (
+            crate::runout::outward(body, f)?,
+            crate::runout::outward(body, g)?,
+        );
+        let into = |own: Vec3, other: Vec3| -> Option<Vec3> {
+            let x: Vec3 = own.cross(self.along).normalized()?.into();
+            let off = x.dot(other);
+            (off != 0.0).then(|| if off > 0.0 { -x } else { x })
+        };
+        Some([(f, into(n, m)?), (g, into(m, n)?)])
+    }
+
+    /// What the equal chamfer `d` of this convex edge `e` between planes leaves.
+    fn cut(&self, body: &Brep, e: EdgeId, d: f64) -> Option<Stop3> {
+        let [(_, a), (_, b)] = self.sides(body, e)?;
+        let out: Vec3 = self.along.cross(b - a).normalized()?.into();
+        let at = self.ends[0] + a * d;
+        let past = (self.ends[0] - at).dot(out) > 0.0;
+        Some(Stop3 {
+            at,
+            out: if past { out } else { -out },
+        })
+    }
+}
+
+impl Stop3 {
+    /// The plane at `at` square to `n`, keeping `inside`'s side of it.
+    fn keeping((at, n): (Point3, Vec3), inside: Point3) -> Self {
+        let out = if (inside - at).dot(n) > 0.0 { -n } else { n };
+        Self { at, out }
+    }
+}
+
+/// Where the line `rail` (a point and a unit direction) runs between `stops`; `None` where they
+/// leave nothing of it, or do not end it.
+fn run_of((at, along): (Point3, Vec3), stops: &[Stop3]) -> Option<[f64; 2]> {
+    let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+    for s in stops {
+        let (off, way) = ((at - s.at).dot(s.out), along.dot(s.out));
+        // (a plane along the rail does not end it)
+        if way.abs() <= 1e-9 {
+            continue;
+        }
+        let t = -off / way;
+        if way > 0.0 {
+            to = to.min(t);
+        } else {
+            from = from.max(t);
+        }
+    }
+    (from.is_finite() && to.is_finite() && from < to).then_some([from, to])
+}
+
+/// Whether the straight edge between `ends` lies on `rail` within `near`, on neither side of it
+/// (`inward` the way the rail was set back), over more than `near` of the rail's own `run`: an
+/// edge past the rail's ends, or as far to the pick's other side, is none of its face's end.
+fn lies_along(
+    (at, along): (Point3, Vec3),
+    inward: Vec3,
+    run: [f64; 2],
+    ends: [Point3; 2],
+    near: f64,
+) -> bool {
+    let on = ends.map(|x| (x - at).dot(along));
+    let from = on[0].min(on[1]).max(run[0]);
+    let to = on[0].max(on[1]).min(run[1]);
+    ends.iter().all(|&x| (x - at).dot(inward).abs() <= near) && to - from > near
+}
+
+/// Whether both faces of edge `e` are planes (a net put on its plane is one, `flat_corner::nets`).
+fn between_planes(body: &Brep, e: EdgeId) -> bool {
+    body.edge(e).is_some_and(|x| {
+        x.fins().all(|f| {
+            body.face(f.face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        })
+    })
 }
 
 /// Whether both faces of edge `e` are planes (a net put on its plane is one, `flat_corner::nets`)
@@ -1180,6 +1398,8 @@ fn mitred(
         return Ok(None);
     }
     let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let cuts =
+        matches!(first.size, Size::Chamfer(_)) && asked.iter().all(|&e| between_planes(body, e));
     let mut beside: BTreeSet<EdgeId> = BTreeSet::new();
     for &e in &asked {
         budget.charge(1)?;
@@ -1192,9 +1412,17 @@ fn mitred(
         if line_of(curve, *interval, crate::chain::accuracy(body, edge)).is_none() {
             return Ok(None);
         }
+        beside.insert(e);
         for v in [edge.start(), edge.end()] {
             let at: BTreeSet<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
-            if at.len() != 3 || at.intersection(&asked).count() != 2 {
+            // a chamfer between planes takes what lies past its own plane, so any that meet at a
+            // corner of three convex edges are cut each alone, all three asked too, and one asked
+            // alone at its end stands there as it does by itself
+            let met = at.intersection(&asked).count();
+            if cuts && met == 1 {
+                continue;
+            }
+            if at.len() != 3 || !(met == 2 || (cuts && met == 3)) {
                 return Ok(None);
             }
             beside.extend(at);
@@ -2464,6 +2692,42 @@ mod tests {
             let held = between(&[band], &[foot], to, Vec3::new(1.0, 7.0, 7.0)).unwrap();
             assert!(held >= lost && held < 8.0 * lost, "{held}, {lost}");
         }
+    }
+
+    /// A rail 2 in from a pick along x from 0 to 20, begun at 2 by the cut it meets: an edge on it
+    /// counts; one past its end, before its start, only touching it, or 2 to the pick's other side
+    /// does not.
+    #[test]
+    fn a_far_edge_counts_only_along_the_rail_itself() {
+        let (x, down) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        let p = |x: f64, z: f64| Point3::new(x, 0.0, z);
+        let rail = (p(0.0, -2.0), x);
+        let stops = [
+            Stop3 {
+                at: p(0.0, 0.0),
+                out: -x,
+            },
+            Stop3 {
+                at: p(2.0, 0.0),
+                out: -x,
+            },
+            Stop3 {
+                at: p(20.0, 0.0),
+                out: x,
+            },
+        ];
+        let run = run_of(rail, &stops).unwrap();
+        assert!(
+            (run[0] - 2.0).abs() + (run[1] - 20.0).abs() < 1e-12,
+            "{run:?}"
+        );
+        let on = |a: f64, b: f64, z: f64| lies_along(rail, down, run, [p(a, z), p(b, z)], 1e-5);
+        assert!(on(0.0, 20.0, -2.0) && on(30.0, 15.0, -2.0) && on(5.0, 6.0, -2.0));
+        assert!(!on(26.0, 30.0, -2.0), "past the pick");
+        assert!(!on(0.0, 2.0, -2.0) && !on(20.0, 25.0, -2.0), "touches only");
+        assert!(!on(5.0, 15.0, 2.0), "on the other side");
+        assert!(!on(5.0, 15.0, -2.1), "not at the setback");
+        assert_eq!(run_of(rail, &stops[..2]), None, "a rail nothing ends");
     }
 
     #[test]
