@@ -1,7 +1,8 @@
 # The pin's own STEP test files, read by both
 
 For scx#418, step 4: what the rows of `solidcore-step` in `pin_fn_ledger.tsv` rest on where they
-say that the files of the pin's own STEP tests read alike. Measured on 2026-12-24.
+say that the files of the pin's own STEP tests read alike. Measured on 2026-12-24 and 25 by the author of
+PR #479, on that branch; not measured again when it landed.
 
 **How.** The pin's tests at c72e97cac7 write their STEP files as they run. Each text they gave to
 the pin's parser was kept: 815 files. Both readers read every one at their default options, and

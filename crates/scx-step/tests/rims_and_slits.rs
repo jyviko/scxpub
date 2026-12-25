@@ -26,6 +26,7 @@ use scx_check::{Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_p21::{Exchange, parse};
+use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Built, Note, ReadOptions, import};
 
 type V = [f64; 3];
@@ -218,7 +219,10 @@ fn imported(ex: &Exchange) -> Result<Built, String> {
 /// The number of faces of the file's one solid and its volume, or what is wrong with it.
 /// `volume` refuses a body that is inside out.
 fn solid(ex: &Exchange) -> Result<(usize, f64), String> {
-    let b = imported(ex)?;
+    measured(&imported(ex)?)
+}
+
+fn measured(b: &Built) -> Result<(usize, f64), String> {
     if b.body.regions().filter(|r| r.is_solid()).count() != 1 {
         return Err("no solid of one region".into());
     }
@@ -233,12 +237,40 @@ fn solid(ex: &Exchange) -> Result<(usize, f64), String> {
     Ok((b.body.faces().len(), v.value))
 }
 
-/// Holds every case to its faces and volume, and names all that miss it.
+/// [`solid`] of the file scx writes of the file's body: as it was read, with no rim or face of
+/// it turned again.
+fn written_again(ex: &Exchange) -> Result<(usize, f64), String> {
+    let b = imported(ex)?;
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let bodies = [Body::new("b", &b.body)];
+    let w = write_bodies("p", &bodies, &WriteOptions::default(), &mut cx)
+        .map_err(|e| format!("not written: {e:?}"))?;
+    let text = w.into_parts().0.text;
+    let again = parse(&text).map_err(|e| e.one_line().to_string())?.exchange;
+    let b = imported(&again)?;
+    let turned = |n: &&Note| matches!(n, Note::RimTurned { .. } | Note::TurnedFace { .. });
+    match b.notes.iter().find(turned) {
+        Some(n) => Err(format!("read back with {n:?}")),
+        None => measured(&b),
+    }
+}
+
+/// Holds every case to its faces and volume, as read and as written and read again, and names all
+/// that miss it.
 #[track_caller]
 fn hold(cases: Vec<(String, Exchange, usize, f64)>) {
     let missed: Vec<String> = cases
         .iter()
-        .filter_map(|(what, ex, faces, want)| match solid(ex) {
+        .flat_map(|(what, ex, faces, want)| {
+            [
+                (what.clone(), solid(ex), faces, want),
+                (format!("{what}, written"), written_again(ex), faces, want),
+            ]
+        })
+        .filter_map(|(what, got, faces, want)| match got {
             Ok((n, v)) if n == *faces && (v - want).abs() <= 1e-6 * want => None,
             Ok((n, v)) => Some(format!(
                 "{what}: {n} faces, {v}; {faces} and {want} expected"
@@ -514,6 +546,148 @@ fn a_ball_on_a_post_takes_its_side_from_a_wall_with_a_rim_backwards() {
     hold(cases);
 }
 
+/// A ball of radius 5 on a wall that is no cylinder and no cone takes its side from it too,
+/// though neither the reader's areas in angle and height nor the pin tell a side there: its two
+/// rims are proved apart and face each other, as written or once one is turned. Without that the
+/// ball's face, its sphere's axis across the wall's, came in as the cap inside its rim.
+///
+/// - A barrel's spline of the profile r = 3 + 2 t (1 - t), z = 2 t (`334 pi / 15`), its own normal
+///   out and in, and the same barrel as a surface of revolution. The ball lacks a cap 1 mm high:
+///   `500 pi / 3 - 14 pi / 3 = 162 pi`.
+/// - The zone of another ball of radius 5 between z = -3 and 3 (`132 pi`). The ball lacks a cap
+///   2 mm high: `500 pi / 3 - 52 pi / 3 = 448 pi / 3`.
+#[test]
+fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
+    let barrel = [
+        [3.0, 3.0, 0.0, 1.0],
+        [4.0, 4.0, 1.0, 1.0],
+        [3.0, 3.0, 2.0, 1.0],
+    ];
+    let revolved = move |w: &mut W| {
+        let points = barrel.map(|r| w.xyz("CARTESIAN_POINT", [r[0], 0.0, r[2]]));
+        let profile = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            list(&points)
+        ));
+        let o = w.xyz("CARTESIAN_POINT", O);
+        let z = w.xyz("DIRECTION", Z);
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+    };
+    let post = 334.0 / 15.0 + 162.0;
+    let walls: [Wall; 4] = [
+        (
+            "a spline",
+            Box::new(move |w| wall_net(w, &barrel, false)),
+            true,
+            [3.0, 3.0],
+            [0.0, 2.0],
+            post,
+        ),
+        (
+            "a spline closed round v",
+            Box::new(move |w| wall_net(w, &barrel, true)),
+            false,
+            [3.0, 3.0],
+            [0.0, 2.0],
+            post,
+        ),
+        (
+            "a revolution",
+            Box::new(revolved),
+            true,
+            [3.0, 3.0],
+            [0.0, 2.0],
+            post,
+        ),
+        (
+            "a ball's zone",
+            Box::new(|w| w.surface("SPHERICAL_SURFACE", (O, Z, X), ",5.")),
+            true,
+            [4.0, 4.0],
+            [-3.0, 3.0],
+            132.0 + 448.0 / 3.0,
+        ),
+    ];
+    let mut cases = Vec::new();
+    for (name, wall, out, [r, _], z, want) in &walls {
+        for axis in [Z, X] {
+            for runs in [[true, false], [true, true], [false, false]] {
+                for ball_agrees in [true, false] {
+                    for order in [[0, 1, 2], [2, 1, 0]] {
+                        let mut w = W::default();
+                        let rims = z.map(|z| w.ring([0.0, 0.0, z], Z, X, *r));
+                        let foot = w.disk([0.0, 0.0, z[0]], neg(Z), rims[0], false);
+                        let bounds = [0, 1].map(|i| w.bound(&[(rims[i], runs[i])], false));
+                        let surface = wall(&mut w);
+                        let side = w.face(&bounds, surface, *out);
+                        let rim = w.bound(&[(rims[1], ball_agrees)], false);
+                        let centre = [0.0, 0.0, z[1] + f64::sqrt(25.0 - r * r)];
+                        let place = (centre, axis, if axis == X { Y } else { X });
+                        let sphere = w.surface("SPHERICAL_SURFACE", place, ",5.");
+                        let ball = w.face(&[rim], sphere, true);
+                        let faces = [foot, side, ball];
+                        let ex = w.solid(&order.map(|k| faces[k]));
+                        let what = format!(
+                            "{name}, axis {axis:?}, rims {runs:?}, ball's own {ball_agrees}, order {order:?}"
+                        );
+                        cases.push((what, ex, 3, PI * want));
+                    }
+                }
+            }
+        }
+    }
+    hold(cases);
+}
+
+/// On a ring two rims leave two regions, one on either side, and wound alike they do not say
+/// which is meant: nothing is turned and the file is refused. So too where the ring's surface has
+/// no period across, as one revolved from a closed spline, here an ellipse-like loop through
+/// (6, 0) and (4, 0).
+#[test]
+fn two_rims_wound_alike_on_a_ring_are_refused() {
+    let ring = |w: &mut W| {
+        let points = [
+            [6.0, 0.0, 0.0],
+            [6.0, 0.0, 1.0],
+            [5.0, 0.0, 1.0],
+            [4.0, 0.0, 1.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 0.0, -1.0],
+            [5.0, 0.0, -1.0],
+            [6.0, 0.0, -1.0],
+            [6.0, 0.0, 0.0],
+        ]
+        .map(|p| w.xyz("CARTESIAN_POINT", p));
+        let profile = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.T.,.F.,(3,2,2,2,3),\
+             (0.,1.,2.,3.,4.),.UNSPECIFIED.)",
+            list(&points)
+        ));
+        let o = w.xyz("CARTESIAN_POINT", O);
+        let z = w.xyz("DIRECTION", Z);
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+    };
+    // The points at t = 1/2 of the first piece and of the last but one: (5.75, 0.75), (4.25, -0.75).
+    for runs in [[true, true], [false, false]] {
+        let mut w = W::default();
+        let rims = [
+            w.ring([0.0, 0.0, -0.75], Z, X, 4.25),
+            w.ring([0.0, 0.0, 0.75], Z, X, 5.75),
+        ];
+        let faces = [
+            w.disk([0.0, 0.0, -0.75], neg(Z), rims[0], false),
+            w.disk([0.0, 0.0, 0.75], Z, rims[1], true),
+        ];
+        let bounds = [0, 1].map(|i| w.bound(&[(rims[i], runs[i])], false));
+        let surface = ring(&mut w);
+        let wall = w.face(&bounds, surface, true);
+        let got = solid(&w.solid(&[faces[0], faces[1], wall]));
+        assert!(got.is_err(), "{runs:?}: {got:?}");
+    }
+}
+
 /// An ellipsoid as some writers leave it, a single rational spline face closed on itself whose
 /// two ends are drawn to a point, bounded by a `VERTEX_LOOP` at a pole or by nothing at all, is
 /// the whole ellipsoid (the pin's #30664). A point off the poles bounds nothing the reader knows.
@@ -576,7 +750,7 @@ fn an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal() {
         w.add(format!("SURFACE_REPLICA('',#{trimmed},#{op})"))
     };
     let mut missed = Vec::new();
-    let carriers: [(&str, Over<'_>, f64); 5] = [
+    let carriers: [(&str, Over<'_>, f64); 6] = [
         ("a trimmed surface", &|_, trimmed| trimmed, 0.0),
         ("its offset", &offset, 1.0),
         ("its replica", &replica, 0.0),
@@ -587,6 +761,14 @@ fn an_offset_or_a_replica_of_a_trimmed_surface_has_its_turned_normal() {
                 replica(w, s)
             },
             1.0,
+        ),
+        (
+            "an offset of its offset",
+            &|w, s| {
+                let s = offset(w, s);
+                offset(w, s)
+            },
+            2.0,
         ),
         (
             "a trim of its offset",

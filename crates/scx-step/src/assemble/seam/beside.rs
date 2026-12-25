@@ -43,11 +43,18 @@ pub(in crate::assemble) struct Neighbours {
     /// ([`Assembler::settle_sphere_runs`]) or by a face beside them on another surface
     /// ([`Assembler::rim_contradicted`]).
     settled: BTreeSet<usize>,
+    /// The walls whose two rims are proved right ([`Assembler::turn_band_rims`]).
+    bands: Bands,
 }
 
+/// Faces by index, each with the edges of the two rims round it that are proved to run the right
+/// way round the band between them.
+pub(super) type Bands = BTreeMap<usize, BTreeSet<EdgeId>>;
+
 impl Neighbours {
-    /// The neighbours of `faces`, two spheres being one within `reach`.
-    fn of(faces: &[FaceIn], reach: f64) -> Self {
+    /// The neighbours of `faces`, two spheres being one within `reach`, the walls `bands` among
+    /// them.
+    fn of(faces: &[FaceIn], reach: f64, bands: Bands) -> Self {
         let mut users: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
         for (fi, f) in faces.iter().enumerate() {
             for &(e, s) in f.loops.iter().flatten() {
@@ -68,6 +75,7 @@ impl Neighbours {
             users,
             agree: BTreeMap::new(),
             settled: BTreeSet::new(),
+            bands,
         };
         out.agree = out.runs_of_kin(reach);
         out
@@ -80,6 +88,15 @@ impl Neighbours {
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
     pub(in crate::assemble) fn settled(&self, fi: usize) -> bool {
         self.settled.contains(&fi)
+    }
+
+    /// Whether every edge of `rim` that bounds face `gi` is one of two rims of it proved right.
+    pub(super) fn band_right(&self, gi: usize, rim: &BTreeSet<EdgeId>) -> bool {
+        let (Some(right), Some(g)) = (self.bands.get(&gi), self.faces.get(gi)) else {
+            return false;
+        };
+        let mut shared = g.loops.iter().flatten().filter(|(e, _)| rim.contains(e));
+        shared.all(|(e, _)| right.contains(e))
     }
 
     /// The other face at edge `e` of face `fi` and the way it runs it, where the two run it once
@@ -211,19 +228,22 @@ impl Assembler<'_> {
     /// clockwise has then the way round its `same_sense` does not, and is turned over when it is
     /// written, whether or not the file marks its bound as the outer one (the pin turns it either
     /// way).
-    pub(super) fn read_neighbours(&mut self) {
+    ///
+    /// `bands` are the walls [`Self::turn_band_rims`] found right.
+    pub(super) fn read_neighbours(&mut self, bands: Bands) {
         if !self.may_ask() {
             return;
         }
         let reach = self.allowance();
-        self.neighbours = Neighbours::of(&self.faces, reach);
+        self.neighbours = Neighbours::of(&self.faces, reach, bands);
         let mut settled = self.settle_sphere_runs();
         if !settled.is_empty() {
-            self.neighbours = Neighbours::of(&self.faces, reach);
+            let bands = core::mem::take(&mut self.neighbours.bands);
+            self.neighbours = Neighbours::of(&self.faces, reach, bands);
             self.neighbours.settled.clone_from(&settled);
         }
-        // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
-        // other surfaces are: no turn bears on another.
+        // Whether a rim is turned is told by planes, cylinders, cones and walls between two rims,
+        // and only the one rim of a face on another surface is: no turn bears on another.
         let told: Vec<(usize, bool)> = (0..self.faces.len())
             .filter_map(|fi| Some((fi, self.rim_contradicted(fi)?)))
             .collect();
@@ -241,7 +261,8 @@ impl Assembler<'_> {
             }
         }
         if turned {
-            self.neighbours = Neighbours::of(&self.faces, reach);
+            let bands = core::mem::take(&mut self.neighbours.bands);
+            self.neighbours = Neighbours::of(&self.faces, reach, bands);
         }
         self.neighbours.settled = settled;
     }
@@ -258,13 +279,24 @@ impl Assembler<'_> {
     /// closes one way, where the body has a face that asks the faces beside it. A wall with one
     /// rim written backwards settles nothing for them ([`Self::runs_right`]); turned, it does.
     ///
+    /// Gives the walls it turned a rim of, and those beside a face that asks whose rims were right
+    /// as written ([`Self::rims_face_each_other`]): each tells such a face its side, whatever
+    /// surface it is on. So no body is read for a turned rim that has the face beside it wrong.
+    ///
     /// # Errors
     ///
     /// Those of [`Self::turn_band_rim`].
-    pub(super) fn turn_band_rims(&mut self, work: &mut Work<'_>) -> Result<()> {
+    pub(super) fn turn_band_rims(&mut self, work: &mut Work<'_>) -> Result<Bands> {
+        let mut bands = Bands::new();
         if !self.may_ask() {
-            return Ok(());
+            return Ok(bands);
         }
+        let asking: BTreeSet<EdgeId> = self
+            .faces
+            .iter()
+            .filter(|f| whole(&f.surface))
+            .flat_map(|f| f.loops.iter().flatten().map(|&(e, _)| e))
+            .collect();
         for fi in 0..self.faces.len() {
             let Some(f) = self.faces.get(fi) else {
                 continue;
@@ -295,9 +327,20 @@ impl Assembler<'_> {
                 .enumerate()
                 .filter_map(|(i, l)| (l.turns != [0, 0]).then_some(i))
                 .collect();
-            self.turn_band_rim(fi, &lifted, &winding, work)?;
+            let rims: BTreeSet<EdgeId> = winding
+                .iter()
+                .filter_map(|&i| f.loops.get(i))
+                .flatten()
+                .map(|&(e, _)| e)
+                .collect();
+            if self.turn_band_rim(fi, &lifted, &winding, work)?
+                || (!rims.is_disjoint(&asking)
+                    && self.rims_face_each_other(fi, &lifted, &winding, work)?)
+            {
+                bands.insert(fi, rims);
+            }
         }
-        Ok(())
+        Ok(bands)
     }
 
     /// The faces sharing an edge with `mine`, one loop of face `fi` or all of them, settle the

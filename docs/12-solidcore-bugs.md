@@ -225,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`sphere-box-capped-foot-round-refused`](#sphere-box-capped-foot-round-refused): a box just above a sphere, its foot round wide enough to be capped by the box's top over most of a side, is refused (`TooLarge`); a little narrower it builds.
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
+- [`step-ball-on-a-spline-post-read-as-its-cap`](#step-ball-on-a-spline-post-read-as-its-cap): a STEP ball on a post whose wall is a spline, the ball's axis across the post, comes in as the small cap inside its rim.
 - [`spline-seam-loop-round-v-read-as-slit`](#spline-seam-loop-round-v-read-as-slit): a closed spline ball less a cap, `v` going round and its seam a loop of its own, is read as the cap.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
@@ -2419,6 +2420,18 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: builds the truth, Full clean: the loop is a slit touching no other loop, so the seam pass completes the face along it. A seam loop whose two ends lie on two other loops (a cylinder's seam beside its rims) is spliced into them as the face's seam (PF3779); there scx and the pin agree (785.398).
 - Evidence: research 88, "step-import-3 slice 1 as built".
 - Seen: pin ba1011fe0d. Fixed in the pin by #34295 (`mark_seam_outer`, seen at bbb1e5b47b): a slit from pole to pole along a meridian clear of the other loops is made the outer bound and kept. scx ports that test (row PF5714, `seam_slit_outer`).
+
+### `step-ball-on-a-spline-post-read-as-its-cap`
+
+**A ball on a post whose wall is a B-spline, no seam written, comes in as the cap inside its rim where the sphere's axis lies across the post.**
+
+- Input: a barrel between z = 0 and 2 on a rational spline of the profile r = 3 + 2 t (1 - t), z = 2 t, one flat below, and on its upper rim (radius 3) one face of the sphere of radius 5 about (0, 0, 6), the sphere's axis along x. Every loop runs the right way round.
+- Truth: `334 pi / 15 + 500 pi / 3 - 14 pi / 3 = 578.8908063014791` (closed form).
+- solidcore (d917cbe37f, every fix on, `read_solids_with`, release): 55.29203070318026, called valid. With the sphere's axis along the post it reads 578.8908063014791. On a cylinder of radius 3 for the wall both axes read right, but with one of the cylinder's rims written backwards the ball across the post is the cap again (41.88790204786387 for 565.4866776461627).
+- Cause: `runs_right`, which tells a rim's side from the face beside it, measures cylinders and cones by their areas in angle and height and every other face as a plane, so a spline wall tells nothing.
+- scx: builds the truth, clean, with either axis, the wall's rims wound right or alike, the ball's own rim either way round and the faces in either order: a wall between two rims proved apart tells the side on any surface that closes one way (row PF8618).
+- Evidence: `scx-step` tests/rims_and_slits.rs `a_ball_takes_its_side_from_any_wall_between_two_rims`, `a_ball_on_a_post_takes_its_side_from_a_wall_with_a_rim_backwards`.
+- Seen: pin d917cbe37f.
 
 ### `spline-seam-loop-round-v-read-as-slit`
 

@@ -1916,6 +1916,34 @@ fn colours_and_layers_round_trip_through_the_reader() {
     );
     assert!(sides.contains(&&Param::Ref(rendering)));
     assert!(!sides.contains(&&Param::Ref(transparent)));
+    // A file of ours from before, its transparency an element of the side style itself, still
+    // gives the same look.
+    let text = w.clone().into_parts().0.text;
+    let (new, old) = (format!("#{rendering})"), format!("#{transparent})"));
+    assert_eq!(
+        text.matches(&new).count(),
+        1,
+        "the side style alone names it"
+    );
+    let before = text
+        .replace(&new, &old)
+        .lines()
+        .filter(|l| {
+            !l.starts_with(&format!("#{rendering}=")) && !l.starts_with(&format!("#{rendering} ="))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let before = parse(&before).unwrap().exchange;
+    assert!(
+        !before
+            .instances()
+            .any(|(_, e)| e.name() == "SURFACE_STYLE_RENDERING_WITH_PROPERTIES")
+    );
+    let was = &presentation(&before).styles[&sa];
+    assert_eq!(
+        (was.colour, was.name.as_deref(), was.opacity),
+        ([1.0, 0.0, 0.0], Some("Signal"), Some(0.25))
+    );
     let face = w.faces[0][0].iter().find(|f| f.0 == top).unwrap().1;
     let own = &look.styles[&face];
     assert_eq!(

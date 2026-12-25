@@ -11,8 +11,8 @@
 //! - **A face of a run on one sphere**, by the areas of the run
 //!   ([`Assembler::settle_sphere_runs`]).
 //! - **One rim**, by a face beside it ([`Assembler::patch_beside`]): one on the same sphere
-//!   facing the same way, or one on a plane, a cylinder or a cone whose own loops are proved to
-//!   run the right way round and which runs the rim against the face, as two faces of a closed
+//!   facing the same way, or one on a plane, a cylinder or a cone, or a wall between two rims on
+//!   any surface that closes one way, whose own loops are proved to run the right way round and which runs the rim against the face, as two faces of a closed
 //!   shell run an edge they share.
 //! - **Two rims or more** on a sphere, by each other: the face reaches them all, so each must
 //!   have the others on its left ([`Assembler::beyond`]).
@@ -348,8 +348,8 @@ impl Assembler<'_> {
     }
 
     /// Whether a face beside face `fi` says that its one rim is written the wrong way round, or
-    /// `Some(false)` that it is right: that face is on a plane, a cylinder or a cone, its own
-    /// loops are proved right ([`Self::runs_right`]), and it runs the rim the same way as this
+    /// `Some(false)` that it is right: that face is on a plane, a cylinder or a cone, or is a
+    /// wall between two rims, its own loops are proved right ([`Self::runs_right`]), and it runs the rim the same way as this
     /// face, where two faces of a closed shell run it against each other. Not in a sheet, whose
     /// faces may face either way. `None` where nothing tells, or they say both.
     ///
@@ -430,9 +430,14 @@ impl Assembler<'_> {
     /// Whether the loops of face `gi` with an edge in `rim` run the right way round, the face on
     /// a plane, a cylinder or a cone, whose loops tell on their own (the pin's `runs_right`):
     /// the face's outer loop anticlockwise about the surface's natural normal, every other
-    /// clockwise. `None` on another surface, or where the loops cannot be measured.
+    /// clockwise. A wall between two rims proved apart tells it of them on every other surface
+    /// too ([`Assembler::turn_band_rims`]), which the pin does not ask. `None` where the loops
+    /// cannot be measured.
     pub(super) fn runs_right(&self, gi: usize, rim: &BTreeSet<EdgeId>) -> Option<bool> {
         let g = self.neighbours.face(gi)?;
+        if self.neighbours.band_right(gi, rim) {
+            return Some(true);
+        }
         let nat: Vec<Vec<(EdgeId, Sense)>> = if g.natural {
             g.loops.clone()
         } else {

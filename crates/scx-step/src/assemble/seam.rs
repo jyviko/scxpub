@@ -1406,8 +1406,8 @@ impl Assembler<'_> {
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
-        self.turn_band_rims(&mut work)?;
-        self.read_neighbours();
+        let bands = self.turn_band_rims(&mut work)?;
+        self.read_neighbours(bands);
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
         // seamed in turn.
         let mut fi = 0;

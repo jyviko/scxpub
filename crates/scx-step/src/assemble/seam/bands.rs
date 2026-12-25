@@ -18,6 +18,7 @@
 //! such a use does).
 
 use scx_brep::VertexId;
+use scx_num::domain::ParamDomain;
 use scx_num::units::Length;
 use scx_surface::{Pole, Surface};
 
@@ -253,18 +254,11 @@ impl Assembler<'_> {
 
     /// Face `fi` whose two `winding` loops (by index in its loops, lifted as `lifted`) both wind
     /// round its surface the same way, with the rim that has the face beyond it turned to run
-    /// the other way, where the two are apart across the winding: a band the writer gave a rim of
-    /// backwards (the pin's `cone_band_rims` and `band_rims`, #26380 and #36157). On a surface
-    /// that closes in the winding alone, two rims that nowhere meet have one region between them,
-    /// so nothing else is meant; on a torus, closed across too, there are two and nothing is
-    /// turned. With a [`Note::RimTurned`]; `false`, with nothing changed, otherwise.
-    ///
-    /// On a cylinder, a cone or a sphere the rims are ordered by their heights along the axis the
-    /// way `v` runs, against the frame's z on a reversed one, each edge's whole curve widened by
-    /// the allowance. On a revolution or a spline surface they
-    /// are ordered by [`Self::across_range`], which may read an edge at samples: there no edge of
-    /// one rim may come within twice the allowance of the other rim, proved on the curves
-    /// ([`Self::rims_apart`]).
+    /// the other way, where the two are apart across the winding ([`Self::rims_in_order`]): a
+    /// band the writer gave a rim of backwards (the pin's `cone_band_rims` and `band_rims`,
+    /// #26380 and #36157). On a surface that closes in the winding alone, two rims that nowhere
+    /// meet have one region between them, so nothing else is meant. With a [`Note::RimTurned`];
+    /// `false`, with nothing changed, otherwise.
     ///
     /// # Errors
     ///
@@ -276,24 +270,83 @@ impl Assembler<'_> {
         winding: &[usize],
         work: &mut Work<'_>,
     ) -> Result<bool> {
-        let (Some(f), &[a, b]) = (self.faces.get(fi), winding) else {
+        let &[a, b] = winding else {
             return Ok(false);
         };
-        let (Some(la), Some(lb)) = (lifted.get(a), lifted.get(b)) else {
+        let sides = [a, b].map(|k| lifted.get(k).and_then(round_once));
+        let [Some((across, side)), Some(other)] = sides else {
             return Ok(false);
         };
-        // Once round one direction, the same way. Left of a loop running `+u` is `+v`; left of
-        // one running `+v` is `-u`.
-        let (across, side) = match (la.turns, lb.turns) {
-            ([ta, 0], [tb, 0]) if ta == tb && ta.abs() == 1 => (1, ta),
-            ([0, ta], [0, tb]) if ta == tb && ta.abs() == 1 => (0, -ta),
-            _ => return Ok(false),
-        };
-        let domain = f.surface.domain();
-        let closes = [domain.u.period(), domain.v.period()];
-        if closes.get(across).copied().flatten().is_some() {
+        if (across, side) != other {
             return Ok(false);
         }
+        let Some([lower, upper]) = self.rims_in_order(fi, lifted, [a, b], across, work)? else {
+            return Ok(false);
+        };
+        // Lifted about the natural normal: the band is on the inner side of each rim.
+        let turn = if side > 0 { upper } else { lower };
+        let Some(f) = self.faces.get_mut(fi) else {
+            return Ok(false);
+        };
+        let entity = f.entity;
+        let Some(l) = f.loops.get_mut(turn) else {
+            return Ok(false);
+        };
+        *l = reversed(l);
+        self.notes.push(Note::RimTurned { face: entity });
+        Ok(true)
+    }
+
+    /// Whether the two `winding` loops of face `fi` each have the other on the side the face is
+    /// on, so that both run the right way round the band between them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::rims_apart`].
+    pub(super) fn rims_face_each_other(
+        &self,
+        fi: usize,
+        lifted: &[Lifted],
+        winding: &[usize],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let &[a, b] = winding else {
+            return Ok(false);
+        };
+        let sides = [a, b].map(|k| lifted.get(k).and_then(round_once));
+        let [Some((across, side)), Some((also, other))] = sides else {
+            return Ok(false);
+        };
+        if across != also || side == other {
+            return Ok(false);
+        }
+        let first = if side > 0 { a } else { b };
+        let order = self.rims_in_order(fi, lifted, [a, b], across, work)?;
+        Ok(order.is_some_and(|[lower, _]| lower == first))
+    }
+
+    /// The two loops `ab` of face `fi`, each once round its surface, the lower one across the
+    /// winding (coordinate `across`) first. `None` where they are not proved apart, or the
+    /// surface closes across too ([`Self::closes_across`]), as a torus does: two rims then leave
+    /// two regions, not one.
+    ///
+    /// On a cylinder, a cone or a sphere the rims are ordered by their heights along the axis the
+    /// way `v` runs, against the frame's z on a reversed one, each edge's whole curve widened by
+    /// the allowance. On a revolution or a spline surface they are ordered by
+    /// [`Self::across_range`], which may read an edge at samples: there no edge of one rim may
+    /// come within twice the allowance of the other rim, proved on the curves
+    /// ([`Self::rims_apart`]).
+    fn rims_in_order(
+        &self,
+        fi: usize,
+        lifted: &[Lifted],
+        [a, b]: [usize; 2],
+        across: usize,
+        work: &mut Work<'_>,
+    ) -> Result<Option<[usize; 2]>> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(None);
+        };
         // `v` runs along the frame's z times the sense.
         let axis = match &f.surface {
             Surface::Cylinder(c) => Some((c.frame(), c.sense())),
@@ -301,6 +354,9 @@ impl Assembler<'_> {
             Surface::Sphere(s) => Some((s.frame(), s.sense())),
             _ => None,
         };
+        if axis.is_none() && self.closes_across(&f.surface, across) {
+            return Ok(None);
+        }
         let reach = self.allowance();
         let range = |li: usize| -> Option<[f64; 2]> {
             let Some((frame, sense)) = axis else {
@@ -316,27 +372,48 @@ impl Assembler<'_> {
             range.iter().all(|h| h.is_finite()).then_some(range)
         };
         let (Some(ra), Some(rb)) = (range(a), range(b)) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let (lower, upper) = if ra[1] < rb[0] {
-            (a, b)
+        let order = if ra[1] < rb[0] {
+            [a, b]
         } else if rb[1] < ra[0] {
-            (b, a)
+            [b, a]
         } else {
-            return Ok(false);
+            return Ok(None);
         };
         if axis.is_none() && !self.rims_apart(fi, [a, b], work)? {
-            return Ok(false);
+            return Ok(None);
         }
-        // Lifted about the natural normal: the band is on the inner side of each rim.
-        let turn = if side > 0 { upper } else { lower };
-        let entity = f.entity;
-        let Some(l) = self.faces.get_mut(fi).and_then(|f| f.loops.get_mut(turn)) else {
-            return Ok(false);
+        Ok(Some(order))
+    }
+
+    /// Whether `surface` may be closed in direction `across`: it has a period there, or its two
+    /// ends are one point somewhere, as those of a revolved closed spline are, whose domain has
+    /// no period.
+    fn closes_across(&self, surface: &Surface, across: usize) -> bool {
+        let domain = surface.domain();
+        let (along, over) = if across == 0 {
+            (domain.v, domain.u)
+        } else {
+            (domain.u, domain.v)
         };
-        *l = reversed(l);
-        self.notes.push(Note::RimTurned { face: entity });
-        Ok(true)
+        let ends = match over {
+            ParamDomain::Periodic { .. } => return true,
+            ParamDomain::Bounded(ends) => ends,
+            _ => return false,
+        };
+        let at = match along {
+            ParamDomain::Periodic { base, .. } => base,
+            ParamDomain::Bounded(e) => e.min(),
+            _ => 0.0,
+        };
+        let point = |t: f64| {
+            let uv = if across == 0 { [t, at] } else { [at, t] };
+            surface.point(uv.into())
+        };
+        // Not a number is no proof that they are apart.
+        let apart = point(ends.min()).distance(point(ends.max()));
+        apart.is_nan() || apart <= self.allowance()
     }
 
     /// Whether every edge of one of the two loops `ab` of face `fi` is proved to keep twice the
@@ -402,6 +479,17 @@ impl Assembler<'_> {
             }
             None => Some([lo, hi]),
         }
+    }
+}
+
+/// The direction across the winding of a loop that goes once round its surface, and which side
+/// of it the loop has on its left: `1` towards greater. Left of a loop running `+u` is `+v`;
+/// left of one running `+v` is `-u`.
+const fn round_once(l: &Lifted) -> Option<(usize, i64)> {
+    match l.turns {
+        [t @ (1 | -1), 0] => Some((1, t)),
+        [0, t @ (1 | -1)] => Some((0, -t)),
+        _ => None,
     }
 }
 
