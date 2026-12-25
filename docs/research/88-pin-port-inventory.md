@@ -160313,7 +160313,7 @@ both rails have closed forms on their supports nothing was said.
 - **The basis alone.** No shape, accuracy or refusal changes. The debt goes with the face when it is deleted.
 - **A cut keeps it** (`scx-brep` `pcurve.rs`). The writer gives a cut face's rail its exact form afresh and dropped what the use owed. A given record
   that states no length and only a debt now stays where the exact form records nothing; no record is replaced. Read in the code, one other place writes such a
-  record on a use: `direct/end/flat/ring.rs`, which hands a removed rim's debt to the uses left. A debt that states a length is still dropped there (open).
+  record on a use: `direct/end/flat/ring.rs`, which hands a removed rim's debt to the uses left. A debt that states a length was dropped there until PF8524.
 - **Recorded rows.** Twelve pin-test rounds go from built to built, sampled, owing `NetSpanFloor`, `pt-943d237ce58ecd78#0` among them, whose sampled gap is at the tolerance.
   Seven of them have a test of their own (`a_round_over_the_pin_s_spline_mitre_seam_...`), which now expects the debt.
 - **Outside the corpora.** The tee of two pipes of radius 8 (`closing_on_a_seam`): the round at 0.25, 1 and 2 owes it at all six placements of the seams,
@@ -162243,3 +162243,17 @@ sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also r
   Round plugs in round holes the resolution apart and rods along a flat face, 4 radii, 4 places, 864 operations: 12 left open by the same thing before, none after.
 - Tests: `leaning_gap::a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face`, with nothing left open; `a_round_plug_the_resolution_smaller_than_its_hole_leaves_no_rim_open`. `imprint::left_off_tests`: exhaustion, a stop, and what a record keeps.
 - sampled: none. retries: none. pin-shape: none. slow-downs: one certified curve-surface gap for each use whose bound is past its edge's reach; not measured.
+## PF8524 as built (2026-12-24)
+
+A use's record may state a length and owe a proof. Where a writer gave the use its exact pcurve afresh, the length rightly went, and the debt went with it, so the
+finished body no longer said it.
+
+- **The rule** (`scx-brep` `op::afresh`). The fresh form's own record stands, joined to every debt of the old one but the kinds the caller names as settled. The old
+  length goes: it was of the old form. `op::rewrite` stays for a record made again on the same form, and keeps the length.
+- **What a fresh pcurve settles** (`op::of_pcurve_gap`): `PcurveEdgeGap` and `CurveOnSurface`, the two that are of the pcurve's own distance from its curve. That distance is
+  found again, and owed again where it is only sampled. How the face, the edge or a decision was made is not settled by a pcurve.
+- **Changed.** `Draft::item` (a given use; at a pole too), `write_pcurves` and its `_under` and `_kept` forms, `write_pcurves_fitting` and `_given`, `write_pcurves_projecting`,
+  the move of a spline seam and its way back. In the Boolean, through `op::carry_debts`: its cut (`imprint.rs`), which gave the writer the old records only on nets and procedural faces, its merge
+  of faces, its join of two edges, and a net read as an analytic face (`analytics.rs`).
+- **Kept already** (read): `transform`, `reverse`, `restate_surface`, the joins of edges and uses (`larger`, `joined_bound`, `kept_run_on`, `spanning`), `split_edge`, `merge_edge`.
+- **Not reached.** Callers outside `scx-brep` that take loops from `exact_loops` or `fitted_loops` and set them on a face themselves still decide alone what is kept.

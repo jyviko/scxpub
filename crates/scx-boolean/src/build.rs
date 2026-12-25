@@ -34,7 +34,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Mm, Raise, Removal, Removed, Trace, Warning, WarningKind};
+use scx_brep::op::{
+    MergeFaces, Mm, Raise, Removal, Removed, Trace, Warning, WarningKind, carry_debts,
+};
 use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -3685,6 +3687,8 @@ fn spliced(
     {
         return Ok(Err(PcurveWriteError::Winds { lp }));
     }
+    // What the members' uses owe the merged face's owe, their pcurves written again (row PF8524).
+    let mut was: Vec<(EdgeId, Sense, Arc<Recorded>)> = Vec::new();
     let mut seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
         .into_iter()
         .map(|c| {
@@ -3696,6 +3700,7 @@ fn spliced(
                     } else {
                         u.sense
                     };
+                    was.extend(u.bound.map(|b| (u.edge, sense, b)));
                     Ok::<_, BooleanError>((u.edge, sense))
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -3829,13 +3834,14 @@ fn spliced(
         }
         recorded.push(edge);
     };
-    if fitted {
-        return Ok(written);
-    }
-    let loops = match written {
+    let mut loops = match written {
         Ok(loops) => loops,
         Err(e) => return Ok(Err(e)),
     };
+    carry_debts(&was, &mut loops);
+    if fitted {
+        return Ok(Ok(loops));
+    }
     // The walk finds the loops in the order of the uses it starts from, so where the
     // pieces close round a hole (faces of the two operands joined along two separate
     // edges, a ring closed by a union) the hole's loop may come first. The outer loop
@@ -3849,7 +3855,11 @@ fn spliced(
         return Ok(Ok(loops));
     };
     head.rotate_right(1);
-    Ok(m.draft.exact_loops_under(&surface, &seqs, &doc, m.proofs))
+    let mut written = m.draft.exact_loops_under(&surface, &seqs, &doc, m.proofs);
+    if let Ok(loops) = &mut written {
+        carry_debts(&was, loops);
+    }
+    Ok(written)
 }
 
 /// Where the first of a face's `loops` is proved a hole (`outer` gives its turn in uv:
@@ -5147,6 +5157,22 @@ fn apply_join(
             }
             Err(e) => return Err(loops_error(&e, Side::A.operand(), f)),
         }
+    }
+    for (&f, w) in faces.iter().zip(&mut written) {
+        // the joined edge's uses owe what those of both its pieces did (row PF8524)
+        let was = m.draft.face(f).ok_or_else(defect)?.record();
+        let uses = was.loops.iter().flat_map(|l| &l.uses);
+        let was: Vec<_> = uses
+            .filter_map(|u| {
+                let (edge, sense) = match (u.edge == j.gone, j.turned) {
+                    (true, true) => (j.keep, u.sense.reversed()),
+                    (true, false) => (j.keep, u.sense),
+                    (false, _) => (u.edge, u.sense),
+                };
+                Some((edge, sense, u.bound.clone()?))
+            })
+            .collect();
+        carry_debts(&was, w);
     }
     m.draft.merge_edge(j.gone, j.keep).ok_or_else(defect)?;
     for (f, w) in faces.into_iter().zip(written) {

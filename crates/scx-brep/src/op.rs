@@ -22,13 +22,14 @@ use scx_num::cert::{
     Basis, BoundSite, Cert, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled,
     NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
+use scx_num::frame::Sense;
 use scx_num::hash::{Rng, mix};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, Origin, RegionId,
-    VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, LoopRecord, Origin,
+    RegionId, VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
@@ -2139,6 +2140,52 @@ pub fn rewrite(slot: &mut Option<Arc<Recorded>>, new: Option<Arc<Recorded>>) {
         } else {
             Arc::new(Recorded { acc: n.acc, basis })
         });
+    }
+}
+
+/// Whether a debt is of a use's pcurve alone: how far its image lies from the edge's curve. A
+/// pcurve written afresh from the curve settles them, its own gap being found and recorded.
+#[must_use]
+pub const fn of_pcurve_gap(owed: Owed) -> bool {
+    matches!(owed, Owed::PcurveEdgeGap | Owed::CurveOnSurface)
+}
+
+/// The record of an entity whose form is written afresh: `new`, the fresh form's own, and every
+/// debt of `old` but the kinds the caller says are `settled`, which the fresh form no longer owes
+/// (row PF8524). The length `old` states was the old form's: `new`'s stands, or none
+/// ([`Recorded::stated`]) where `new` is `None`. Where the form is the same and only its record is made again, [`rewrite`] keeps the
+/// length as well.
+#[must_use]
+pub fn afresh(
+    old: Option<&Recorded>,
+    new: Option<Arc<Recorded>>,
+    settled: impl Fn(Owed) -> bool,
+) -> Option<Arc<Recorded>> {
+    let left = old.and_then(|o| o.basis.debts().less(settled).basis());
+    let Some(left) = left else {
+        return new;
+    };
+    match new {
+        Some(n) if n.basis.join(left) == n.basis => Some(n),
+        new => Some(owing(left, new.as_deref())),
+    }
+}
+
+/// `loops`, whose pcurves were written afresh, each use owing what the uses of `was` on its edge in
+/// its sense owed beside their old pcurve's gap ([`afresh`], [`of_pcurve_gap`]): for a caller that puts
+/// loops on a face itself. A writer of a face the draft holds ([`Draft::write_pcurves`](
+/// crate::Draft::write_pcurves) and its kin) does so on its own.
+pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopRecord]) {
+    let owing: Vec<_> = (was.iter())
+        .filter(|(_, _, r)| r.basis.owes().is_some())
+        .collect();
+    if owing.is_empty() {
+        return;
+    }
+    for w in loops.iter_mut().flat_map(|l| &mut l.uses) {
+        for (_, _, r) in owing.iter().filter(|o| (o.0, o.1) == (w.edge, w.sense)) {
+            w.bound = afresh(Some(r), w.bound.take(), of_pcurve_gap);
+        }
     }
 }
 

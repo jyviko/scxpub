@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
-use scx_brep::op::{Removal, Removed, Warning, WarningKind, owing};
+use scx_brep::op::{Removal, Removed, Warning, WarningKind, carry_debts, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
     FaceSide, FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
@@ -2820,7 +2820,7 @@ impl Build<'_> {
                 }
             }
         }
-        let written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() && pinches.is_empty() {
+        let mut written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() && pinches.is_empty() {
             let lr = if shared {
                 let seq: Vec<Vec<(EdgeId, Sense)>> = loops
                     .iter()
@@ -2893,6 +2893,14 @@ impl Build<'_> {
             )
             .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?
         };
+        // A boundary piece owes what its use did, on any surface: only on a net or a procedural
+        // face is that use's record given to the writer above (row PF8524).
+        let was: Vec<_> = (loops.iter().flatten())
+            .filter_map(|(p, s, u)| Some((p.edge, *s, u.bound.clone()?)))
+            .collect();
+        for (made, _) in &mut written {
+            carry_debts(&was, made);
+        }
         let surface = view.surface().clone();
         let mut ids = Vec::with_capacity(written.len());
         for (lr, keeps) in written {
