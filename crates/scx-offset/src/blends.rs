@@ -71,7 +71,7 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Law, Section, Size};
 use scx_surface::{Definition, Surface, same_surface};
@@ -2705,7 +2705,8 @@ fn at_own_end(
 /// Read only where the faces' surfaces meet in one curve and no other, so that `e` is on the
 /// blend's own: two planes in a line, a plane and a cylinder, cone or ball in a circle or an
 /// ellipse. A plane along a cylinder meets it in two lines, and is not told. The old stretch is dropped square
-/// onto that curve. The two must overlap by more than the reach of both, their ends' recorded
+/// onto that curve; on a circle or an ellipse the overlap is shown by points of it
+/// ([`overlap_witnessed`]). The two must overlap by more than the reach of both, their ends' recorded
 /// accuracies, each at least the zone: stretches that only touch end to end do not count.
 fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
     let (Some(edge), Some(new)) = (moved.edge(e), run_of(moved, e)) else {
@@ -2736,42 +2737,82 @@ fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
                     a.max(b).min(new.to) - a.min(b).max(new.from) > reach
                 }
                 (Curve::Line(_), _) | (_, Curve::Line(_)) => false,
-                (was, now) => round_overlap(was, now, [old.from, old.to], [new.from, new.to])
-                    .is_some_and(|by| by > reach),
+                _ => overlap_witnessed(old, &new, reach),
             }
         })
 }
 
-/// How far (mm, at least) the stretch `new` of the circle or ellipse `now` and the stretch `old`
-/// of `was`, dropped square onto `now`, run beside each other; at most zero where they do not.
-/// An ellipse is measured by its least radius.
-fn round_overlap(was: &Curve, now: &Curve, old: [f64; 2], new: [f64; 2]) -> Option<f64> {
-    let foot = |t: f64| {
-        let p = was.point(t);
-        let near = match now {
+/// Whether the stretches `old` and `new` of circles or ellipses overlap by more than `reach`,
+/// shown by two points of `old`: each has its nearest point of `new`'s whole curve on `new`
+/// itself, and the two are farther apart than `reach`, as are their feet. Tried are the ends,
+/// middle and quarter points of both, those of `new` by the points of `old` square across from them. Nothing is
+/// read from the way the feet run between witnesses: along an ellipse they can turn back.
+fn overlap_witnessed(old: &Run, new: &Run, reach: f64) -> bool {
+    let turn = core::f64::consts::TAU;
+    let on = |r: &Run, t: f64| (t - r.from).rem_euclid(turn) <= r.to - r.from;
+    let foot = |p: Point3| {
+        let near = match &new.curve {
             Curve::Circle(c) => c.closest(p),
             Curve::Ellipse(c) => c.closest(p),
             _ => return None,
         };
         match near {
-            scx_curve::Closest::One(foot) => Some(foot.at),
+            scx_curve::Closest::One(foot) => Some(foot),
             _ => None,
         }
     };
-    let least = match now {
-        Curve::Circle(c) => c.radius().mm(),
-        Curve::Ellipse(c) => c.semi_x().mm().min(c.semi_y().mm()),
-        _ => return None,
+    let tried = |r: &Run| [0.0, 0.25, 0.5, 0.75, 1.0].map(|k| r.from + k * (r.to - r.from));
+    // points of `old`, and the feet they have on `new`
+    let mut seen: Vec<[Point3; 2]> = Vec::new();
+    for t in tried(old) {
+        let p = old.curve.point(t);
+        if let Some(f) = foot(p).filter(|f| on(new, f.at)) {
+            seen.push([p, f.point]);
+        }
+    }
+    for t in tried(new) {
+        let b = new.curve.point(t);
+        for a in square_across(&old.curve, &new.curve, t)
+            .into_iter()
+            .flatten()
+        {
+            let p = old.curve.point(a);
+            // the far side of the curve is square across too, and not nearest
+            if on(old, a) && foot(p).is_some_and(|f| (f.point - b).length() <= 0.5 * reach) {
+                seen.push([p, b]);
+            }
+        }
+    }
+    // feet at an end of `new` are told to half the reach each
+    seen.iter().enumerate().any(|(i, [p, b])| {
+        seen.iter()
+            .skip(i + 1)
+            .any(|[q, c]| (*p - *q).length() > 2.0 * reach && (*b - *c).length() > 2.0 * reach)
+    })
+}
+
+/// Where the circle or ellipse `on` meets the plane square to the circle or ellipse `of` at `t`.
+fn square_across(on: &Curve, of: &Curve, t: f64) -> [Option<f64>; 2] {
+    let axes = |c: &Curve| {
+        let (f, rx, ry, sense) = match c {
+            Curve::Circle(c) => (*c.frame(), c.radius(), c.radius(), c.sense()),
+            Curve::Ellipse(c) => (*c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+            _ => return None,
+        };
+        let y = f.y().as_vec() * (ry.mm() * sense.sign());
+        Some((f.origin(), f.x().as_vec() * rx.mm(), y))
     };
-    let turn = core::f64::consts::TAU;
-    let apart = |a: f64, b: f64| {
-        let d = (a - b).rem_euclid(turn);
-        d.min(turn - d)
+    let (Some((o, x, y)), Some((_, u, v))) = (axes(on), axes(of)) else {
+        return [None; 2];
     };
-    let mid = foot(0.5 * (old[0] + old[1]))?;
-    let half = apart(mid, foot(old[0])?).min(apart(mid, foot(old[1])?));
-    let halves = half + 0.5 * (new[1] - new[0]);
-    Some((halves - apart(mid, 0.5 * (new[0] + new[1]))) * least)
+    let along = v * fmath::cos(t) - u * fmath::sin(t);
+    let (a, b, c) = (x.dot(along), y.dot(along), (of.point(t) - o).dot(along));
+    let most = fmath::hypot(a, b);
+    if c.abs() >= most {
+        return [None; 2];
+    }
+    let (mid, half) = (fmath::atan2(b, a), fmath::acos(c / most));
+    [Some(mid - half), Some(mid + half)]
 }
 
 /// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the
@@ -3084,5 +3125,116 @@ mod pf7052 {
             let origins: Vec<_> = origins.iter().collect();
             assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pf8869 {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::frame::Frame;
+
+    const REACH: f64 = 2e-6;
+
+    fn run(curve: Curve, [from, to]: [f64; 2]) -> Run {
+        Run {
+            curve,
+            from,
+            to,
+            reach: 0.5 * REACH,
+        }
+    }
+
+    /// The unit cylinder about z cut by the plane `z = sqrt(3) x + h`.
+    fn cut(h: f64, over: [f64; 2]) -> Run {
+        let x = Vec3::new(0.5, 0.0, 0.75_f64.sqrt());
+        let f = Frame::new(Point3::new(0.0, 0.0, h), x.cross(Vec3::Y), x).unwrap();
+        let [a, b] = [2.0, 1.0].map(Length::from_mm);
+        run(
+            Curve::Ellipse(Ellipse::new(f, a, b, scx_num::frame::Sense::Forward).unwrap()),
+            over,
+        )
+    }
+
+    fn ring(r: f64, z: f64, over: [f64; 2]) -> Run {
+        let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(r);
+        run(
+            Curve::Circle(Circle::new(f, r, scx_num::frame::Sense::Forward).unwrap()),
+            over,
+        )
+    }
+
+    /// The plane moved up by 6: the feet of the old stretch run to 2.9832 and back, and both its
+    /// ends' feet lie on one side of its middle's. No point of it has its foot on the new one.
+    #[test]
+    fn feet_that_turn_back_along_an_ellipse_show_no_overlap() {
+        let old = cut(0.0, [0.7, 1.3]);
+        let Curve::Ellipse(now) = &cut(6.0, [0.0, 1.0]).curve else {
+            unreachable!()
+        };
+        let feet = [0.7, 1.0, 1.3].map(|t| match now.closest(old.curve.point(t)) {
+            scx_curve::Closest::One(f) => f.at,
+            _ => f64::NAN,
+        });
+        for (got, want) in feet.into_iter().zip([2.995_066, 2.983_217, 2.991_145]) {
+            assert!((got - want).abs() < 1e-6, "{feet:?}");
+        }
+        assert!(!overlap_witnessed(&old, &cut(6.0, [2.977, 2.978]), REACH));
+        // where its feet do lie it is seen
+        assert!(overlap_witnessed(&old, &cut(6.0, [2.9, 3.1]), REACH));
+    }
+
+    #[test]
+    fn stretches_overlap_only_where_points_of_the_old_one_show_it() {
+        // one inside the other, either way round, and a whole turn
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [0.0, 3.0]),
+            &ring(3.0, 1.0, [1.0, 1.2]),
+            REACH
+        ));
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [1.0, 1.2]),
+            &ring(4.0, 1.0, [0.0, 3.0]),
+            REACH
+        ));
+        let round = core::f64::consts::TAU;
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [0.0, round]),
+            &ring(3.0, 1.0, [6.0, 6.2]),
+            REACH
+        ));
+        // over the start of the turn
+        assert!(overlap_witnessed(
+            &ring(3.0, 0.0, [6.0, 6.5]),
+            &ring(3.0, 1.0, [0.0, 0.1]),
+            REACH
+        ));
+        // end to end, apart, and across from each other
+        for over in [[1.0, 2.0], [1.5, 2.0], [0.5 + 3.1, 3.7]] {
+            let new = ring(3.0, 1.0, over);
+            assert!(
+                !overlap_witnessed(&ring(3.0, 0.0, [0.0, 1.0]), &new, REACH),
+                "{over:?}"
+            );
+        }
+        // the same stretch, and two pieces of one ellipse, a small move
+        assert!(overlap_witnessed(
+            &cut(0.0, [0.5, 2.0]),
+            &cut(0.0, [0.5, 2.0]),
+            REACH
+        ));
+        assert!(overlap_witnessed(
+            &cut(0.0, [0.5, 2.0]),
+            &cut(0.1, [1.0, 1.2]),
+            REACH
+        ));
+        assert!(!overlap_witnessed(
+            &cut(0.0, [0.5, 2.0]),
+            &cut(0.1, [3.8, 4.9]),
+            REACH
+        ));
     }
 }
