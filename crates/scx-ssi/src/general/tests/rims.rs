@@ -1043,6 +1043,10 @@ fn a_strip_holds_the_crossing_of_a_foot_past_half_the_coincidence_off() {
 /// foot is from the two walls, never how far from their crossing: with the coincidence `1e-5` and
 /// the foot `0.9` of it under the floor the walls cross `1.8e-4` away, and with it as far over the floor they
 /// cross outside the wall's own patch. No later step makes more of it.
+///
+/// With half the reach a foot stands for the crossing only where that is within the coincidence of it
+/// (row PF7890): `0.045` of it off the floor the walls cross `0.9` of it away. `0.4` of it off they
+/// cross eight times it away, and that is a curve of its own.
 #[test]
 fn a_foot_standing_for_the_crossing_claims_its_distance_from_the_walls_alone() {
     let ang = 0.05;
@@ -1050,7 +1054,14 @@ fn a_foot_standing_for_the_crossing_claims_its_distance_from_the_walls_alone() {
     let res = Resolution::new(mm(tol)).unwrap();
     let (whole, half) = (SideReach::Whole, SideReach::Half);
     for f in frames() {
-        for (low, sides) in [(-0.9, whole), (0.9, whole), (-0.4, half), (0.4, half)] {
+        for (low, sides) in [
+            (-0.9, whole),
+            (0.9, whole),
+            (-0.045, half),
+            (0.045, half),
+            (-0.4, half),
+            (0.4, half),
+        ] {
             let rule = Rule::SAMPLED.with_sides(sides);
             let (s, c) = fmath::sin_cos(ang);
             let a = patch(&f, [2.0, 8.0], [0.0, 1.0], |i, j| {
@@ -1066,6 +1077,10 @@ fn a_foot_standing_for_the_crossing_claims_its_distance_from_the_walls_alone() {
                     res,
                     rule,
                 );
+                if sides == half && low.abs() > 0.1 {
+                    assert!(br.is_none(), "{low}");
+                    continue;
+                }
                 let got = Traced {
                     branches: vec![br.unwrap()],
                     ..Traced::default()
