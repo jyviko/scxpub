@@ -59,7 +59,8 @@ pub struct AssumedUnits {
     /// The representation (entity id); `None` for the file's unlisted topology, read in the
     /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
     pub representation: Option<u64>,
-    /// The units its bodies were read in.
+    /// The units its bodies and meshes were read in, or placed in where another representation
+    /// lists them first, and its mapped items placed in.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
     pub which: MissingUnits,
@@ -96,6 +97,12 @@ pub enum ImportWarning {
     /// The file lists no body that this crate reads or skips, and holds none outside every
     /// representation.
     NoBodies,
+    /// The file lists no body that this crate reads or skips, only tessellated geometry
+    /// ([`Import::meshes`](crate::Import::meshes)).
+    OnlyMeshes {
+        /// How many ([`Imported::meshes`](crate::Imported::meshes)).
+        meshes: usize,
+    },
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
@@ -211,6 +218,19 @@ pub enum ImportWarning {
         /// Their records.
         records: usize,
     },
+    /// The tree placed [`MAX_PLACED_MESHES`](crate::tessellated::MAX_PLACED_MESHES) meshes;
+    /// the rest are left out. The bodies are placed all the same.
+    MeshesLeftOut {
+        /// The limit met.
+        limit: usize,
+    },
+    /// The file lists tessellated faces beside so many solids and shells that not all were
+    /// looked through ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out
+    /// for it, but a face can be a mesh of its own beside the solid that has it.
+    FacesNotCompared {
+        /// The limit met.
+        limit: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -237,6 +257,12 @@ impl core::fmt::Display for ImportWarning {
         match self {
             Self::Protocol(doubt) => write!(f, "{doubt}"),
             Self::NoBodies => f.write_str("the file lists no body"),
+            Self::OnlyMeshes { meshes } => {
+                write!(
+                    f,
+                    "the file lists no body, only tessellated geometry ({meshes})"
+                )
+            }
             Self::SeveralUncertainties {
                 representation: Some(r),
             } => write!(
@@ -347,6 +373,14 @@ impl core::fmt::Display for ImportWarning {
             Self::UnusedInAll { groups, records } => write!(
                 f,
                 "not used in all: {groups} kinds of content, {records} record(s)"
+            ),
+            Self::MeshesLeftOut { limit } => {
+                write!(f, "more than {limit} meshes: the rest are left out")
+            }
+            Self::FacesNotCompared { limit } => write!(
+                f,
+                "more than {limit} look-ups for the solids tessellated faces belong to: some may \
+                 be listed twice"
             ),
         }
     }

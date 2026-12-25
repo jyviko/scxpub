@@ -1023,6 +1023,10 @@ pub struct Import {
     pub built: Vec<Built>,
     /// The bodies read but not built, in the read's order.
     pub unbuilt: Vec<Unbuilt>,
+    /// The meshes, one for each of [`Imported::meshes`], in its order: a mesh that does not
+    /// read says why ([`ImportedMesh::mesh`](crate::ImportedMesh::mesh)). The product tree
+    /// places them ([`ProductTree::meshes`](crate::ProductTree::meshes)).
+    pub meshes: Vec<crate::ImportedMesh>,
 }
 
 impl scx_brep::Located for Apart {

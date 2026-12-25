@@ -1119,8 +1119,10 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Counts: `import` gains one branch on the option; the default path is otherwise unchanged.
 
 **Open.**
-- Tessellated kinds other than TRIANGULATED_SURFACE_SET (TRIANGULATED_FACE, complex sets,
-  TESSELLATED_SHELL/SOLID), and putting meshes into `Import` or the product tree.
+- Tessellated curve and point sets, wires, repositioned items and complex surface sets (issue
+  #419, points 5 and 6). Its points 1 to 4 are done: TRIANGULATED_FACE,
+  COMPLEX_TRIANGULATED_FACE, TESSELLATED_SHELL and TESSELLATED_SOLID are read, and the meshes
+  are in `Import::meshes` and `ProductTree::meshes`.
 - An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
   hand); the heal itself is tested in scx-repair.
 - Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them

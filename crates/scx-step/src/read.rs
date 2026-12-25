@@ -1,17 +1,17 @@
 // Written for solidcorex.
 //! The read: units, uncertainty and the entity plan of every body, with no geometry yet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::product::{self, ItemKind};
-use scx_p21::units::{UnitKind, Units};
+use scx_p21::units::{MissingUnits, UnitKind, Units};
 use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
-use crate::tessellated;
+use crate::tessellated::{self, Contexts, ListedMesh};
 use crate::units::{self, Resolved, UnitsFault};
 use crate::unused;
 
@@ -186,6 +186,10 @@ pub struct Imported {
     /// The file's parts, the assembly expanded into instances, and every body with its
     /// placement in the world frame (SP8).
     pub products: ProductTree,
+    /// The tessellated geometry the file's representations list, by entity id, not read yet
+    /// ([`tessellated::read`](crate::tessellated::read), which [`import`](crate::import)
+    /// calls).
+    pub meshes: Vec<ListedMesh>,
     /// The bodies not in `bodies`, each with its reason.
     pub skipped: Vec<Skipped>,
     /// What else the read has to say.
@@ -270,18 +274,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             });
         }
         if let Some(unit) = context.unknown_prefix {
-            let prefix = ex
-                .get(unit)
-                .and_then(|e| e.record("SI_UNIT"))
-                .and_then(<[Param]>::first)
-                .and_then(Param::as_enum)
-                .map(str::to_owned);
-            warnings.push(ImportWarning::UnknownPrefix {
-                representation,
-                unit,
-                prefix,
-                mm: context.units.len,
-            });
+            warnings.push(unknown_prefix(ex, representation, unit, context.units.len));
         }
         Ok::<_, StepError>(context)
     };
@@ -314,6 +307,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     // or a tessellated item (read by `tessellated`). Only a file whose representations list
     // none is read from its unlisted topology (below).
     let mut lists_any = false;
+    // The representations whose units are said, where they were assumed.
+    let mut said = BTreeSet::new();
     for rep in &products.representations {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(_) => true,
@@ -332,6 +327,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             continue;
         }
         let context = resolve(Some(rep.entity), rep.context)?;
+        said.insert(rep.entity);
         for (item, kind) in listed {
             let planned = skeleton::body(ex, item.entity, kind, opts.closed_models);
             plan(item.entity, &item.name, Some(rep.entity), context, planned);
@@ -370,19 +366,78 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             }
         }
     }
-    let lengths: Lengths = products
-        .representations
+    let mut contexts = Contexts::new(ex, opts);
+    let (meshes, mut holders) = tessellated::listed(ex, &mut contexts);
+    let read_in: BTreeMap<u64, u64> = meshes
         .iter()
-        .filter(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
-        .map(|r| {
-            let len = units::resolve(ex, r.context, opts.assume_units).map(|c| c.units.len);
-            (r.entity, len)
-        })
+        .map(|m| (m.entity, m.representation))
         .collect();
-    let (products, left_out) = products::tree(&products, &lengths)?;
+    let mut lengths = Lengths::default();
+    let mut placing = Vec::new();
+    for m in &meshes {
+        let length = contexts.length(m.context);
+        lengths.meshes.insert(m.representation, length);
+        placing.push((m.representation, m.context));
+    }
+    for r in &products.representations {
+        let body = |i: &product::Item| matches!(i.kind, ItemKind::Body(_));
+        let mesh = |i: &product::Item| read_in.contains_key(&i.entity);
+        let mapped = |i: &product::Item| matches!(i.kind, ItemKind::Mapped { .. });
+        let (body, mesh) = (r.items.iter().any(body), r.items.iter().any(mesh));
+        let mapped = r.items.iter().any(mapped);
+        if body {
+            let units = units::resolve(ex, r.context, opts.assume_units);
+            lengths.bodies.insert(r.entity, units.map(|c| c.units.len));
+        }
+        if mesh || mapped {
+            let length = contexts.length(r.context);
+            lengths.meshes.insert(r.entity, length);
+        }
+        if body || mesh || mapped {
+            placing.push((r.entity, r.context));
+        }
+    }
+    // A body or mesh is read in the first representation that lists it and placed by each, scaled
+    // by the length of both, and a mapped item is placed by the length of the one that lists it:
+    // so what the length rests on is said of each.
+    for (representation, context) in placing {
+        if !said.insert(representation) {
+            continue;
+        }
+        let length = lengths.meshes.get(&representation);
+        let length = length.or_else(|| lengths.bodies.get(&representation));
+        let Some(&Ok(mm)) = length else {
+            continue;
+        };
+        if let Some(units) = contexts.assumed(context) {
+            assumed.push(AssumedUnits {
+                representation: Some(representation),
+                units,
+                which: MissingUnits {
+                    length: true,
+                    angle: false,
+                },
+            });
+        }
+        if let Some(unit) = contexts.get(context).unknown_prefix {
+            warnings.push(unknown_prefix(ex, Some(representation), unit, mm));
+        }
+    }
+    let (products, left_out) = products::tree(&products, &lengths, &read_in, &mut holders)?;
     warnings.extend(left_out);
+    if holders.short() {
+        warnings.push(ImportWarning::FacesNotCompared {
+            limit: tessellated::MAX_LOOK_UPS,
+        });
+    }
     if bodies.is_empty() && skipped.is_empty() {
-        warnings.push(ImportWarning::NoBodies);
+        warnings.push(if meshes.is_empty() {
+            ImportWarning::NoBodies
+        } else {
+            ImportWarning::OnlyMeshes {
+                meshes: meshes.len(),
+            }
+        });
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
@@ -390,6 +445,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     Ok(Imported {
         bodies,
         products,
+        meshes,
         skipped,
         report: ImportReport {
             declared,
@@ -398,6 +454,23 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             raised: Vec::new(),
         },
     })
+}
+
+/// The warning that length unit `unit` of `representation`'s context names an SI prefix STEP
+/// does not define, read as none: `mm` millimetres per unit.
+fn unknown_prefix(ex: &Exchange, representation: Option<u64>, unit: u64, mm: f64) -> ImportWarning {
+    let prefix = ex
+        .get(unit)
+        .and_then(|e| e.record("SI_UNIT"))
+        .and_then(<[Param]>::first)
+        .and_then(Param::as_enum)
+        .map(str::to_owned);
+    ImportWarning::UnknownPrefix {
+        representation,
+        unit,
+        prefix,
+        mm,
+    }
 }
 
 /// Whether any representation entity of the file, reached by a product or not, lists a body or

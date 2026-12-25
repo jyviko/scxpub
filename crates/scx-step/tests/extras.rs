@@ -148,14 +148,14 @@ fn bad_indices_counts_and_kinds_are_refused() {
     assert_eq!(what(&set(5, "", FACES)), Malformed::IndexCount);
     assert_eq!(what(&set(2, "1,9", FACES)), Malformed::Index);
     let face = format!(
-        "{}#10=TRIANGULATED_FACE('',#11,6,(),$,(),((1,3,5)));\
+        "{}#10=CUBIC_BEZIER_TRIANGULATED_FACE('',#11,6,(),$,((1,2,3,4,5,6,1,2,3,4)));\
          #11=COORDINATES_LIST('',6,({}));",
         in_metres("#10"),
         coords(&CORNERS)
     );
     assert!(matches!(
         &read(&face)[0].mesh,
-        Err(TessellatedError::Unsupported { kind, .. }) if kind == "TRIANGULATED_FACE"
+        Err(TessellatedError::Unsupported { kind, .. }) if kind == "CUBIC_BEZIER_TRIANGULATED_FACE"
     ));
 }
 
