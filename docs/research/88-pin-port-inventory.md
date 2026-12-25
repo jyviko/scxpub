@@ -161580,5 +161580,8 @@ Second landing of PF7886; its module `corner_crossing` is gone, one rule in its 
   one and the corners are not; most operations are refused, by the pin as well. (2) A wedge taller than the plate against the middle of a longer wall:
   its upright edge crosses the plate's rim, there is no vertex at the crossing; refused, by the pin as well. (3) A wedge in a slot's
   corner whose slanted side crosses the plate's edge 2e-5 to 5e-5 from it, no shared wall between the two: `Defect(Build)` or
-  `NonManifold` as before; the pin builds it with the plate first.
+  `NonManifold` as before, and at some gaps a body the full check refuses (`FacesCross`: plate less wedge at `1e-6`, slope 1 in 35); the pin
+  builds all of these plate-first cuts, valid. (4) No warning where one contact is read with nothing cut off: a wedge `1e-7` or `1e-6` lower or `8e-6`
+  higher than the plate's wall is taken as on it, the volume off by up to the gap over the wall (4e-4 mm3 seen), as before. (5) A wedge written as a net against a
+  plate of planes, wedge less plate, flush or inside: `ThinnerThanResolution`, where two planes or two nets build.
 - `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::points::beside_one_wall (whole)`; `flush_faces -> not needed`.
