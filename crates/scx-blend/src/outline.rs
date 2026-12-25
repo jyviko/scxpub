@@ -899,8 +899,9 @@ pub(crate) fn foot_beside(
         return Ok(None);
     };
     budget.charge(1)?;
-    // a net about an axis is read at the edge alone: no blend keeps its far edge
-    // ([`setup`]), so its foot is only said to be passed
+    // a net about an axis is read at the edge alone. No blend keeps its far edge as a net
+    // ([`setup`]); one that rests on its foot was built on the plane and cylinder its faces are
+    // proved to be ([`crate::flat`], row PF8422)
     let mut round_nets = None;
     let wedge = match wedge(body, e, faces) {
         Some(wedge) => wedge,

@@ -164738,8 +164738,9 @@ cut `ThinnerThanResolution`, hollow (walls 2.4) or not, and refused to move the 
 - `WallFoot::CutUnder` is a pick of its own and wins at a foot: the whole triangle, as before.
 - The pin: `run_out::plan_past_narrow_side` and `rim_run_out` (#35133) for rounds and equal chamfers at a foot. Differences on purpose, docs/12
   `typed-chamfer-past-a-low-side`.
-- A net beside a straight edge is read on the plane its own corners span (PF7782), so the net twin of the tread keeps its foot as well. About an axis a net keeps none (PF7157):
-  rolled past, and said.
+- A net beside a straight edge is read on the plane its own corners span (PF7782), so the net twin of the tread keeps its foot as well. About an axis a net is read as the
+  plane and cylinder it is proved to be (PF8422), and keeps its foot as the part as made does. With geometry promotion off, or beside a net that is
+  neither, none is kept (PF7157).
 - Not covered, all as before: laws and offsets. An arc's foot under a wall of a cylinder and a cone is refused, naming a size that fits.
 - Tests: `kept_far_edge`.
 
