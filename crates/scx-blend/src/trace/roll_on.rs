@@ -893,7 +893,7 @@ fn march_piece(
     let on_rim = matches!(own.size(), Size::Chords(_))
         && own.spine().is_single()
         && edge_curve.as_line().is_none()
-        && super::edge_piece(body, e, edge_curve, edge_t).is_none();
+        && super::edge_piece(body, &e.into(), edge_curve, edge_t).is_none();
     let centred_run = own.spine().single() != Some(edge_curve) && !on_rim;
     // a piece of a run whose ball was grown is that ball rolled on ([`Run::grown`])
     let mut grown = run.grown();
