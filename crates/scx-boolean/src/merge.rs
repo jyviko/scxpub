@@ -179,6 +179,15 @@ pub(crate) fn merge_for<'a>(
     pinch: Option<crate::mouth::Pinch>,
     cx: &mut Cx<'_>,
 ) -> Result<Merged<'a>, BooleanError> {
+    cx.own_budget(|budget, cx| merge_on(operands, pinch, budget, cx))
+}
+
+fn merge_on<'a>(
+    operands: &[&'a Brep],
+    pinch: Option<crate::mouth::Pinch>,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Merged<'a>, BooleanError> {
     let count = operands.len();
     if operands.is_empty() {
         return Err(BooleanError::Refused(BooleanRefusal::NoOperands));
@@ -189,7 +198,6 @@ pub(crate) fn merge_for<'a>(
     for (i, body) in operands.iter().enumerate() {
         same_document(body, number(i), cx)?;
     }
-    let mut budget = cx.budget();
     let doc = *cx.doc;
     let wires = Wires::of(operands, doc)?.map(Box::new);
     let used: Vec<&Brep> = wires
@@ -231,7 +239,7 @@ pub(crate) fn merge_for<'a>(
             doc,
             cx.settings.proofs,
             &mut sampling,
-            &mut budget,
+            budget,
             cx.stop,
         )
         .map_err(|e| {
@@ -255,7 +263,7 @@ pub(crate) fn merge_for<'a>(
             MergeFaces::KeepOperandEdges,
             cx.promotes(),
             doc,
-            &mut budget,
+            budget,
             cx.stop,
             cx.trace,
         )
@@ -278,7 +286,7 @@ pub(crate) fn merge_for<'a>(
         doc,
         cx.settings.proofs,
         &mut sampling,
-        &mut budget,
+        budget,
         cx.stop,
     )
     .map_err(|e| {
@@ -461,8 +469,8 @@ impl Fold<'_> {
     ) -> Result<Selected, BooleanError> {
         // stage 2's decisions, noted at body level where the selection refuses (row PF3627)
         let taken: Vec<_> = self.sampled.iter().chain(&meet.sampled).cloned().collect();
-        let (mut done, regions, proof) = self
-            .selected(meet, rule, cells, prove, across, cx)
+        let (mut done, regions, proof) = cx
+            .own_budget(|budget, cx| self.selected(meet, rule, cells, prove, across, budget, cx))
             .map_err(|e| note_taken(cx, &taken, e))?;
         // The cells keep every wall between them, so nothing there is read as a touch.
         if !cells {
@@ -479,9 +487,9 @@ impl Fold<'_> {
         cells: bool,
         prove: Option<[bool; 2]>,
         across: MergeFaces,
+        budget: &mut scx_num::budget::Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Selected, BooleanError> {
-        let mut budget = cx.budget();
         budget.charge(self.work)?;
         let ops = Operands {
             a: self.left.get(),
@@ -502,7 +510,7 @@ impl Fold<'_> {
             Some(pinch)
                 if self.cells.is_none()
                     && self.asked != Some(pinch)
-                    && crate::mouth::pinches(ops, &meet.ff, pinch, &mut budget, cx.stop)? =>
+                    && crate::mouth::pinches(ops, &meet.ff, pinch, budget, cx.stop)? =>
             {
                 let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
                 let (mut again, _) = meet_sampling(
@@ -512,7 +520,7 @@ impl Fold<'_> {
                     *cx.doc,
                     cx.settings.proofs,
                     &mut sampling,
-                    &mut budget,
+                    budget,
                     cx.stop,
                 )
                 .map_err(|e| sampling.refused(cx, e))?;
@@ -532,7 +540,7 @@ impl Fold<'_> {
             across,
             cx.promotes(),
             *cx.doc,
-            &mut budget,
+            budget,
             cx.stop,
             cx.trace,
         )

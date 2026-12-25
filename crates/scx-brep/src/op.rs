@@ -879,8 +879,8 @@ impl Scratch {
     }
 
     /// The units spent in this scratch that no report carries, by the operations that note
-    /// them (the split, the trim, the imprint, the stop at a body, the stitch and the ruled
-    /// strip): a caller that keeps one budget over several of them adds what this grew by to
+    /// them (the Boolean, the split, the trim, the imprint, the stop at a body, the stitch and
+    /// the ruled strip): a caller that keeps one budget over several of them adds what this grew by to
     /// the works reported.
     #[must_use]
     pub const fn unreported(&self) -> u64 {
