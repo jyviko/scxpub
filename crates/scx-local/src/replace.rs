@@ -1781,8 +1781,20 @@ fn replace_core(
     let mut raised = Vec::new();
     for f in &faces {
         if through.contains(f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+            let starts = if wide.contains_key(f) {
+                crate::delete::known_starts(body, &draft, *f)
+            } else {
+                Vec::new()
+            };
             let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+                .write_pcurves_fitting_from(
+                    *f,
+                    (&[], &starts),
+                    cx.doc,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                )
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => LocalDefect::Pcurves(e).into(),
