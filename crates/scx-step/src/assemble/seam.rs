@@ -1457,13 +1457,17 @@ impl Assembler<'_> {
                 g.given.clear();
             }
         }
-        if self.neighbours.open(fi)
-            && let Some(f) = self.faces.get(fi)
-        {
-            return Err(BuildError::Pending {
-                entity: f.entity,
-                waits: Waits::Seamless,
-            });
+        if self.neighbours.open(fi) {
+            let entity = |fi: usize| self.faces.get(fi).map(|f| f.entity);
+            let (of, beside) = self.neighbours.clash(fi);
+            if let Some(of) = entity(of) {
+                return Err(BuildError::Pending {
+                    entity: of,
+                    waits: Waits::Contradicted {
+                        beside: beside.and_then(entity),
+                    },
+                });
+            }
         }
         if self.clockwise_through_tip(fi) || self.seam_to_other_pole(fi) {
             self.turn_over(fi)?;

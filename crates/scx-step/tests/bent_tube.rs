@@ -500,7 +500,7 @@ fn a_bend_whose_ends_disagree_about_it_is_refused() {
         };
         for order in orders(bent.faces()) {
             let why = fault(&bent.step(&order), false, false).unwrap();
-            assert!(why.contains("waits: Seamless"), "{against}: {why}");
+            assert!(why.contains("waits: Contradicted"), "{against}: {why}");
         }
     }
 }

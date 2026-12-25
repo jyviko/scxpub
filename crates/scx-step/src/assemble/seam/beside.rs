@@ -118,6 +118,22 @@ impl Neighbours {
         self.open.contains(&fi)
     }
 
+    /// Two faces to name where face `fi` is [`Self::open`]: it, or else another open one, and a
+    /// face beside that one that runs an edge of theirs the same way, as two faces of a closed
+    /// shell do not. `fi` alone where the faces that do so lie further on.
+    pub(super) fn clash(&self, fi: usize) -> (usize, Option<usize>) {
+        let against = |of: usize| {
+            let f = self.faces.get(of)?;
+            f.loops.iter().flatten().find_map(|&(e, way)| {
+                let users = self.users.get(&e)?;
+                let same = |&&(gi, theirs): &&(usize, Sense)| gi != of && theirs == way;
+                users.iter().find(same).map(|&(gi, _)| (of, Some(gi)))
+            })
+        };
+        let mut open = core::iter::once(fi).chain(self.open.iter().copied());
+        open.find_map(against).unwrap_or((fi, None))
+    }
+
     /// The edges of the two rims of face `gi`, where it is a wall whose rims are proved right.
     pub(super) fn band(&self, gi: usize) -> Option<&BTreeSet<EdgeId>> {
         self.bands.get(&gi)
