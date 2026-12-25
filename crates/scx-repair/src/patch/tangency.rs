@@ -75,29 +75,31 @@ pub(super) fn across(
         Side::new(s0, c0, 1.0, t0, t1),
         Side::new(s1, c1, if e0 == e1 { -1.0 } else { 1.0 }, t0, t1),
     ];
+    tangency(&sides, t0, t1, budget, stop).map(Some)
+}
+
+/// The angle between the two `sides` over the edge's `[t0, t1]`, sampled, then proved
+/// ([`across`]).
+fn tangency(
+    sides: &[Side<'_>; 2],
+    t0: f64,
+    t1: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Tangency, RepairError> {
     let mut sampled = 0.0_f64;
     for k in 0..STATIONS {
         #[allow(clippy::cast_precision_loss)]
         let t = t0 + (t1 - t0) * (k as f64 / (STATIONS - 1) as f64);
         let (Some(p), Some(q)) = (sides[0].normal(t), sides[1].normal(t)) else {
-            return Ok(Some(Tangency::Unproven { sampled }));
+            return Ok(Tangency::Unproven { sampled });
         };
         sampled = sampled.max(scx_num::fmath::atan2(p.cross(q).length(), p.dot(q)));
     }
     if sampled > G1_ANGLE {
-        return Ok(Some(Tangency::Unproven { sampled }));
+        return Ok(Tangency::Unproven { sampled });
     }
-    #[allow(clippy::cast_precision_loss)]
-    let step = (t1 - t0) / PIECES as f64;
-    let mut pieces: Vec<(f64, f64, u32)> = (0..PIECES)
-        .rev()
-        .map(|k| {
-            #[allow(clippy::cast_precision_loss)]
-            let a = t0 + step * k as f64;
-            let b = if k + 1 == PIECES { t1 } else { a + step };
-            (a, b, 0)
-        })
-        .collect();
+    let mut pieces = pieces(t0, t1);
     let (mut proved, mut open) = (0.0_f64, false);
     while let Some((a, b, depth)) = pieces.pop() {
         budget
@@ -107,7 +109,7 @@ pub(super) fn across(
             return Err(RepairError::Cancelled);
         }
         let m = 0.5 * (a + b);
-        match enclosed(&sides, a, b) {
+        match enclosed(sides, a, b) {
             Some(angle) if angle <= G1_ANGLE => proved = proved.max(angle),
             _ if depth < MAX_DEPTH && a < m && m < b => {
                 pieces.push((m, b, depth + 1));
@@ -116,11 +118,11 @@ pub(super) fn across(
             _ => open = true,
         }
     }
-    Ok(Some(if open {
+    Ok(if open {
         Tangency::Unproven { sampled }
     } else {
         Tangency::Within { angle: proved }
-    }))
+    })
 }
 
 impl<'a> Side<'a> {
@@ -233,23 +235,42 @@ fn c1_over(net: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> bool {
 
 /// The box of a pcurve over `[t0, t1]`, the union of its enclosures over [`PIECES`]
 /// pieces: a rational pcurve's weight enclosed over its whole span can hold zero (a
-/// line's `(1 - t) + t` over `[0, 1]` is enclosed as `[0, 2]`).
+/// line's `(1 - t) + t` over `[0, 1]` is enclosed as `[0, 2]`). A piece whose enclosure is
+/// not finite is halved, each up to [`MAX_DEPTH`] times (row PF8920): a curve read on a
+/// cylinder's or a cone's chart has none while its enclosure in space holds the axis, and that
+/// enclosure widens with the curve's degree. `None` where a piece is still not finite then.
 fn uv_box(pcurve: &Curve2, t0: f64, t1: f64) -> Option<Extent2d> {
-    #[allow(clippy::cast_precision_loss)]
-    let step = (t1 - t0) / PIECES as f64;
     let mut out: Option<(Ivl, Ivl)> = None;
-    for k in 0..PIECES {
-        #[allow(clippy::cast_precision_loss)]
-        let a = t0 + step * k as f64;
-        let b = if k + 1 == PIECES { t1 } else { a + step };
+    let mut pieces = pieces(t0, t1);
+    while let Some((a, b, depth)) = pieces.pop() {
         let p = pcurve.point_over(Ivl::new(a, b));
         if !(p.x.is_finite() && p.y.is_finite()) {
-            return None;
+            let m = 0.5 * (a + b);
+            if depth == MAX_DEPTH || !(a < m && m < b) {
+                return None;
+            }
+            pieces.extend([(m, b, depth + 1), (a, m, depth + 1)]);
+            continue;
         }
         out = Some(out.map_or((p.x, p.y), |(x, y)| (x.hull(p.x), y.hull(p.y))));
     }
     let (x, y) = out?;
     Extent2d::from_corners(Point2::new(x.lo, y.lo), Point2::new(x.hi, y.hi))
+}
+
+/// `[t0, t1]` in [`PIECES`] equal pieces, none halved yet, the first last.
+fn pieces(t0: f64, t1: f64) -> Vec<(f64, f64, u32)> {
+    #[allow(clippy::cast_precision_loss)]
+    let step = (t1 - t0) / PIECES as f64;
+    (0..PIECES)
+        .rev()
+        .map(|k| {
+            #[allow(clippy::cast_precision_loss)]
+            let a = t0 + step * k as f64;
+            let b = if k + 1 == PIECES { t1 } else { a + step };
+            (a, b, 0)
+        })
+        .collect()
 }
 
 /// A bound of the angle between the two faces' oriented normals at each `t` of the edge's
@@ -299,13 +320,115 @@ fn enclosed(sides: &[Side<'_>; 2], a: f64, b: f64) -> Option<f64> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use super::{Side, enclosed};
-    use scx_curve::{Curve2, Line2};
+    use std::sync::Arc;
+
+    use super::{MAX_DEPTH, Side, enclosed, tangency, uv_box};
+    use scx_curve::{Curve, Curve2, Line, Line2, OnChart};
+    use scx_make::{G1_ANGLE, Tangency};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::interval::Ivl;
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Cylinder, Surface};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Cone, Cylinder, Surface};
+
+    const R: f64 = 5.0;
+
+    fn upright() -> Frame {
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap()
+    }
+
+    fn cylinder() -> Surface {
+        Surface::Cylinder(Cylinder::new(upright(), Length::from_mm(R), Sense::Forward).unwrap())
+    }
+
+    /// `curve` over `[0, 1]` read on `on`'s chart.
+    fn read_on(on: &Surface, curve: Curve) -> Curve2 {
+        let chart = on.chart().unwrap();
+        let ends = [0.0, 1.0].map(|t| chart.inverse(curve.point(t)));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        OnChart::new(curve, chart, over, ends).unwrap().into()
+    }
+
+    /// The quarter circle of radius [`R`] about z from `(R, 0, 0)`, exact, raised to degree 9:
+    /// the degree of a corner fill's border.
+    fn quarter() -> Curve {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[R, 0.0, 0.0], [R, R, 0.0], [0.0, R, 0.0]];
+        let weights = vec![1.0, 0.5_f64.sqrt(), 1.0];
+        let arc = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        Curve::Nurbs(Arc::new(arc.elevate(7).unwrap()))
+    }
+
+    /// The tangency along [`quarter`] of the cylinder to the cone through it that leans by
+    /// `lean`: their normals are `lean` apart at every point.
+    fn beside_a_cone(lean: f64) -> Tangency {
+        let wall = cylinder();
+        let cone =
+            Surface::Cone(Cone::new(upright(), Length::from_mm(R), lean, Sense::Forward).unwrap());
+        let on = [&wall, &cone].map(|s| read_on(s, quarter()));
+        let sides = [
+            Side::new(&wall, &on[0], 1.0, 0.0, 1.0),
+            Side::new(&cone, &on[1], 1.0, 0.0, 1.0),
+        ];
+        tangency(&sides, 0.0, 1.0, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// Row `PF8920`: a degree 9 edge on a cylinder. Its enclosure over a first piece has no
+    /// finite angle, so the wall had no net and no such join was ever proved. The bound is
+    /// never under the true angle.
+    #[test]
+    fn a_join_along_a_high_degree_edge_on_a_cylinder_is_proved() {
+        let on = read_on(&cylinder(), quarter());
+        let first = on.point_over(Ivl::new(0.0, 0.25));
+        assert!(!first.x.is_finite(), "{first:?}");
+        let b = uv_box(&on, 0.0, 1.0).unwrap();
+        let end = R * core::f64::consts::FRAC_PI_2;
+        assert!(b.min().x <= 0.0 && b.max().x >= end, "{b:?}");
+        // wider than the path (a piece's angle is enclosed loosely), but under a turn
+        assert!(b.max().x - b.min().x < 4.0 * end, "{b:?}");
+        for share in [0.1, 0.5, 0.9] {
+            let lean = share * G1_ANGLE;
+            match beside_a_cone(lean) {
+                Tangency::Within { angle } => {
+                    assert!((lean..=G1_ANGLE).contains(&angle), "{lean}: {angle}");
+                }
+                other @ Tangency::Unproven { .. } => panic!("{lean}: {other:?}"),
+            }
+        }
+    }
+
+    /// A real miss along the same edge stays one: just over the angle, and far over it.
+    #[test]
+    fn a_miss_along_a_high_degree_edge_on_a_cylinder_is_not_proved() {
+        for lean in [G1_ANGLE * (1.0 + 1e-6), 2.0 * G1_ANGLE, 0.1] {
+            match beside_a_cone(lean) {
+                Tangency::Unproven { sampled } => {
+                    assert!((sampled - lean).abs() < 1e-9, "{lean}: {sampled}");
+                }
+                other @ Tangency::Within { .. } => panic!("{lean}: {other:?}"),
+            }
+        }
+    }
+
+    /// A curve through the axis has no box however short its pieces: the halving ends.
+    #[test]
+    fn a_curve_through_the_axis_has_no_box() {
+        let line = Line::new(Point3::new(-1.0 / 3.0, 0.0, 0.0), Vec3::X).unwrap();
+        let on = read_on(&cylinder(), Curve::Line(line));
+        assert_eq!(uv_box(&on, 0.0, 1.0), None);
+        // the piece about the axis, at the least length tried
+        let least = 0.25 / f64::from(1_u32 << MAX_DEPTH);
+        let at = 1.0 / 3.0;
+        assert!(
+            !on.point_over(Ivl::new(at - least, at + least))
+                .x
+                .is_finite()
+        );
+    }
 
     /// SD142: two faces on one cylinder of radius 10 meet along a circle (`v = 5`, `u` the
     /// angle). Over a piece turning 0.2 radian the two normals agree at each point: the

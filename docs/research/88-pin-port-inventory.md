@@ -161557,3 +161557,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8920 as built (12-25): the proof of a join along a high degree edge on a cylinder
+
+- **What was wrong.** `tangency::across` proves two faces tangent along an edge from a NURBS image of each, cut to the box of the edge's path on the face's chart. `uv_box` enclosed that path in four pieces. On a cylinder's or a cone's chart a piece has no finite angle while its enclosure in space holds the axis, and the enclosure widens with the degree: at degree 9 the first quarter of a quarter circle had none. No box, no image, no proof on any piece. The join was told `Unproven`, with a sampled angle well within the limit.
+- **Cure.** A piece with no finite enclosure is halved, each up to `MAX_DEPTH` (10) times. A path through the axis still has no box, and the halving ends there.
+- The bound and its limit are as before, so a real miss stays `Unproven`: tested at 1 part in 1e6 over the limit, twice it, and 0.1 radian.
+- Found on the trial of PF8801 (all corner fills at degree 9): three of the nine joins of `the_r5_box_corner_is_filled_g2` lost their proof, and have it back.
