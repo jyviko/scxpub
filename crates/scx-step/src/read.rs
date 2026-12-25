@@ -382,14 +382,19 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         .collect();
     let (mut tree, left_out) = products::tree(&products, &lengths)?;
     warnings.extend(left_out);
-    warnings.extend(external::fill(ex, &products, &mut tree.parts));
+    let (left_out, managed) = external::fill(ex, &products, &mut tree.parts);
+    warnings.extend(left_out);
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
-    warnings.extend(unused::warnings(ex, &taken, files.map(|f| f.document)));
+    warnings.extend(unused::warnings(
+        ex,
+        &taken,
+        files.map(|f| f.document).chain(managed),
+    ));
     Ok(Imported {
         bodies,
         products: tree,

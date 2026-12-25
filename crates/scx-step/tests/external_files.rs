@@ -178,6 +178,9 @@ fn a_managed_documents_files_are_the_parts() {
         assert_eq!(files(&i, 12)[0].name, "part2.stp");
         // The document's own product is not a part the file defines.
         assert!(files(&i, 62).is_empty(), "{is}");
+        // The managed document is read for its file, so it is not among what is unused.
+        let unused = |w: &&ImportWarning| matches!(w, ImportWarning::Unused { what, .. } if what == "documents");
+        assert_eq!(i.report.warnings.iter().find(unused), None, "{is}");
     }
 }
 

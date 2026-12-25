@@ -673,16 +673,17 @@ fn joined(structure: &ProductStructure) -> BTreeMap<u64, u64> {
 }
 
 /// Gives each part of `parts` the external files the file names for it, in the order of the
-/// records that give them (by entity id, as everything a read lists); `Some` where the limits left some out.
+/// records that give them (by entity id, as everything a read lists): a warning where the limits
+/// left some out, and the managed documents that gave a part a file.
 pub(crate) fn fill(
     ex: &Exchange,
     structure: &ProductStructure,
     parts: &mut [Part],
-) -> Option<ImportWarning> {
+) -> (Option<ImportWarning>, BTreeSet<u64>) {
     let ex = &All(ex.in_id_order());
     let records = Records::new(ex);
     if records.given.is_empty() {
-        return None;
+        return (None, BTreeSet::new());
     }
     let mut part_of: BTreeMap<u64, usize> = BTreeMap::new();
     // The definitions of each product version and each product: a document may be given to those.
@@ -835,6 +836,7 @@ pub(crate) fn fill(
         defining: defining.into_iter().map(|(d, r)| (d, r.into())).collect(),
         shapes: shapes.into_iter().map(|(d, r)| (d, r.into())).collect(),
         given: BTreeSet::new(),
+        managed: BTreeSet::new(),
         steps: 0,
         bytes: 0,
         full: false,
@@ -881,9 +883,10 @@ pub(crate) fn fill(
             }
         }
     }
-    fill.full.then_some(ImportWarning::ExternalFilesLeftOut {
+    let left_out = fill.full.then_some(ImportWarning::ExternalFilesLeftOut {
         limit: MAX_EXTERNAL_FILES,
-    })
+    });
+    (left_out, fill.managed)
 }
 
 /// Where a managed document's files are found.
@@ -931,6 +934,8 @@ struct Fill<'a> {
     shapes: BTreeMap<u64, Rc<BTreeSet<u64>>>,
     /// The (part, document) pairs given.
     given: BTreeSet<(usize, u64)>,
+    /// The managed documents that gave a part a file.
+    managed: BTreeSet<u64>,
     steps: usize,
     bytes: usize,
     full: bool,
@@ -949,6 +954,9 @@ impl Fill<'_> {
                 return;
             }
             self.file(f, at, parts);
+            if self.given.contains(&(at, f)) {
+                self.managed.insert(d);
+            }
         }
     }
 

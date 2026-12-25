@@ -161948,6 +161948,9 @@ Not a port: scx's own, by maxwxyz.
 - Construction geometry is named and counted. What comes in as a body, and in which order, does not change.
 - Ours: what a read body is made of is left out before the outermost records are looked for, and only construction geometry holds through it.
   A used face listed by itself hid its plane, listed as construction geometry (t2 1274J).
+- PF8780, PR #489 (maxwxyz): geometry holds all it is made of, down to the points; a mapped item holds what it places, where that representation is no shape of its own; a
+  tessellated item holds its own kind, its coordinates and its placement, not the exact face it stands for. A document is used only where the PMI read takes a part's
+  dimensioning standard from it (also where the part has no other PMI); a document of any other product, silent until now, is reported. Our rule on used bodies stays.
 - Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
 
 ## PF8560 as built (2026-12-25): a STEP file without its end, on request (PR #458, #427)
@@ -163290,3 +163293,17 @@ Not a port: scx's own, by maxwxyz.
 - **Limits.** A structure file states no validation values for the whole assembly. Names that differ only in the way an accent is encoded
   count as two.
 - Tests: `external_join` in `scx-step` writes, reads back and joins: volumes in closed form, places, colour, layer, material and PMI.
+
+### PF8572 as built (12-25): a straight STEP edge without length is left out of its loops (PR #473, maxwxyz)
+
+- An edge on a `LINE` whose ends are one vertex, or two at one point (solidcraft#31793), is left out where every loop that uses it runs on without it (`build/no_length.rs`), with
+  `Note::EdgeCollapsed`. Elsewhere it is refused by its number. The pin refuses the one on a single vertex (docs/12 `step-line-from-a-vertex-to-itself-refused`).
+- A face of no size goes, as before, also where such an edge of its loop stands at another corner in another face's loop, or is used there without an orientation: the body is right without
+  both, and main built it. Each such edge is noted (`EdgeCollapsed`) beside the face. The PR refused these bodies; that is ours. Without such a face the edge is refused, as before. Which
+  loops do not run on is asked once, before any sliver goes: the slivers join no vertices of their own (each short edge's two are one already), so none changes the answer.
+- "Runs on" is asked of the points: the edge's own vertex may be a second `VERTEX_POINT` written at the corner's coordinates.
+- It runs after the slivers, lenses and hairpins, which may take such an edge out with a face. A face of no size no longer holds another back at all, so the file's
+  order does not decide which of them go (a fault of main's too). The pin keeps such a face where its short edges are all another loop has; here that loop's face goes too, or is refused by an
+  edge of the loop (`tp_step` `a_hole_of_no_size_is_refused_by_its_edge`).
+- `tp_step` `a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop` expected the refusal until now; it is the unit square, area 1.
+- pin-shape: none. sampled: none. retries: none. slow-downs: none; the loops are walked only where such an edge exists.

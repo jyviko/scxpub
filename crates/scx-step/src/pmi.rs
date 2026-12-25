@@ -949,13 +949,13 @@ pub fn read(ex: &Exchange) -> Read {
         });
     }
     if !parts.is_empty() {
-        let standards = r.standards();
+        let standards = Reader::standards(ex);
         for (&shape, pmi) in &mut parts {
             let pd = ex
                 .get(shape)
                 .and_then(|e| e.params().get(2))
                 .and_then(Param::as_ref_id);
-            pmi.standard = pd.and_then(|pd| standards.get(&pd).copied());
+            pmi.standard = pd.and_then(|pd| standards.get(&pd).map(|(_, s)| *s));
         }
     }
     Read {
@@ -1067,6 +1067,16 @@ fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
     if !out.contains(&item) {
         out.push(item);
     }
+}
+
+/// The documents the dimensioning standards of the file's parts are read from
+/// ([`Pmi::standard`]), also of a part without other PMI.
+pub(crate) fn standard_documents(ex: &Exchange) -> BTreeSet<u64> {
+    let standards = Reader::standards(ex);
+    standards
+        .into_values()
+        .map(|(document, _)| document)
+        .collect()
 }
 
 /// The file's relations the records need, gathered once.
@@ -1206,11 +1216,11 @@ impl<'a> Reader<'a> {
         self.ex.get(id).ok_or(Skip::Broken)
     }
 
-    /// The dimensioning standard of each product definition that has one (RP 4.1 §4): a
-    /// document applied to a context the product definition is associated with, equivalent to
-    /// a standard's product (ISO) or edition (ASME). Another document is no standard. One pass
-    /// over the file.
-    fn standards(&self) -> BTreeMap<u64, Standard> {
+    /// The dimensioning standard of each product definition that has one (RP 4.1 §4), with its
+    /// document: one applied to a context the product definition is associated with, equivalent
+    /// to a standard's product (ISO) or edition (ASME). Another document is no standard. One
+    /// pass over the file, and one over each kind of link found.
+    fn standards(ex: &Exchange) -> BTreeMap<u64, (u64, Standard)> {
         let refs_at = |e: &Instance, k: usize| -> Vec<u64> {
             match e.params().get(k) {
                 Some(Param::List(l)) => l.iter().filter_map(Param::as_ref_id).collect(),
@@ -1219,7 +1229,7 @@ impl<'a> Reader<'a> {
             }
         };
         let (mut contexts, mut applied, mut equivalent) = (Vec::new(), Vec::new(), Vec::new());
-        for (_, e) in self.ex.instances().filter(|(_, e)| !e.is_complex()) {
+        for (_, e) in ex.instances().filter(|(_, e)| !e.is_complex()) {
             let at = |k| refs_at(e, k);
             match e.name() {
                 "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION" => contexts.push((at(0), at(1))),
@@ -1229,13 +1239,12 @@ impl<'a> Reader<'a> {
             }
         }
         let str_at = |id: u64, k: usize| {
-            self.ex
-                .get(id)
+            ex.get(id)
                 .and_then(|e| e.params().get(k))
                 .and_then(Param::as_str)
         };
         let standard_of = |related: u64| {
-            let e = self.ex.get(related)?;
+            let e = ex.get(related)?;
             match e.name() {
                 "PRODUCT" => Standard::of(str_at(related, 0)?, None),
                 "PRODUCT_DEFINITION_FORMATION" => {
@@ -1245,21 +1254,30 @@ impl<'a> Reader<'a> {
                 _ => None,
             }
         };
+        // Each document's standard, then each context's, then each product definition's: the
+        // first in the file of several.
+        let mut of_document: BTreeMap<u64, Standard> = BTreeMap::new();
+        for (documents, related) in &equivalent {
+            if let Some(standard) = related.iter().find_map(|&r| standard_of(r)) {
+                for &d in documents {
+                    of_document.entry(d).or_insert(standard);
+                }
+            }
+        }
+        let mut of_context: BTreeMap<u64, (u64, Standard)> = BTreeMap::new();
+        for (documents, items) in &applied {
+            let found = documents.iter().find_map(|d| of_document.get_key_value(d));
+            if let Some((&document, &standard)) = found {
+                for &i in items {
+                    of_context.entry(i).or_insert((document, standard));
+                }
+            }
+        }
         let mut out = BTreeMap::new();
         for (pd, context) in &contexts {
-            let documents = applied
-                .iter()
-                .filter(|(_, items)| items.iter().any(|i| context.contains(i)))
-                .flat_map(|(d, _)| d);
-            let found = documents.into_iter().find_map(|d| {
-                equivalent
-                    .iter()
-                    .filter(|(doc, _)| doc.contains(d))
-                    .flat_map(|(_, related)| related)
-                    .find_map(|&r| standard_of(r))
-            });
-            if let (Some(&pd), Some(standard)) = (pd.first(), found) {
-                out.entry(pd).or_insert(standard);
+            let found = context.iter().find_map(|c| of_context.get(c));
+            if let (Some(&pd), Some(&found)) = (pd.first(), found) {
+                out.entry(pd).or_insert(found);
             }
         }
         out

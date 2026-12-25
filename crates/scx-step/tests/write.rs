@@ -794,6 +794,105 @@ fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity(
     assert_eq!(imp.bodies[0].context.uncertainty, Uncertainty::Stated(bad));
 }
 
+/// A 20 x 30 x 10 block whose upright edge at (20, 30) is cut by a plane, 5 mm along both sides at
+/// the bottom and so far at the top that the cut's edge there is `short` mm long; and its volume,
+/// the block less the cut's triangles over the height.
+fn block_with_a_short_edge(short: f64) -> (Brep, f64) {
+    let near = short * std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 25.0, 0.0],
+        [15.0, 30.0, 0.0],
+        [0.0, 30.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [20.0, 0.0, 10.0],
+        [20.0, 30.0 - near, 10.0],
+        [20.0 - near, 30.0, 10.0],
+        [0.0, 30.0, 10.0],
+    ]
+    .map(|[x, y, z]| Point3::new(x, y, z));
+    let mut faces = vec![vec![4, 3, 2, 1, 0], vec![5, 6, 7, 8, 9]];
+    faces.extend((0..5).map(|k| {
+        let next = (k + 1) % 5;
+        vec![k, next, next + 5, k + 5]
+    }));
+    let body = scx_make::polyhedron(&corners, &faces, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let cut = 10.0 * (25.0 + 5.0 * near + near * near) / 6.0;
+    (body, 6000.0 - cut)
+}
+
+/// An edge longer than the resolution is an edge, whatever accuracy the file states: a block with
+/// one edge just above it, written with the default and with the loosest uncertainty, that one
+/// as the block is and with a vertex elsewhere recorded a hundred times worse, comes back with
+/// the edge, as long as it was, and every other.
+#[test]
+fn an_edge_just_above_the_resolution_is_there_after_reading() {
+    let zone = doc().resolution().zone().mm();
+    let bad = 100.0 * zone;
+    for over in [1.001, 1.1, 1.9] {
+        let short = over * zone;
+        let (body, volume) = block_with_a_short_edge(short);
+        // The vertex at the origin, away from the short edge.
+        let mut d = body.edit();
+        let far = body
+            .vertices()
+            .find(|v| (v.point() - Point3::new(0.0, 0.0, 0.0)).length() == 0.0)
+            .unwrap()
+            .id();
+        let rec = Recorded {
+            acc: Accuracy::new(mm(bad)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::EndsAtVertex(EdgeEnd::Start),
+                bound: mm(bad),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        };
+        d.vertex_mut(far).unwrap().accuracy = Some(Arc::new(rec));
+        let (marked, _) = d.finish(&doc()).unwrap();
+        for (body, stating, stated) in [
+            (&body, ContextUncertainty::Resolution, zone),
+            (&body, ContextUncertainty::Loosest, zone),
+            (&marked, ContextUncertainty::Resolution, zone),
+            (&marked, ContextUncertainty::Loosest, bad),
+        ] {
+            let what = format!("{short} mm in a file stating {stated} mm");
+            let opts = WriteOptions::default().stating(stating);
+            let w = run(|cx| write_bodies("part", &[Body::new("Block", body)], &opts, cx)).unwrap();
+            assert_eq!(w.uncertainty, stated, "{what}");
+            let (_, imp) = read_back(&w.into_parts().0.text);
+            assert!(imp.unbuilt.is_empty(), "{what}: {:?}", imp.unbuilt);
+            assert_eq!(imp.built.len(), 1, "{what}");
+            let built = &imp.built[0];
+            assert_eq!(
+                imp.read.bodies[0].context.uncertainty,
+                Uncertainty::Stated(stated),
+                "{what}"
+            );
+            assert!(built.notes.is_empty(), "{what}: {:?}", built.notes);
+            let b = &built.body;
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().len()],
+                [7, 15, 10],
+                "{what}"
+            );
+            let at = |v| b.vertex(v).unwrap().point();
+            let lengths: Vec<f64> = b
+                .edges()
+                .map(|e| e.ends().map(at))
+                .map(|[p, q]| (p - q).length())
+                .filter(|l| *l < 1.0)
+                .collect();
+            assert_eq!(lengths.len(), 1, "{what}: {lengths:?}");
+            assert!((lengths[0] - short).abs() <= 1e-13, "{what}: {lengths:?}");
+            close(measure(b).0, volume, 1e-12);
+        }
+    }
+}
+
 #[test]
 fn one_context_serves_every_body_of_the_document() {
     let a = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
