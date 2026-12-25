@@ -163455,5 +163455,5 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `a_nets_tilt_counts_over_its_reach`; `scx-difftest`
   `chamfers_running_on_into_a_round_hold_their_volumes_on_the_nurbs_twin`; four lines of `form_twin_kept.txt`.
 - sampled: `NetOwnPlane`, its one fork asked by a second caller, prove+sample. retries: none. slow-downs: one pass over a net's control points at a cap
-  beside a net, twice; not measured. solidcore bugs: none. pin-shape: none.
+  beside a net, twice, and at a face that reaches an open end its trims read exactly once more; not measured. solidcore bugs: none. pin-shape: none.
 - Left: other tests of a surface's kind in `scx-blend` that choose a body, row PF8981.
