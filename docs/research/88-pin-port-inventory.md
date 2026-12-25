@@ -161574,13 +161574,21 @@ Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are 
 - **The route.** A face on another planned opening's wall is no lid: past it is that opening, filled as well. The walls of one
   cylinder that a second bite cut in two are planned as one opening, under the lids of both.
 - **The sliver** (PF8693, turn 22.957 to 23.074): its rim's ball is off its top, so the crease refused before the main rim's End was
-  read. `geom::passes_over_beside` reads that End: where the rail never meets the wall the whole rim goes by the route, both bodies.
+  read. `geom::passes_over_beside` reads that End, as it is read alone, where the asks are ones the route takes and the sliver is
+  that rim's own piece (`past_opening::cut_loose`: between the rim's two surfaces, ending on two walls of the opening the rim runs on
+  across). A sliver elsewhere on the part keeps its own refusal. An End not read is no pass over.
+- **What is not picked stays.** Where the sliver is not picked with the rest, the route would take it too: `geom_passes_over_end_face`.
+- **One surface** is one to the body's resolution, no longer to 1e-6 of its size: cutters 4e-5 apart are cut where each stands.
+- **The ridge** (Brett, D158): sharp up to the bites' radius, that size included, as in the pin; blended above it. The volume steps
+  there by 9.88 (round) and 57.30 (chamfer) at 22.9 degrees.
 - **Volumes** (the turned section less twice half the bites' union, polar about a bite's centre, tanh-sinh; scx within 1e-5, Sample
   and Prove, Full clean): r 12 at 10, 22.9, 23 and 40 degrees 144164.517026, 142999.855109, 142997.729258, 142996.877789; chamfer 12 at
   22.9 and 23: 132612.031288, 132610.506334; r 14 at 20 and 23: 140286.216119, 140146.318950.
 - **Still refused by name** (`geom_passes_over_end_face`): a cone beside the bite (a wrong body before), a slot no deeper than the
-  blend is wide, and three bites in a row, where the middle one ends no picked edge.
-- Tests: `round_over_opening::a_blend_over_two_bites_is_the_blended_disc_less_both`; lab points `overlapping_bites_passed_over`,
+  blend is wide, and three bites in a row, where the middle one ends no picked edge; the sliver's rim asked apart
+  from the main one (asks are blended in turn), and at a size up to the bites' radius (`blend_unrolled`).
+- Tests in `round_over_opening`: `a_blend_over_two_bites_is_the_blended_disc_less_both`, `the_ridge_between_two_bites_stays_sharp_up_to_their_radius`,
+  `a_sliver_elsewhere_keeps_its_own_refusal`, `a_sliver_not_picked_is_not_blended`, `walls_a_hair_apart_are_cut_where_they_stand`; lab points `overlapping_bites_passed_over`,
   `sliver_passed_over`.
 - slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
-  one crossing search. Not measured. sampled: none new. retries: none. No pin function was ported.
+  one End's read. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.

@@ -13836,12 +13836,12 @@ fn holds(plan: &Plan, x: EdgeId) -> bool {
         .any(|c| c.chain().links().iter().any(|l| l.covers(x)))
 }
 
-/// Where a chain of `plan` other than `off`, whose ball is off its face, ends at an opening its
-/// rim runs on across ([`crate::past_opening::runs_on_across`]) with a rail that never meets
-/// the wall there: that End, as the refusal it gets blended alone. The blend then passes over
-/// the opening, and `off`, a piece of the same rim the opening cut loose, is blended with it
-/// (row PF8693: two bites crossing just inside a disc's rim), with its chain. `None` where no
-/// End does.
+/// Where chain `off` of `plan`, whose ball is off its face, is a piece of another chain's rim
+/// that an opening cut loose ([`crate::past_opening::cut_loose`]), and that chain's rail passes
+/// over the opening's wall: the refusal that chain's End gets blended alone, with its chain. The
+/// blend that passes over the opening is then the blend of both (row PF8693: two bites crossing
+/// just inside a disc's rim). `None` where no chain is so tied to `off`, whatever else on the
+/// part passes over an opening, and where a rail's end is not read.
 ///
 /// # Errors
 ///
@@ -13853,30 +13853,80 @@ pub(crate) fn passes_over_beside(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(usize, GeomError)>, GeomError> {
+    let convex = |c: &crate::Planned| c.bend() == crate::Bend::Convex;
+    let Some(piece) = plan.chains().get(off) else {
+        return Ok(None);
+    };
+    if !plan.chains().iter().all(convex) || piece.chain().is_closed() {
+        return Ok(None);
+    }
+    let links = piece.chain().links();
+    let loose: Vec<EdgeId> = links.iter().map(crate::chain::Link::sole).collect();
+    let (Some(first), Some(last)) = (links.first(), links.last()) else {
+        return Ok(None);
+    };
+    let end_of = |l: &crate::chain::Link, last: bool| {
+        let [a, b] = body.edge(l.sole())?.ends();
+        Some((l.sole(), if l.is_forward() == last { b } else { a }))
+    };
+    let (Some(from), Some(to)) = (end_of(first, false), end_of(last, true)) else {
+        return Ok(None);
+    };
     for (i, planned) in plan.chains().iter().enumerate() {
-        if i == off || planned.bend() != crate::Bend::Convex || planned.chain().is_closed() {
+        if i == off || planned.chain().is_closed() {
             continue;
         }
         for run in planned.trace().map_or(&[][..], crate::trace::Trace::runs) {
-            let e = run.sole();
+            let (e, run_ends) = (run.sole(), run.ends());
             let Some(edge) = body.edge(e) else {
                 continue;
             };
-            for v in edge.ends() {
+            let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+                continue;
+            };
+            let reach = run.one_point(crate::chain::accuracy(body, edge));
+            for (end, (v, t_v)) in edge
+                .ends()
+                .into_iter()
+                .zip([interval.min(), interval.max()])
+                .enumerate()
+            {
                 let Some(face) = end_face(body, plan, v, run.faces()) else {
                     continue;
                 };
                 for (k, &on) in run.faces().iter().enumerate() {
-                    let Some(&rail) = run.rails().get(k) else {
+                    let (Some(TraceEnd::RunsOut { t: reached }), Some(&inner)) = (
+                        run_ends.get(k).and_then(|x| x.get(end)),
+                        run.rails().get(k).and_then(|x| x.get(1 - end)),
+                    ) else {
                         continue;
                     };
-                    if !crate::past_opening::runs_on_across(body, |x| holds(plan, x), (e, v), on) {
+                    if !crate::past_opening::cut_loose(
+                        body,
+                        |x| holds(plan, x),
+                        (e, v),
+                        on,
+                        (&loose, [from, to]),
+                    ) {
                         continue;
                     }
-                    match crate::runout::end_surface_crossing(
-                        run, k, body, face, rail, budget, stop,
-                    ) {
-                        Ok(None) => {
+                    // read as this end is where the chain is blended alone ([`ready`]): a rail
+                    // seen nearest the wall short of it passes over; any other answer, an end
+                    // not read among them, does not
+                    let crossed = crate::runout::crossing(
+                        body,
+                        run,
+                        k,
+                        face,
+                        v,
+                        [t_v, *reached, inner],
+                        reach,
+                        false,
+                        budget,
+                        stop,
+                    );
+                    match crossed.value {
+                        Err(crate::runout::Missed::Crest(_)) if crossed.retried.is_none() => {
                             let cause = GeomError::PassesOverEndFace {
                                 edge: e,
                                 face,
@@ -13888,8 +13938,7 @@ pub(crate) fn passes_over_beside(
                             return Err(GeomError::Exhausted(x));
                         }
                         Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
-                        // met, or not read: not a blend that passes over
-                        Ok(Some(_)) | Err(_) => {}
+                        Ok(_) | Err(_) => {}
                     }
                 }
             }

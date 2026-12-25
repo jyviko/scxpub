@@ -33,7 +33,7 @@ use scx_blend::BlendAsk;
 use scx_brep::EdgeId;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{block, common, cut, cylinder, edge_at, sound, vol};
+use crate::sc::{block, common, cut, cylinder, edge_at, sound, union, vol};
 
 /// `f` under a fresh operation context running `proofs`.
 fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -233,6 +233,226 @@ fn a_blend_over_two_bites_is_the_blended_disc_less_both() {
             let v = vol(&done);
             assert!((v - expected).abs() < 1e-5, "{what}: {v} vs {expected}");
             assert_eq!(done.faces().len(), faces, "{what}");
+        }
+    }
+}
+
+/// The ridge between two overlapping bites (22.9 degrees) on both sides of the bites' radius
+/// (Brett, D158): sharp up to it, the radius itself included, as the pin builds it; blended
+/// above it. The volume steps there by the ridge's share, 9.88 for the round and 57.30 for the
+/// chamfer. With the sliver (23 degrees) the radius itself is refused by name.
+///
+/// Expected volumes by the quadrature of [`a_blend_over_two_bites_is_the_blended_disc_less_both`],
+/// up to the radius with the ridge's share left on.
+#[test]
+fn the_ridge_between_two_bites_stays_sharp_up_to_their_radius() {
+    type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
+    let (body, apart) = (two_bites(0.0, 22.9), two_bites(0.0, 23.0));
+    let cases: [(Ask, f64, f64); 6] = [
+        (round_ask, 9.99, 145_449.285_306_69),
+        (round_ask, 10.0, 145_438.261_591_62),
+        (round_ask, 10.0001, 145_428.270_152_91),
+        (chamfer_ask, 9.99, 138_242.284_421_55),
+        (chamfer_ask, 10.0, 138_217.324_458_90),
+        (chamfer_ask, 10.0001, 138_159.769_290_56),
+    ];
+    for (i, (ask, size, expected)) in cases.into_iter().enumerate() {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let run = |b: &Brep| {
+                with_proofs(proofs, |cx| {
+                    let asks = [ask(rim_edges(b, 50.0, 20.0), size)];
+                    scx_blend::blend_with(b, &asks, &BlendOptions::default(), cx)
+                })
+            };
+            let what = format!("case {i}, {size} {proofs:?}");
+            let done = run(&body).unwrap().done.body;
+            sound(&what, &done);
+            let v = vol(&done);
+            assert!((v - expected).abs() < 1e-5, "{what}: {v} vs {expected}");
+            if size == 10.0 {
+                let e = run(&apart).err().unwrap();
+                assert!(
+                    matches!(e, scx_blend::InsertError::Unrolled { .. }),
+                    "{what}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The disc of the lab (R 50, h 20) less two bites of radius 10, `turn` degrees apart, moved
+/// `x` along x.
+fn two_bites(x: f64, turn: f64) -> Brep {
+    let (big, h, b) = (50.0, 20.0, 10.0);
+    let up = |x: f64, y: f64, r: f64, z: f64, h: f64| cylinder([x, y, z], [0.0, 0.0, 1.0], r, h);
+    let tall = up(x, 0.0, big, 0.0, 2.0 * h);
+    let disc = common(
+        &tall,
+        &block([x - 100.0, -100.0, -1.0], [200.0, 200.0, 21.0]),
+    );
+    [-85.0_f64, -85.0 + turn].iter().fold(disc, |d, at| {
+        let a = at.to_radians();
+        let (px, py) = (x + big * fmath::cos(a), big * fmath::sin(a));
+        cut(&d, &up(px, py, b, -1.0, h + 2.0))
+    })
+}
+
+/// How long edge `e` of `body` is across, end to end.
+fn span(body: &Brep, e: EdgeId) -> f64 {
+    let [a, b] = body
+        .edge(e)
+        .unwrap()
+        .ends()
+        .map(|v| body.vertex(v).unwrap().point());
+    a.distance(b)
+}
+
+/// A sliver whose blend is off its top, 200 away from the rim that passes over two bites and
+/// cut by bites of its own (row PF8693, t2's review 1279C): nothing ties it to that rim, so its
+/// own refusal stands, in one ask and in two, either order, sizes alike or not. The rim alone
+/// is the blended disc less its bites, the sliver beside it untouched (0.0932880).
+#[test]
+fn a_sliver_elsewhere_keeps_its_own_refusal() {
+    let main = two_bites(0.0, 22.9);
+    let a = (-73.5_f64).to_radians();
+    let round_it = [200.0 + 50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0];
+    let far = common(
+        &two_bites(200.0, 23.0),
+        &cylinder(round_it, [0.0, 0.0, 1.0], 1.9, 22.0),
+    );
+    let body = union(&main, &far);
+    let (away, near): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
+        .into_iter()
+        .partition(|&e| span(&body, e) < 2.0);
+    assert_eq!((away.len(), near.len()), (1, 1));
+    let both: Vec<EdgeId> = near.iter().chain(&away).copied().collect();
+    let ask = |e: &Vec<EdgeId>, r: f64| round_ask(e.clone(), r);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let run = |asks: &[BlendAsk]| {
+            with_proofs(proofs, |cx| {
+                scx_blend::blend_with(&body, asks, &BlendOptions::default(), cx)
+            })
+        };
+        let alone = run(&[ask(&near, 12.0)]).unwrap().done.body;
+        let expected = 142_999.855_109 + vol(&far);
+        assert!((vol(&alone) - expected).abs() < 1e-5, "{}", vol(&alone));
+        for (what, asks) in [
+            ("one ask", vec![ask(&both, 12.0)]),
+            ("rim first", vec![ask(&near, 12.0), ask(&away, 12.0)]),
+            ("sliver first", vec![ask(&away, 12.0), ask(&near, 12.0)]),
+            (
+                "rim 12, sliver 11",
+                vec![ask(&near, 12.0), ask(&away, 11.0)],
+            ),
+            (
+                "sliver 11, rim 12",
+                vec![ask(&away, 11.0), ask(&near, 12.0)],
+            ),
+        ] {
+            let e = run(&asks).err().unwrap();
+            assert!(
+                matches!(e, scx_blend::InsertError::Unrolled { .. }),
+                "{what} {proofs:?}: {e:?}"
+            );
+        }
+    }
+}
+
+/// The sliver between two bites (23 degrees), not picked with the rest of the rim: the blend
+/// passing over both bites would take it as well, so it is refused by name. Asked beside the
+/// rest at another size it is refused too, in either order.
+#[test]
+fn a_sliver_not_picked_is_not_blended() {
+    let body = two_bites(0.0, 23.0);
+    let (sliver, rest): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
+        .into_iter()
+        .partition(|&e| span(&body, e) < 2.0);
+    assert_eq!((sliver.len(), rest.len()), (1, 1));
+    let ask = |e: &Vec<EdgeId>, r: f64| round_ask(e.clone(), r);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let refused = |asks: &[BlendAsk]| {
+            with_proofs(proofs, |cx| {
+                scx_blend::blend_with(&body, asks, &BlendOptions::default(), cx)
+            })
+            .err()
+            .unwrap()
+        };
+        let e = refused(&[ask(&rest, 12.0)]);
+        assert!(
+            matches!(
+                e,
+                scx_blend::InsertError::Geom {
+                    cause: scx_blend::GeomError::PassesOverEndFace { .. },
+                    ..
+                }
+            ),
+            "{proofs:?}: {e:?}"
+        );
+        for asks in [
+            [ask(&rest, 12.0), ask(&sliver, 11.0)],
+            [ask(&sliver, 11.0), ask(&rest, 12.0)],
+        ] {
+            let e = refused(&asks);
+            assert!(
+                matches!(e, scx_blend::InsertError::Unrolled { .. }),
+                "{proofs:?}: {e:?}"
+            );
+        }
+    }
+}
+
+/// Two cutters of one bite that are not one cylinder at the body's resolution (1e-5), though
+/// nearer than a search tells apart: axes 5e-5 and 1e-4 apart along the rim, and radii 4e-5
+/// apart. Each wall is cut again where it was, so the volume is the blended disc less both (the
+/// difference from one bite is 7.5e-3 and more). One cylinder cut in two halves is one opening.
+#[test]
+fn walls_a_hair_apart_are_cut_where_they_stand() {
+    let (big, h, b, r) = (50.0, 20.0, 10.0, 12.0);
+    let a = (-85.0_f64).to_radians();
+    let at = |off: f64, b: f64| {
+        let (c, s) = (fmath::cos(a), fmath::sin(a));
+        let foot = [big * c - off * s, big * s + off * c, -1.0];
+        cylinder(foot, [0.0, 0.0, 1.0], b, h + 2.0)
+    };
+    let whole = at(0.0, b);
+    let half = |y: f64| block([0.0, y, -2.0], [200.0, 100.0, 30.0]);
+    let east = cylinder([big, 0.0, -1.0], [0.0, 0.0, 1.0], b, h + 2.0);
+    let one = 145_444.300_370;
+    for (what, tools, moved) in [
+        ("axes 5e-5", [whole.clone(), at(5e-5, b)], true),
+        ("axes 1e-4", [whole.clone(), at(1e-4, b)], true),
+        ("radii", [whole.clone(), at(5e-5, b + 4e-5)], true),
+        (
+            "halves",
+            [common(&east, &half(0.0)), common(&east, &half(-100.0))],
+            false,
+        ),
+    ] {
+        let less = |d: &Brep| tools.iter().fold(d.clone(), |d, t| cut(&d, t));
+        let body = less(&disc(big, h));
+        let expected = vol(&less(&round_rim(
+            &disc(big, h),
+            big,
+            h,
+            0.0,
+            r,
+            Proofs::Prove,
+        )));
+        assert_eq!((expected - one).abs() > 1e-3, moved, "{what}: {expected}");
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let done = with_proofs(proofs, |cx| {
+                let ask = round_ask(rim_edges(&body, big, h), r);
+                scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+            })
+            .unwrap()
+            .done
+            .body;
+            sound(&format!("{what} {proofs:?}"), &done);
+            let v = vol(&done);
+            assert!(
+                (v - expected).abs() < 1e-5,
+                "{what} {proofs:?}: {v} vs {expected}"
+            );
         }
     }
 }

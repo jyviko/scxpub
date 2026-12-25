@@ -954,24 +954,96 @@ pub(crate) fn runs_on_across(
     (e, v): (EdgeId, VertexId),
     on: FaceId,
 ) -> bool {
-    across(body, picked, (e, v), on).unwrap_or(false)
+    across(body, picked, (e, v), on).is_some()
 }
 
-/// [`runs_on_across`]; `None` where a record is not read.
+/// Whether faces `f` and `g` of `body` lie on one exact surface, to the body's resolution. Two
+/// cutters nearer each other than the search tolerance ([`FIND`]) but not one within the
+/// resolution are two surfaces.
+fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
+    let Some(size) = body.bounding_box().map(|b| b.min().distance(b.max())) else {
+        return f == g;
+    };
+    let zone = body.resolution().zone().mm();
+    f == g
+        || Quadric::of(body, f)
+            .zip(Quadric::of(body, g))
+            .is_some_and(|(a, b)| a.same(&b, zone, size))
+}
+
+/// Whether the picked run `loose` is a piece of the rim `e` that the opening past `e`'s end `v`
+/// cut loose, so that one blend over the opening is the blend of both (row PF8693): the rim runs
+/// on across the opening ([`runs_on_across`]) over walls [`round_over_opening`] plans, every edge
+/// of `loose` lies between `e`'s own two surfaces, and `loose` ends on two different walls of
+/// that opening. A run elsewhere on the part, or one another opening cut, is not.
+pub(crate) fn cut_loose(
+    body: &Brep,
+    picked: impl Fn(EdgeId) -> bool,
+    (e, v): (EdgeId, VertexId),
+    on: FaceId,
+    (loose, ends): (&[EdgeId], [(EdgeId, VertexId); 2]),
+) -> bool {
+    let Some(walls) = across(body, picked, (e, v), on) else {
+        return false;
+    };
+    let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
+    let beside = |x: EdgeId| {
+        let ([a, b], [c, d]) = (&faces_of(body, e)[..], &faces_of(body, x)[..]) else {
+            return false;
+        };
+        (one(*a, *c) && one(*b, *d)) || (one(*a, *d) && one(*b, *c))
+    };
+    let wall_at = |(x, w): (EdgeId, VertexId)| {
+        let wall = opened_at(body, x, w)?.wall;
+        walls.iter().position(|&u| one(u, wall))
+    };
+    wall_at((e, v)).is_some()
+        && !loose.is_empty()
+        && loose.iter().all(|&x| x != e && beside(x))
+        && matches!(ends.map(wall_at), [Some(i), Some(j)] if i != j)
+}
+
+/// Whether the openings of walls `walls`, all that a blend is planned over, leave a piece of the
+/// rim `picked` between them that is not picked itself (row PF8693): an edge between the two
+/// surfaces of a picked one, ending on two of the walls. The blend on the part before the
+/// openings were cut would take that piece as well, an edge nobody asked, so the route has no
+/// answer.
+// perf: PF8693: one walk of the part's edges, only where the route is planned on two walls or more
+fn leaves_a_piece(body: &Brep, picked: &[EdgeId], walls: &[FaceId]) -> bool {
+    let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
+    let beside = |e: EdgeId, x: EdgeId| {
+        let ([a, b], [c, d]) = (&faces_of(body, e)[..], &faces_of(body, x)[..]) else {
+            return false;
+        };
+        (one(*a, *c) && one(*b, *d)) || (one(*a, *d) && one(*b, *c))
+    };
+    let wall_at = |x: EdgeId, v: VertexId| {
+        let wall = opened_at(body, x, v)?.wall;
+        walls.iter().position(|&u| one(u, wall))
+    };
+    walls.len() > 1
+        && body.edges().any(|x| {
+            let (x, [p, q]) = (x.id(), x.ends());
+            !picked.contains(&x)
+                && matches!((wall_at(x, p), wall_at(x, q)), (Some(i), Some(j)) if i != j)
+                && picked.iter().any(|&e| beside(e, x))
+        })
+}
+
+/// Whether `asks` are blends [`round_over_opening`] takes: one constant size and section.
+pub(crate) fn takes(asks: &[BlendAsk], opts: &BlendOptions) -> bool {
+    one_size(asks, opts).is_some()
+}
+
+/// The walls [`runs_on_across`] passes, one face for each surface; `None` where the rim does not
+/// run on so, or a record is not read.
 fn across(
     body: &Brep,
     picked: impl Fn(EdgeId) -> bool,
     (e, v): (EdgeId, VertexId),
     on: FaceId,
-) -> Option<bool> {
-    let ext = body.bounding_box()?;
-    let size = ext.min().distance(ext.max());
-    let one = |f: FaceId, g: FaceId| {
-        f == g
-            || Quadric::of(body, f)
-                .zip(Quadric::of(body, g))
-                .is_some_and(|(a, b)| a.same(&b, size * FIND, size))
-    };
+) -> Option<Vec<FaceId>> {
+    let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
     let beside = |x: EdgeId| faces_of(body, x).into_iter().find(|&f| f != on);
     let wall = beside(e)?;
     let face = body.face(on)?;
@@ -989,15 +1061,15 @@ fn across(
         let side = beside(x)?;
         if picked(x) {
             if walls.len() < 2 || !one(side, wall) {
-                return Some(false);
+                return None;
             }
             let (p, out, _) = end_onward(body, e, v)?;
             let (q, back, _) = end_onward(body, x, at)?;
-            return Some((q - p).dot(out) > 0.0 && (p - q).dot(back) > 0.0);
+            return ((q - p).dot(out) > 0.0 && (p - q).dot(back) > 0.0).then_some(walls);
         }
         // the rim goes on, not asked
         if one(side, wall) {
-            return Some(false);
+            return None;
         }
         if !walls.iter().any(|&w| one(w, side)) {
             walls.push(side);
@@ -1005,7 +1077,7 @@ fn across(
         let [a, b] = ends(x)?;
         at = if a == at { b } else { a };
     }
-    Some(false)
+    None
 }
 
 /// A free end of the picked run on the wall of an opening cut through the part: one end face,
@@ -1017,8 +1089,6 @@ struct Opened {
     sides: [FaceId; 2],
     /// The end face.
     wall: FaceId,
-    /// Its surface.
-    quadric: Quadric,
     /// The point of its axis level with the end.
     base: Point3,
     /// Its unit axis.
@@ -1031,17 +1101,11 @@ struct Opened {
 
 impl Opened {
     /// Whether `self` and `o` are ends on one opening: walls on one cylinder, between round
-    /// faces on the same two surfaces.
-    fn one_with(&self, o: &Self, body: &Brep, near: f64, size: f64) -> bool {
-        let same = |f: FaceId, g: FaceId| {
-            f == g
-                || Quadric::of(body, f)
-                    .zip(Quadric::of(body, g))
-                    .is_some_and(|(a, b)| a.same(&b, near, size))
-        };
+    /// faces on the same two surfaces ([`one_surface`]).
+    fn one_with(&self, o: &Self, body: &Brep) -> bool {
+        let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
         let ([a, b], [c, d]) = (self.sides, o.sides);
-        self.quadric.same(&o.quadric, near, size)
-            && ((same(a, c) && same(b, d)) || (same(a, d) && same(b, c)))
+        one(self.wall, o.wall) && ((one(a, c) && one(b, d)) || (one(a, d) && one(b, c)))
     }
 }
 
@@ -1058,13 +1122,12 @@ fn opened_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Opened> {
     let [wall] = others[..] else {
         return None;
     };
-    let quadric = Quadric::of(body, wall)?;
     let Quadric::Cone {
         origin,
         axis,
         radius,
         tan,
-    } = quadric
+    } = Quadric::of(body, wall)?
     else {
         return None;
     };
@@ -1082,7 +1145,6 @@ fn opened_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Opened> {
         edge: e,
         sides: [s0, s1],
         wall,
-        quadric,
         base,
         axis,
         radius,
@@ -1166,10 +1228,9 @@ fn plan_over_at(
     };
     // the faces across the wall's edges other than the round's two: where the opening comes
     // out of the part
-    let not_lids: Vec<Quadric> = [s0, s1]
+    let own: Vec<Quadric> = [s0, s1]
         .into_iter()
         .filter_map(|f| Quadric::of(body, f))
-        .chain(openings.iter().map(|o| o.quadric))
         .collect();
     let mut lid_faces: Vec<FaceId> = Vec::new();
     let mut lids = Vec::new();
@@ -1180,7 +1241,8 @@ fn plan_over_at(
             if walls.contains(&h) || h == s0 || h == s1 || lid_faces.contains(&h) {
                 continue;
             }
-            if Quadric::of(body, h).is_some_and(|i| not_lids.iter().any(|o| o.same(&i, near, size)))
+            if openings.iter().any(|o| one_surface(body, o.wall, h))
+                || Quadric::of(body, h).is_some_and(|i| own.iter().any(|o| o.same(&i, near, size)))
             {
                 continue;
             }
@@ -1285,7 +1347,7 @@ fn plan_over(
         }
         let of_one: Vec<&Opened> = openings
             .iter()
-            .filter(|o| o.wall == at.wall || o.one_with(at, body, near, size))
+            .filter(|o| o.wall == at.wall || o.one_with(at, body))
             .collect();
         let mut walls: Vec<FaceId> = Vec::new();
         for o in &of_one {
@@ -1941,6 +2003,10 @@ pub(crate) fn round_over_opening(
     let Some(plans) = plan_over(body, &picked, reach, failed, &mut meter, cx)? else {
         return Ok(Over::NotPlanned);
     };
+    let walls: Vec<FaceId> = plans.iter().flat_map(|p| p.walls.iter().copied()).collect();
+    if leaves_a_piece(body, &picked, &walls) {
+        return Ok(Over::Planned(None));
+    }
     // the plan's own geometry decides whether the route applies; once it does, a step that
     // gives nothing is the route's answer (the refusal stands), not a way back to the
     // remaining routes
