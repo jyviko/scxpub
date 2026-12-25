@@ -1705,6 +1705,12 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
 /// join (the drafted tray's chamfer: the straight rim's round is over the corner's chamfer
 /// there, the corner's over the straight wall), so the two pieces are on the same two faces and
 /// meet on the join's section, as [`meets_at`]'s two do (checked by `plan::unmet_pieces`).
+///
+/// Row `PF7802` (the pin's #36947): so do a small round's links along a chamfer that runs on into a
+/// leaning rounded end: the seams there cross the edge at a slant, one rail meets its seam before
+/// the join and the other past it. The pin takes one section across both blends there, short of
+/// either's end row, each net held to it within the join's tolerance (`examine_n_fix_fillet_geoms`,
+/// solidcore-blend `fillet_geom/p1.rs`). Here the ball on the two faces between is traced.
 pub(crate) fn meets_across(body: &Brep, next: &Run, piece: &Run, at: Crossing) -> bool {
     let kept = *pick(&piece.faces(), 1 - at.rail);
     !next.faces().contains(&kept) && leaves_before_join(body, next, at.onto, at.vertex)

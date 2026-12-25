@@ -383,8 +383,24 @@ pub(super) fn crossing_ball(
         Err(TraceError::NoCrossing { .. } | TraceError::Grazing { .. }) => return Ok(None),
         Err(cause) => return Err(cause),
     };
-    if !l.smooth() || l.onto() != onto {
+    if l.onto() != onto {
         return Ok(None);
+    }
+    // row PF7802 (the pin's #36947): the seam may be a slight crease. Two chamfer faces of one
+    // chain, one along a line and one along the arc it runs on into, are square to the edge on one
+    // section but turn along it at unlike rates between their rails (about 1e-4 radians on a wall
+    // leaning 3 degrees). A ball of one radius rolls over it where it swings within the body's zone,
+    // as round a closed chain (row PF2075): the section's line may stand no farther off either face.
+    // Twice that, the budget of a join across a side edge, left an edge 1.05e-5 off its face. The
+    // other sizes state no radius (a chord's width is less than its ball's): a smooth seam only
+    if !l.smooth() {
+        let Size::Constant(radius) = run.blend().size() else {
+            return Ok(None);
+        };
+        let swing = crate::plan::swing_over(body, &l, radius.mm(), budget, stop)?;
+        if swing > body.resolution().zone().mm() {
+            return Ok(None);
+        }
     }
     let [a, b] = l.t();
     let t = 0.5 * (a + b);
