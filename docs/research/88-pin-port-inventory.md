@@ -163426,3 +163426,19 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8902 as built (12-25): persistent identifiers are written (PR #465 by maxwxyz, issue 429)
+
+- **What.** `WriteOptions::ids` takes UUIDs with what each stands on (a part's product or version, a use of a part, a body, a face, an edge, a
+  PMI record) and the relationships between UUIDs. They are the last entities of the file, which is in edition 4 of AP242 then. The kernel makes
+  none. The rules are in research 100, "Persistent identifiers". Beyond the pin, which has none.
+- **What does not write** is `Omitted::Id` in `Written::omitted` with an `IdCause`, or `WriteError::Id` under the strict option. A lower edition
+  that the caller names leaves out all of them, each listed.
+- **Different from the PR.** `write_files` (PF8558, not in the PR's base) numbers the parts of each file anew, so with the options passed on as they
+  were one part's identifier would have stood on another part's face. `write::ids::share` deals them out first, and finds a UUID given twice in
+  two files.
+- Tests: `tests/write/ids.rs`, `tests/write/everything.rs` (an identifier on everything of an assembly, read and written again),
+  `tests/external_join.rs` (`an_identifier_is_in_the_file_of_what_it_stands_on`).
+- Open: ordered lists, identifiers on supplemental geometry, on user-defined attributes and on the lower frames of a composite tolerance; no
+  public file holds a UUID, so only our own reader has read these files.
+- pin-shape: none. sampled: none. retries: none. splits: none.

@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The persistent identifiers a caller hands in ([`WriteOptions::ids`](super::WriteOptions::ids)),
-//! written after everything else of the file as `V4_UUID_ATTRIBUTE`, `V5_UUID_ATTRIBUTE` and
+//! written after everything else of the file, which keeps its numbers (but where the seam of a
+//! whole sphere carries one: that edge is written for it, as for PMI), as `V4_UUID_ATTRIBUTE`, `V5_UUID_ATTRIBUTE` and
 //! `UUID_RELATIONSHIP` (AP242 edition 4; [`crate::ids`] reads them back and names the practice
 //! they follow).
 //!
@@ -117,6 +118,19 @@ impl Target {
             | Self::Record { part, .. } => part,
         }
     }
+
+    /// The same of the part `to`.
+    pub(super) const fn of_part(mut self, to: usize) -> Self {
+        match &mut self {
+            Self::Product { part }
+            | Self::Version { part }
+            | Self::Occurrence { part, .. }
+            | Self::Body { part, .. }
+            | Self::Item { part, .. }
+            | Self::Record { part, .. } => *part = to,
+        }
+        self
+    }
 }
 
 impl Ids {
@@ -139,6 +153,79 @@ impl Ids {
     pub const fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// The identifiers of one of several files ([`write_files`](super::write_files)), and the place
+/// of each among all that were handed in.
+#[derive(Default)]
+pub(super) struct Share {
+    pub ids: Ids,
+    /// By the index in `ids.identifiers`. The relationships are all in one file, in their places.
+    places: Vec<usize>,
+}
+
+impl Share {
+    fn push(&mut self, at: usize, identifier: Identifier) {
+        self.places.push(at);
+        self.ids.identifiers.push(identifier);
+    }
+
+    /// The place among all of what is at `at` in this file.
+    pub fn place(&self, at: IdPlace) -> IdPlace {
+        match at {
+            IdPlace::Identifier(k) => IdPlace::Identifier(self.places.get(k).copied().unwrap_or(k)),
+            IdPlace::Relationship(_) => at,
+        }
+    }
+}
+
+/// `ids` over the files of an assembly: the structure file's, and those of each part of `own`,
+/// which has a file of its own and is part 0 there.
+///
+/// An identifier goes whole into each file that has everything it stands on. That is one file,
+/// but for a product or a version, which both the part's file and the structure file hold. All
+/// others go to the structure file, which lists them: those on items of several files, those on
+/// nothing, and those of a UUID given twice, which no file alone would find out. So do all
+/// relationships, as they stand on no part and a circle shows only where all are together.
+pub(super) fn share(ids: &Ids, own: &BTreeSet<usize>) -> (Share, BTreeMap<usize, Share>) {
+    let mut structure = Share::default();
+    structure.ids.relationships.clone_from(&ids.relationships);
+    let mut files: BTreeMap<usize, Share> = BTreeMap::new();
+    let given = times_given(ids);
+    for (k, id) in ids.identifiers.iter().enumerate() {
+        let part = id.on.first().map(|t| t.part());
+        let part = part.filter(|p| {
+            own.contains(p)
+                && given.get(&key(&id.uuid)).is_none_or(|n| *n < 2)
+                && id
+                    .on
+                    .iter()
+                    .all(|t| t.part() == *p && !matches!(t, Target::Occurrence { .. }))
+        });
+        if let Some(part) = part {
+            let on = id.on.iter().map(|t| t.of_part(0)).collect();
+            files
+                .entry(part)
+                .or_default()
+                .push(k, Identifier { on, ..id.clone() });
+        }
+        let in_structure =
+            |t: &Target| matches!(t, Target::Product { .. } | Target::Version { .. });
+        if part.is_none() || id.on.iter().all(in_structure) {
+            structure.push(k, id.clone());
+        }
+    }
+    (structure, files)
+}
+
+/// How often each UUID is handed in as one's own, whatever its case.
+fn times_given(ids: &Ids) -> BTreeMap<String, usize> {
+    let mut given = BTreeMap::new();
+    let own = ids.identifiers.iter().map(|i| &i.uuid);
+    for uuid in own.chain(ids.relationships.iter().map(|r| &r.uuid)) {
+        *given.entry(key(uuid)).or_default() += 1;
+    }
+    given
 }
 
 /// The identifiers and relationships that go into the file, each with its index in its list, and
@@ -169,11 +256,7 @@ impl<'a> Held<'a> {
         if ids.is_empty() {
             return out;
         }
-        let mut given: BTreeMap<String, usize> = BTreeMap::new();
-        let own = ids.identifiers.iter().map(|i| &i.uuid);
-        for uuid in own.chain(ids.relationships.iter().map(|r| &r.uuid)) {
-            *given.entry(key(uuid)).or_default() += 1;
-        }
+        let given = times_given(ids);
         let once = |uuid: &str| {
             if !is_uuid(uuid) {
                 Err(IdCause::NotAUuid {

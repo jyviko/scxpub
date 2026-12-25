@@ -148,6 +148,10 @@ pub struct WriteOptions {
     /// AP242, so with some handed in and no [`edition`](Self::edition) named the file is in that
     /// one. One that does not write, or that the edition named does not hold, is left out and
     /// listed ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
+    ///
+    /// Everything else in the file keeps its entity number, with one exception: the seam of a
+    /// whole sphere is only written where something names it, so an identifier on it moves the
+    /// numbers after it, as PMI on it does.
     pub ids: Ids,
 }
 
@@ -439,7 +443,7 @@ pub enum Omitted {
         written: usize,
     },
     /// A persistent identifier or a relationship between two ([`WriteOptions::ids`]). Its part is
-    /// that of the first item it was to stand on, or the root for one that names none.
+    /// that of the first item it was to stand on, or the root where that names no part given.
     Id {
         /// Which of those handed in.
         at: IdPlace,
@@ -1369,7 +1373,8 @@ fn instances(
     ids.write(&mut w, &identified)?;
     let left = ids.left.into_iter();
     out.omitted.extend(left.map(|(at, cause)| {
-        let part = opts.ids.part(at).unwrap_or(root);
+        let part = opts.ids.part(at).filter(|p| *p < parts.len());
+        let part = part.unwrap_or(root);
         (part, Omitted::Id { at, cause })
     }));
     out.needing = taken.needing(|element| match element {

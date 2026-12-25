@@ -791,6 +791,60 @@ fn identifiers_on_everything_come_back_where_they_were() {
     }
 }
 
+/// A body of two blocks apart is two solids in the file. The body's identifier stands on both,
+/// that of a face or an edge on the one block that has it, and none is on the other's.
+#[test]
+fn a_body_of_two_solids_has_each_identifier_where_it_belongs() {
+    let (near, far) = (block([0.0; 3], [1.0; 3]), block([5.0, 0.0, 0.0], [1.0; 3]));
+    let b = run(|cx| boolean(&near, &far, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let end = plane(&b, 0, 6.0);
+    let low = edge(&b, |p| p[0] > 4.0 && p[1].abs() < 1e-9 && p[2].abs() < 1e-9);
+    let on = [
+        Target::Body { part: 0, body: 0 },
+        item(0, Item::Face(end)),
+        item(0, Item::Edge(low)),
+    ];
+    let ids = Ids {
+        identifiers: (0..3).map(|k| id(k, vec![on[k]])).collect(),
+        relationships: vec![],
+    };
+    let (ex, imp) = read_back(&text(&[plain(&b)], &carrying(ids)));
+    let got = ids::read(&ex);
+    assert_eq!(got.notes, []);
+    let on_bodies = ids::on_bodies(&got.identifiers, &imp.built);
+    let solids: Vec<FileTarget> = imp
+        .built
+        .iter()
+        .map(|b| FileTarget::Geometry {
+            item: b.entity,
+            aspect: None,
+        })
+        .collect();
+    assert_eq!(solids.len(), 2);
+    assert_eq!(got.identifiers[0].on, solids);
+    let [face] = on_bodies.of(&got.identifiers[1])[..] else {
+        panic!("{got:?}")
+    };
+    let [line] = on_bodies.of(&got.identifiers[2])[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(line.body, face.body);
+    let is = &imp.built[face.body].body;
+    assert_eq!(face.item, Item::Face(plane(is, 0, 6.0)));
+    let Item::Edge(e) = line.item else {
+        panic!("{line:?}")
+    };
+    for v in is.edge(e).unwrap().ends() {
+        let p = point(is, v);
+        assert!(
+            p[0] > 4.0 && p[1].abs() < 1e-9 && p[2].abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+}
+
 /// A whole sphere is bounded by its pole and its seam is not written; an identifier on the seam
 /// has it written, as PMI on it does.
 #[test]

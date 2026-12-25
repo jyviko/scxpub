@@ -3,12 +3,16 @@
 //! own input, and written again as the same records ([`same_file`]). A record one of the two sides
 //! loses, changes or puts on another item makes the second file another one.
 
+use std::collections::BTreeMap;
+
 use super::pmi::{cylinders, every_kind, plane};
 use super::same_file::differences;
 use super::*;
 use scx_brep::FaceId;
 use scx_num::math::Affine;
-use scx_step::pmi::{On, Pmi, on_bodies, read as read_pmi};
+use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
+use scx_step::pmi::{Item, On, Pmi, Record, on_bodies, read as read_pmi};
+use scx_step::write::{Identifier, Ids, Target as Stands};
 
 /// A body as the writer takes it, with what it borrows.
 struct OwnBody {
@@ -32,6 +36,11 @@ struct OwnPart {
 }
 
 fn write_all(parts: &[OwnPart]) -> String {
+    write_with(parts, Ids::default())
+}
+
+/// The file of `parts` that carries `ids`, with nothing left out of it.
+fn write_with(parts: &[OwnPart], ids: Ids) -> String {
     let mut names = Vec::new();
     for (part, p) in parts.iter().enumerate() {
         for (body, b) in p.bodies.iter().enumerate() {
@@ -72,7 +81,10 @@ fn write_all(parts: &[OwnPart]) -> String {
             pmi: p.pmi.clone(),
         })
         .collect();
-    let opts = WriteOptions::default().named("machine").naming_faces(names);
+    let opts = WriteOptions::default()
+        .named("machine")
+        .naming_faces(names)
+        .identifying(ids);
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(w.omitted, []);
     w.into_parts().0.text
@@ -261,6 +273,120 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
     (own.collect(), imp)
 }
 
+/// An identifier on everything of `parts` that takes one: each part and its version, each use of
+/// a part, each body, each of its faces and edges, and each PMI record; and one split.
+fn identified(parts: &[OwnPart]) -> Ids {
+    let mut on = Vec::new();
+    for (part, p) in parts.iter().enumerate() {
+        on.extend([Stands::Product { part }, Stands::Version { part }]);
+        on.extend((0..p.children.len()).map(|child| Stands::Occurrence { part, child }));
+        for (body, b) in p.bodies.iter().enumerate() {
+            on.push(Stands::Body { part, body });
+            let faces = b.body.faces().map(|f| Item::Face(f.id()));
+            let edges = b.body.edges().map(|e| Item::Edge(e.id()));
+            on.extend(faces.chain(edges).map(|item| Stands::Item {
+                part,
+                on: On { body, item },
+            }));
+        }
+        let records = (0..p.pmi.datums.len())
+            .map(Record::Datum)
+            .chain((0..p.pmi.dimensions.len()).map(Record::Dimension))
+            .chain((0..p.pmi.tolerances.len()).map(Record::Tolerance))
+            .chain((0..p.pmi.targets.len()).map(Record::Target));
+        on.extend(records.map(|record| Stands::Record { part, record }));
+    }
+    let uuid = |k: usize| format!("{k:08x}-1111-4222-8333-444444444444");
+    Ids {
+        identifiers: on
+            .into_iter()
+            .enumerate()
+            .map(|(k, t)| Identifier {
+                uuid: uuid(k),
+                version: if k % 2 == 0 { Version::V4 } else { Version::V5 },
+                on: vec![t],
+            })
+            .collect(),
+        relationships: vec![Relationship {
+            uuid: uuid(1_000_000),
+            uuid_1: uuid(1_000_001),
+            uuid_2: uuid(3),
+            role: Role::Split,
+        }],
+    }
+}
+
+/// The identifiers of the file `ex`, on the parts [`read_all`] gives of it.
+fn read_ids(ex: &Exchange, imp: &Import) -> Ids {
+    let got = ids::read(ex);
+    assert_eq!(got.notes, []);
+    let on_bodies = ids::on_bodies(&got.identifiers, &imp.built);
+    let tree = &imp.read.products;
+    let part_of = |d: u64| tree.parts.iter().position(|p| p.definition == d).unwrap();
+    // What a file's entity is of the parts: a body or a use, by the first use of its part.
+    let (mut bodies, mut built) = (BTreeMap::new(), BTreeMap::new());
+    let mut uses = BTreeMap::new();
+    for part in 0..tree.parts.len() {
+        let first = tree.instances.iter().position(|i| i.part == part).unwrap();
+        for (body, b) in tree.bodies_of(first).enumerate() {
+            bodies.insert(b.body, (part, body));
+            let at = imp.built.iter().position(|x| x.entity == b.body).unwrap();
+            built.insert(at, (part, body));
+        }
+        let below = tree.instances.iter().filter(|i| i.parent == Some(first));
+        for (child, i) in below.enumerate() {
+            uses.insert(i.by.as_ref().unwrap().entity, (part, child));
+        }
+    }
+    let mut records = BTreeMap::new();
+    for q in read_pmi(ex).parts {
+        let part = part_of(rid(&get(ex, q.shape).params()[2]));
+        let of = q.ids.records().into_iter();
+        records.extend(of.map(|(e, record)| (e, Stands::Record { part, record })));
+    }
+    let on = |t: &FileTarget| match *t {
+        FileTarget::Product(shape) => Stands::Product {
+            part: part_of(rid(&get(ex, shape).params()[2])),
+        },
+        FileTarget::Version(d) => Stands::Version { part: part_of(d) },
+        FileTarget::Occurrence(e) => {
+            let (part, child) = uses[&e];
+            Stands::Occurrence { part, child }
+        }
+        FileTarget::Geometry { item, aspect: None } => {
+            let (part, body) = bodies[&item];
+            Stands::Body { part, body }
+        }
+        FileTarget::Face(_) | FileTarget::Edge(_) => {
+            let [on] = on_bodies.target(t)[..] else {
+                panic!("{t:?}")
+            };
+            let (part, body) = built[&on.body];
+            Stands::Item {
+                part,
+                on: On {
+                    body,
+                    item: on.item,
+                },
+            }
+        }
+        FileTarget::Pmi(e) => records[&e],
+        _ => panic!("{t:?}"),
+    };
+    Ids {
+        identifiers: got
+            .identifiers
+            .iter()
+            .map(|i| Identifier {
+                uuid: i.uuid.clone(),
+                version: i.version,
+                on: i.on.iter().map(on).collect(),
+            })
+            .collect(),
+        relationships: got.relationships.into_iter().map(|r| r.1).collect(),
+    }
+}
+
 /// `v` with no negative zero, which would be another text.
 fn arr(v: Vec3) -> V {
     [v.x + 0.0, v.y + 0.0, v.z + 0.0]
@@ -306,4 +432,36 @@ fn an_assembly_with_every_record_reads_back_and_writes_the_same_records() {
         assert!((0..3).all(|i| (c[i] - h[i]).abs() < 1e-9), "{c:?} {h:?}");
     }
     assert_eq!(corners.len(), 3);
+}
+
+/// The machine again, with an identifier on everything that takes one: they come back on the same
+/// things, and written again from what was read they stand on the same records.
+#[test]
+fn an_assembly_with_an_identifier_on_everything_writes_the_same_records_again() {
+    let parts = machine();
+    let given = identified(&parts);
+    let text = write_with(&parts, given.clone());
+    let ex = |text: &str| parse(text).unwrap().exchange;
+    let first = ex(&text);
+    let (back, imp) = read_all(&text);
+    let found = read_ids(&first, &imp);
+
+    let of = |ids: &Ids| -> Vec<(String, Version)> {
+        let all = ids.identifiers.iter();
+        all.map(|i| (i.uuid.clone(), i.version)).collect()
+    };
+    assert_eq!(of(&found), of(&given));
+    assert_eq!(found.relationships, given.relationships);
+    // The faces and edges of a body read back have ids of their own; the second file compares
+    // those by what they are.
+    for (f, g) in found.identifiers.iter().zip(&given.identifiers) {
+        match (f.on[0], g.on[0]) {
+            (Stands::Item { part: p, on: a }, Stands::Item { part: q, on: b }) => {
+                assert_eq!((p, a.body), (q, b.body));
+            }
+            (a, b) => assert_eq!(a, b),
+        }
+    }
+    let again = ex(&write_with(&back, found));
+    assert_eq!(differences(&first, &again), Vec::<String>::new());
 }

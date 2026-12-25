@@ -378,6 +378,19 @@ impl IdCause {
         ErrorKind::Refused
     }
 
+    /// The same of the part `to`.
+    pub(super) fn of_part(self, to: usize) -> Self {
+        match self {
+            Self::Vertex { on, .. } => Self::Vertex { part: to, on },
+            Self::Centre { on, .. } => Self::Centre { part: to, on },
+            Self::NotWritten { target } => Self::NotWritten {
+                target: target.of_part(to),
+            },
+            Self::RecordLeftOut { record, .. } => Self::RecordLeftOut { part: to, record },
+            cause => cause,
+        }
+    }
+
     /// The stable name of the cause.
     #[must_use]
     pub const fn name(&self) -> &'static str {
