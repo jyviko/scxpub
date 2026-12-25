@@ -149,7 +149,9 @@ impl scx_brep::Located for DeleteRefusal {
             | Self::IncompleteChain { face }
             | Self::BadReach { face }
             | Self::Disconnected { face } => face.loci(),
-            Self::GapDoesNotClose { faces, .. } | Self::LoopNotPlanar { faces } => faces.loci(),
+            Self::GapDoesNotClose { faces, .. }
+            | Self::LoopNotPlanar { faces }
+            | Self::LeavesUnderside { faces } => faces.loci(),
             Self::InsufficientReach { faces, supports } => [faces.loci(), supports.loci()].concat(),
             Self::LoopDoesNotSplit { edge }
             | Self::NotALoopEdge { edge }
@@ -185,6 +187,7 @@ impl scx_brep::Located for DeleteUnsupported {
 mod tests;
 mod tips;
 mod touched_rim;
+mod underside;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +326,13 @@ pub enum DeleteRefusal {
         face: FaceId,
         /// The deleted face that ends in it.
         by: FaceId,
+    },
+    /// The deleted faces hang over the edge of a face they stand on, and their underside is not
+    /// among them: it lies in that face's plane and faces the other way, so nothing bounds it
+    /// once they are gone. Delete these faces too.
+    LeavesUnderside {
+        /// The undersides, ascending.
+        faces: Vec<FaceId>,
     },
 }
 
@@ -524,16 +534,20 @@ pub fn delete_faces_within(
     reach: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_facing(
-        body,
-        faces,
-        reach,
-        true,
-        (Rebuild::Extend, &[]),
-        (Facing::Out, Distances::Shorter),
-        cx,
-    )
-    .map(|(done, _)| done)
+    let mut budget = cx.budget();
+    let made = cx.metered(&mut budget, |cx| {
+        delete_facing(
+            body,
+            faces,
+            reach,
+            true,
+            (Rebuild::Extend, &[]),
+            (Facing::Out, Distances::Shorter),
+            cx,
+        )
+    });
+    made.map(|(done, _)| done)
+        .map_err(|e| underside::named(body, faces, e, &mut budget, cx.stop))
 }
 
 /// [`delete_faces_within`] with the gap closed as `rebuild` says: each gap cycle holding an
@@ -8802,6 +8816,14 @@ fn fuse_pair(
         if !one_surface(work, a.face, c.face)? {
             continue;
         }
+        // The underside of a post across the pair, in their plane and facing the other way: its
+        // new edge would lie on its old one, and the face would be nothing.
+        if [b, d]
+            .iter()
+            .any(|r| underside::back_to_back(body, r.face, a.face, work.tol))
+        {
+            continue;
+        }
         let (sb, sd) = (nth(spokes, t)?, nth(spokes, t + 2)?);
         let eb = straight(work, sb.0, &sb.1, a.junction, b.junction)?;
         let ed = straight(work, sd.0, &sd.1, c.junction, d.junction)?;
@@ -11153,6 +11175,23 @@ fn apply(
                 Ok(_) | Err(scx_brep::Refusal::Left(_) | scx_brep::Refusal::NotACandidate) => {}
                 Err(scx_brep::Refusal::Absent(e)) => return Err(LocalDefect::Absent(e).into()),
                 Err(_) => return Err(LocalDefect::Boundary.into()),
+            }
+        }
+    }
+    // A face fused with itself across a run of several edges (a hole the deleted post stood
+    // half over, its foot turning a corner on the way to the rim) holds that run as a cut. The
+    // heal takes out a cut of one edge.
+    if plan.kept.len() > 1 {
+        let cut = draft.take_out_slits(plan.kept.iter().copied(), cx.doc.resolution().zone());
+        let ends: BTreeSet<VertexId> = cut
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+            .collect();
+        // The corners of the run stand on nothing now.
+        for v in ends {
+            if !draft.edges().any(|e| e.geometry().ends.contains(&v)) {
+                draft.remove_vertex(v);
             }
         }
     }

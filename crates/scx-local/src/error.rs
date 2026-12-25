@@ -742,6 +742,10 @@ impl fmt::Display for DeleteRefusal {
                 "a deleted round ends in the corner of a round made after it, which could not \
                  be rebuilt for a sharp edge; take off the later round first"
             }
+            Self::LeavesUnderside { .. } => {
+                "the faces hang over the edge of a face and their underside is not among them; \
+                 delete the underside too"
+            }
         })
     }
 }

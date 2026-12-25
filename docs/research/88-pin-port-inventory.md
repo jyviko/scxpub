@@ -166340,3 +166340,22 @@ Bodies of the pin's chamfer cures built from plain values and asked of scx first
   `..._doubles_back_under_control_lines_that_do_not_is_flagged` (both axes), `..._with_a_point_at_both_ends_is_asked_of_the_line_between`.
   `scx-nurbs-surface fold::regular::tests::a_side_a_rounding_off_one_point_is_not_certified_as_one` (both ends, both directions).
 - sampled: none new (the verdict stays `SurfaceHealth`). retries: none. slow-downs: on a net test 5 flags, the pole factors once more; beside a point the forms are of one or two degrees more; not measured.
+## PF9090 as built (2026-12-25): a post at the rim of its face, or past it, deleted (PR #535)
+
+- **What was missing.** Most of these posts already closed locally. Two planes across a gap were mated along their line only where one of them grew and the other shrank; a post over the rim grows both,
+  and went to the extended rebuild, which refused it (`NotEnclosed`).
+- **Now** (`delete/lens.rs`, `two_planes`): two planes have one line in common, both junctions lie on it, so nothing else can close the gap, and that line is taken whichever way the runs turn. Decided from
+  the two surfaces before anything is tried. The pin's planar heal does the same (`kernel-solidcore` `delete_face.rs`, `heal`: a straight edge between the moved corners).
+- **The underside** (`delete/underside.rs`). A post over the rim has a face in the plane it stands on, looking down. Picked, it goes. Not picked, the deletion is refused as
+  `DeleteRefusal::LeavesUnderside`, which names it, in place of the neighbour count. The pin refuses it too, and names the face where only one face is left beside it (`open_gap_with_faces_to_add`); its
+  `delete_faces_grown` adds that face to the pick and says so. PR #535 took the underside along unasked.
+  Read only round the gap that failed: the piece of the picks the refusal names, or the cycle through its vertex, one cycle at a time; not told, the refusal stays as it was. So of two posts
+  refused in one deletion the first is named, and a wall picked on another body names nothing there. Two faces are back to back where all of the one, over its box, lies within the
+  allowance of the other's plane; both ends of a tilted half-disc's diameter can lie in it with the arc far off.
+- **A post across the whole face without its undersides** fused the two halves of the face through them: `LoopOrientation` upright, and on a turned body a result whose face had no box. The fuse now passes by a
+  side that is back to back with the pair, and the deletion is refused as above.
+- **A post half over a hole** left the run of its foot from the hole to the rim as a cut in the healed face (two `Slit` findings, the volume right). `Draft::take_out_slits` takes it out.
+- **Not taken from PR #535**: a second route, a split and a subtraction, for the gaps the local heal refused. No case of the table needs it.
+- **Left.** A net that is flat is not read as a plane here, with recognition of nets on or off, so a post at the rim of two nets stays refused.
+- **Tests**: scx-local `delete_at_rim`, scx-offset `direct::heal_posts_at_the_stock_rim_keeps_the_other_posts` (voki6).
+

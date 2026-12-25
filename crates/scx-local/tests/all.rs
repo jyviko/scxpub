@@ -9,6 +9,7 @@ mod common;
 mod defeature;
 mod delete;
 mod delete_across_seam;
+mod delete_at_rim;
 mod delete_cross_bore;
 mod delete_crossed_spoke;
 mod delete_gaps;

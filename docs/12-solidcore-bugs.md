@@ -411,6 +411,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
 - [`tube-chamfers-both-off-refused`](#tube-chamfers-both-off-refused): both chamfers of a tube's top picked for Delete Face are refused, though without them the plain tube is left.
+- [`post-past-a-round-wall-not-deleted`](#post-past-a-round-wall-not-deleted): Delete Face refuses a post over the edge of a disc, or half over a hole, because a neighbour is a cylinder; scx heals it.
 - [`hole-wall-alone-takes-its-floor`](#hole-wall-alone-takes-its-floor): SolidCraft deletes a chamfered blind hole's floor with its wall when only the wall was picked; scx keeps the floor.
 
 **Suspected**
@@ -3875,6 +3876,15 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - SolidCraft (as at the pin 6fc7c8262c, read from its own tests `a_drafted_or_turned_floor_through_the_underside_is_refused`, `a_floor_turned_or_drafted_past_a_bore_or_past_a_hollow_is_refused` and `a_floor_moved_past_a_slot_or_onto_the_underside_past_a_bore_is_refused`): refuses, as its swept space is a straight prism only.
 - scx (PF7149): the volumes above to 1e-9, Full clean.
 - Row: none (scx differs on purpose). Evidence: scx-local `tests/sc_b36_through.rs`. Seen: pin 6fc7c8262c.
+
+### `post-past-a-round-wall-not-deleted`
+
+**A post that hangs over the rim of a disc, or stands half over a hole, deleted with its underside: SolidCraft refuses it because a neighbour is a cylinder, scx heals it.**
+- Input: a disc of radius 10, 10 high, with a block 4 x 4 x 3 on its top from 8 to 12 off the axis; and a cube of 20 with a hole of radius 1.5 at (5, 2) and a block from (5, 0) to (12, 4), 3 high, on its top. Every face of the block picked.
+- Truth: the disc, 1000 pi, and the drilled cube, 8000 - 45 pi.
+- SolidCraft (`delete_faces`, upright and turned): "healing this selection requires planar neighbours to close the gap". It heals the block that reaches down the disc's wall as well.
+- scx: both at the truth, Full clean.
+- Row: none. Evidence: scx-local `tests/delete_at_rim.rs`. Seen: pin d917cbe37f.
 
 ### `hole-wall-alone-takes-its-floor`
 
