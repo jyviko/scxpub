@@ -465,7 +465,18 @@
 //! wider), unless no common point lies in such a strip at all: past the inner
 //! disc each face lies between its trims, so where the sectors of the trims' own directions
 //! ([`Rims::clear`]) share no bin with the cone (outside the shared edges' cones, which then
-//! hold no other trim) the bound stays as it is. A face's other edges lie past the ball, but
+//! hold no other trim) no strip counts. Those sectors are read past a disc of their own
+//! ([`Rims::disc`]): a common point's direction from `V'` past the inner disc is in the cone,
+//! so by the mean value theorem from `V'` its height changes by at most the gradient's part
+//! along the cone's directions, `g`, and one within `x` of `V'` lies within
+//! `x sqrt(1 + g^2)` of `V`, and `V`'s height bound. Two steep faces leaning opposite ways
+//! from the plane meet along a line that hardly rises, and there that disc is far wider than
+//! the inner one, whose bound takes the whole slope (the breakout of a leaning ring's hole,
+//! row `PF8397`: slopes of 20, an inner disc of 4.8e-7). Where the two planes come
+//! near parallel the gradients, and with them the cone, are read ever wider, and the disc
+//! falls back to the inner one. By the same step the face from `V'` toward a common point of
+//! the ball keeps within `r sqrt(1 + g^2)` of `V`, so a piece of a trim past that bounds none of
+//! them, though on a steep face it may lie over `V'`. A face's other edges lie past the ball, but
 //! the strip beside one may reach into it: there the ball's bound takes its `t (1 + s)` too,
 //! or, past the allowance, the ball stops short of the strip ([`Rims::beside_far`]). A face
 //! read by its pole factor has no convex domain, and `p` is bounded there by its height:
@@ -2767,8 +2778,8 @@ fn edge_ball(
         })?;
         let (r, far) = rims.beside_far(slopes, r, &m)?;
         let band = band.max(far);
-        if *clear.get_or_init(|| rims.clear(&ca, (&own, &slots), &m)) {
-            return Some((r, band));
+        if let Some(b) = *clear.get_or_init(|| rims.clear(&ca, (&own, &slots), &m)) {
+            return Some((r, band.max(b)));
         }
         Some((r, band.max(rims.bound(&slots, slopes, &m)?)))
     };
@@ -2946,6 +2957,42 @@ fn sector([(o0, ol), (i0, il)]: [(f64, f64); 2], ccw: bool) -> Option<Dirs> {
     Some(s)
 }
 
+/// How far from `V'` a point of a graph with the gradient `(gx, gy)` over the plane, in the
+/// directions `cone`, may lie in the plane to be within `room` of the graph's point over `V'`
+/// (module doc, "A face ends at its trims"): the wider the cone, the less.
+fn disc_along((gx, gy): (Ivl, Ivl), room: f64, cone: &Dirs) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let step = core::f64::consts::TAU / BINS as f64;
+    let mut along = 0.0_f64;
+    for (i, _) in cone.0.iter().enumerate().filter(|(_, x)| **x) {
+        #[allow(clippy::cast_precision_loss)]
+        let t0 = i as f64 * step;
+        let (c, s) = cos_sin(t0, t0 + step);
+        along = along.max((gx * c + gy * s).mag());
+    }
+    room * (1.0 - 32.0 * f64::EPSILON) / (1.0 + along * along).sqrt()
+}
+
+/// [`disc_along`] with the room `allowed` leaves past the graph's height `lift` over `V'` and
+/// the vertex's `gap`, rounded down.
+fn disc_at((grad, lift): ((Ivl, Ivl), f64), allowed: f64, gap: f64, cone: &Dirs) -> f64 {
+    disc_along(
+        grad,
+        allowed * (1.0 - 32.0 * f64::EPSILON) - lift - gap,
+        cone,
+    )
+}
+
+/// A bound on the height over `V'` of a face sloping at most `steep` (`sqrt(1 + |grad h|^2)`)
+/// from its own point at `foot`: `steep` times how far that point lies from `v`, by its
+/// enclosure. `s.point(foot)` is rounded, and far from the origin it may be `v` itself where
+/// the face passes beside it. `None` where the point has no enclosure.
+fn foot_lift(s: &Surface, foot: Point2, v: Point3, steep: f64) -> Option<f64> {
+    let far = (s.box_over(Extent2d::from_point(foot)?)?).max_distance_to_point(v);
+    let lift = steep * far * (1.0 + 16.0 * f64::EPSILON);
+    lift.is_finite().then_some(lift)
+}
+
 /// The two faces' boundaries at the vertex as their trims run, for the points of a face between
 /// an unshared edge and its trim (module doc, "A face ends at its trims").
 struct Rims<'a> {
@@ -2962,6 +3009,8 @@ struct Rims<'a> {
     far: Vec<(usize, scx_brep::Use<'a>)>,
     /// Which way round each face's sector is swept ([`sector`]).
     ccw: [bool; 2],
+    /// Each face's height gradient over the plane, enclosed, and a bound on its height at `V'`.
+    heights: [((Ivl, Ivl), f64); 2],
     /// The plane's axes.
     axes: [Vec3; 2],
     /// The body's zone, in mm.
@@ -3021,7 +3070,8 @@ impl<'a> Rims<'a> {
     }
 
     /// An arc holding the directions from `V'`, in the plane, of every point of face `k`'s trims
-    /// along [`Rims::uses`] at least `m.inner` and at most `m.r` from it: the hull of their
+    /// along [`Rims::uses`] at least `m.inner` and at most `m.r` from it, and within
+    /// `away` of the vertex in space: the hull of their
     /// pieces' boxes', each piece halved until its box is seen within [`TRIM_DEGREES`].
     // perf: a pcurve's box and its image's box per piece, where a strip is asked for only.
     fn trim_arc(
@@ -3029,6 +3079,7 @@ impl<'a> Rims<'a> {
         k: usize,
         x: scx_brep::Use<'a>,
         out: bool,
+        away: f64,
         m: &Reach<'_>,
     ) -> Option<(f64, f64)> {
         let s = self.surfaces.get(k)?;
@@ -3044,9 +3095,20 @@ impl<'a> Rims<'a> {
                 left = left.checked_sub(1)?;
                 let p = pc.enclose_over(a, b);
                 // A piece too long to enclose is halved as one seen too wide.
-                let at = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
-                    .and_then(|uv| plane_of(s, uv, m.v, self.axes));
-                if let Some(at) = at {
+                let image = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
+                    .and_then(|uv| s.box_over(uv));
+                // On a face steep over the plane a piece far off may lie over the vertex.
+                if let Some(b) = &image
+                    && let near = [
+                        Ivl::new(b.x_min(), b.x_max()),
+                        Ivl::new(b.y_min(), b.y_max()),
+                        Ivl::new(b.z_min(), b.z_max()),
+                    ]
+                    && box_lower(m.v, &near) > away
+                {
+                    continue;
+                }
+                if let Some(at) = image.and_then(|b| plane_box(b, m.v, self.axes)) {
                     let (px, py) = (
                         Ivl::new(at.x_min(), at.x_max()),
                         Ivl::new(at.y_min(), at.y_max()),
@@ -3078,23 +3140,52 @@ impl<'a> Rims<'a> {
         arc
     }
 
-    /// Whether no direction of `cone` lies between both faces' trims, but beside the shared
-    /// edges (their cones `own`, and their slots in the two faces' first passes): then no
-    /// common point past the inner disc lies between an unshared edge and its trim. `false`
-    /// where a trim is not read, or a gap piece leaves the inner disc.
-    fn clear(&self, cone: &Dirs, (own, slots): (&Dirs, &[[usize; 2]]), m: &Reach<'_>) -> bool {
+    /// The radius about `V'`, at least the inner disc's, within which a common point in the
+    /// directions `cone` lies within the allowance of the vertex, and the bound there.
+    fn disc(&self, cone: &Dirs, m: &Reach<'_>) -> (f64, f64) {
+        let mut best = (m.inner, m.in_bound);
+        for (&(grad, lift), region) in self.heights.iter().zip(&m.pole_regions) {
+            // No segment from `V'` is over a pole face's region for certain.
+            let x = disc_at((grad, lift), m.allowed, m.gap, cone);
+            if region.is_none() && x > best.0 {
+                best = (x, m.allowed);
+            }
+        }
+        best
+    }
+
+    /// The bound on the common points about the vertex ([`Rims::disc`]) where past that disc no
+    /// direction of `cone` lies between both faces' trims, but beside the shared edges (their
+    /// cones `own`, and their slots in the two faces' first passes): then no common point past
+    /// the disc lies between an unshared edge and its trim. `None` where one may, a trim is not
+    /// read, or a gap piece leaves the disc.
+    fn clear(
+        &self,
+        cone: &Dirs,
+        (own, slots): (&Dirs, &[[usize; 2]]),
+        m: &Reach<'_>,
+    ) -> Option<f64> {
+        let (inner, disc) = self.disc(cone, m);
+        let m = &Reach { inner, ..*m };
         let read = || -> Option<bool> {
             let mut beside = own.clone();
             let mut unshared = Dirs::none();
             let mut whole = [Dirs::none(), Dirs::none()];
             for (k, (ways, jumps)) in self.ways.iter().zip(&self.jumps).enumerate() {
+                // The face from `V'` toward a common point of the ball lies this near `V`
+                // (module doc, "A face ends at its trims").
+                let &(grad, lift) = self.heights.get(k)?;
+                let away = match m.pole_regions.get(k)? {
+                    Some(_) => f64::INFINITY,
+                    None => (m.r / disc_along(grad, 1.0, cone) + lift) * (1.0 + 4.0 * f64::EPSILON),
+                };
                 for (i, (&(w, u), j)) in ways.iter().zip(jumps).enumerate() {
                     if j.is_some_and(|j| j.reach(m.v) >= m.inner) {
                         return None;
                     }
                     let arcs = [
-                        self.trim_arc(k, w, true, m)?,
-                        self.trim_arc(k, u, false, m)?,
+                        self.trim_arc(k, w, true, away, m)?,
+                        self.trim_arc(k, u, false, away, m)?,
                     ];
                     whole.get_mut(k)?.join(&sector(arcs, *self.ccw.get(k)?)?);
                     for (slot, (from, len)) in arcs.into_iter().enumerate() {
@@ -3109,7 +3200,7 @@ impl<'a> Rims<'a> {
             let [a, b] = &whole;
             Some(!cone.meets_outside(a, b, &beside) && !beside.meets(&unshared, &unshared))
         };
-        read().unwrap_or(false)
+        read()?.then_some(disc)
     }
 
     /// The bound on how far a point of either face between an unshared edge and its trim lies
@@ -3794,6 +3885,9 @@ pub(super) fn local(
         // The height over a planar point is within sqrt(1 + |grad h|^2) of the distance
         // along the normal.
         let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
+        let Some(lift) = foot_lift(s, foot, v, steep) else {
+            return Local::Open;
+        };
         if let (Some(c), Some(g), Some(l), Some(x)) = (
             ccw.get_mut(k),
             grads.get_mut(k),
@@ -3803,7 +3897,7 @@ pub(super) fn local(
             *x = steep;
             *c = up;
             *g = (gx, gy);
-            *l = steep * (s.point(foot) - v).length();
+            *l = lift;
         }
     }
     // Each face's trims at the vertex, the pass the ball is proved on first.
@@ -3831,6 +3925,7 @@ pub(super) fn local(
             jumps,
             far,
             ccw,
+            heights: [(grads[0], lifts[0]), (grads[1], lifts[1])],
             axes: [e1, e2],
             zone: body.resolution().zone().mm(),
         }
@@ -4015,7 +4110,7 @@ pub(super) fn local(
             // Both faces graphs over convex domains holding `V'` and every zero in the ball:
             // the segment from `V'` to a zero lies over both, and `|D(V')|` is within the two
             // lifts.
-            e = e.max((lifts[0] + lifts[1]) / least);
+            e = e.max((lifts[0] + lifts[1]) / least * (1.0 + 16.0 * f64::EPSILON));
         }
         false
     } else {
@@ -4213,11 +4308,8 @@ pub(super) fn local(
     } else if ca.meets(&sec_a, &sec_b) {
         None
     } else {
-        let near = if rims.clear(&ca, (&Dirs::none(), &[]), &reach) {
-            Some(0.0)
-        } else {
-            rims.bound(&[], slopes, &reach)
-        };
+        let near = (rims.clear(&ca, (&Dirs::none(), &[]), &reach))
+            .or_else(|| rims.bound(&[], slopes, &reach));
         near.and_then(|b| {
             let (r, far) = rims.beside_far(slopes, r, &reach)?;
             Some((r, b.max(far)))

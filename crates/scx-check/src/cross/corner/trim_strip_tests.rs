@@ -309,3 +309,64 @@ fn a_common_line_in_a_sliver_whose_edges_changed_sides_is_within_the_bound_state
         }
     }
 }
+
+/// A plane rising `g` for 1 along y, read along directions `half` degrees either side of the x
+/// axis, where another falling as steeply meets it: no point of it over the disc read there is
+/// past the room, and the disc is as wide as the steepest of those directions lets it be. Read
+/// in every direction, as where two faces come near parallel and their line is not determined,
+/// it is no wider than the whole slope allows.
+#[test]
+fn a_disc_along_a_steep_faces_common_line_narrows_as_the_line_is_less_determined() {
+    let room = 1e-5;
+    for g in [0.5, 20.0, 2000.0] {
+        let mut last = f64::INFINITY;
+        for half in [0.1_f64, 1.0, 5.0, 30.0, 90.0] {
+            let half = half.to_radians();
+            let mut cone = Dirs::none();
+            cone.arc(-half, 2.0 * half);
+            cone.arc(core::f64::consts::PI - half, 2.0 * half);
+            let r = disc_along((Ivl::from(0.0), Ivl::from(g)), room, &cone);
+            let away = |turn: f64| r * fmath::hypot(1.0, g * fmath::sin(turn));
+            assert!(away(half) <= room && r <= last, "{g} {half}: {r:e}");
+            // A bin is a quarter of a degree, and a cone is read to the bins past its ends.
+            assert!(
+                away(half + 0.6_f64.to_radians()) >= 0.999 * room,
+                "{g} {half}: {r:e}"
+            );
+            last = r;
+        }
+        let whole = room / fmath::hypot(1.0, g);
+        assert!(
+            (last / whole - 1.0).abs() < 1e-3,
+            "{g}: {last:e}, {whole:e}"
+        );
+    }
+}
+
+/// Two planes leaning 1 for 8 either way beside `(0, 0, 2^31)`: their rounded points at the feet
+/// are that vertex, and their common line runs along x above it by less than half the spacing of
+/// numbers there. A disc about the vertex holds none of that line past the allowance.
+#[test]
+fn a_disc_far_from_the_origin_counts_what_the_feet_are_rounded_by() {
+    let (allowed, step) = (1e-5, 1.0 / 524_288.0);
+    let v = Point3::new(0.0, 0.0, 2_147_483_648.0);
+    let root = 65.0_f64.sqrt();
+    let mut cone = Dirs::none();
+    let half = 0.5_f64.to_radians();
+    cone.arc(-half, 2.0 * half);
+    cone.arc(core::f64::consts::PI - half, 2.0 * half);
+    for side in [1.0, -1.0] {
+        let (x, z) = (Vec3::X, Vec3::new(0.0, -side / root, 8.0 / root));
+        let foot = Point2::new(0.0, side * step);
+        let along = Frame::from_axes(v, x, z).unwrap().y().y * foot.y;
+        let origin = Point3::new(0.0, -along, v.z);
+        let surface = Surface::Plane(Plane::new(Frame::from_axes(origin, x, z).unwrap()));
+        assert_eq!(surface.point(foot), v);
+        let lift = foot_lift(&surface, foot, v, root / 8.0).unwrap();
+        let above = step / root;
+        assert!(lift >= above, "{lift:e}, {above:e} above the vertex");
+        let grad = (Ivl::from(0.0), Ivl::from(side / 8.0));
+        let r = disc_at((grad, lift), allowed, 0.0, &cone);
+        assert!(fmath::hypot(r, above) <= allowed, "{r:e}");
+    }
+}
