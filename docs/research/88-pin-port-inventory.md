@@ -162219,7 +162219,6 @@ moved face cut it, or the gap did not close. The body was the exact plain cut, b
   it too, whatever the promotion setting.
 
 sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also reached under a turn. retries: none.
-||||||| parent of 40405cee09 (PF8515: an edge the fitting writer leaves off its face past its reach records the gap)
 ## PF8515 as built (2026-12-24): an edge left off its face by a rounding past the resolution records it
 
 - **Case.** A plug beside a leaning wall, the gap exactly the resolution: slope 1.005 with a shorter plug; slope 10 with a shorter one, a step, a corner; both
