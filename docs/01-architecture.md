@@ -415,7 +415,8 @@ file resolves to. An application that links the libraries has its own lock file,
 more features of the same crates; nothing here binds it.
 
 The benchmark, difftest, tool and lab crates keep their own lists by role. They ship with nothing,
-so what those crates pull in is not listed.
+so what those crates pull in is not listed. The fuzz targets (`scx-fuzz`) have no list: they use the
+libraries alone.
 
 The change that adds a line answers these in its description, for the crate and for each crate it
 pulls in:

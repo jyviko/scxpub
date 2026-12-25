@@ -191,6 +191,8 @@ count of cells filled, as reported by the test harness's own `FaceCell` wrappers
     corpora, the work gate of section 7.
   - **Nightly:** property tests with thousands of cases from the same generators, random operation
     sequences, fuzzing, full audit of every certificate, coverage.
+    Fuzzing of the file readers is `crates/scx-fuzz` (its README.md), run by
+    `.github/workflows/fuzz.yml` on a schedule only.
 - **Fixtures built in code** by `scx-testkit`, not read from large files, and shared: a finished body is
   immutable, so one can be built once and used by many tests. Corpus data is permissive-licence only.
 
