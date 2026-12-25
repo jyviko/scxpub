@@ -4800,11 +4800,12 @@ fn apart_across_meridian(
         + t.y_min().abs().max(t.y_max().abs());
     let margin = reach + 64. * f64::EPSILON * size;
     let (u0, u1) = (t.x_min(), t.x_max());
-    if !(u1 - u0 <= 1.) {
+    let turns = u1 - u0;
+    if turns > 1. || turns.is_nan() {
         return Ok(false);
     }
-    let mid = u0 + 0.5 * (u1 - u0);
-    let parts: &[(f64, f64)] = if u1 - u0 > 0.5 {
+    let mid = u0 + 0.5 * turns;
+    let parts: &[(f64, f64)] = if turns > 0.5 {
         &[(u0, mid), (mid, u1)]
     } else {
         &[(u0, u1)]
