@@ -1384,6 +1384,17 @@ struct SeedRec {
     /// On the very edge the curve leaves by there ([`March::at_edge`]).
     end: bool,
     used: bool,
+    /// Used by no walk, but set aside beside a crossing node a branch ended at
+    /// ([`reaches_found_end`]): a walk that comes to it all the same shows it on a curve of its
+    /// own, and takes it (row PF8658).
+    aside: bool,
+}
+
+impl SeedRec {
+    /// Whether an arc the march has made holds the seed: a walk that meets it is on that arc.
+    const fn taken(&self) -> bool {
+        self.used && !self.aside
+    }
 }
 
 /// A node the survey proved: the four directions its branches leave along.
@@ -1913,6 +1924,7 @@ pub(crate) fn search(
             rim,
             end,
             used: at_touch || walked,
+            aside: false,
         });
     }
     let mut by_x: Vec<usize> = (0..m.seeds.len()).collect();
@@ -2056,7 +2068,9 @@ pub(crate) fn search(
             _ => None,
         });
         if !lost.contains(&point) && reaches_found_end(m.tol, point, normals, reached) {
-            m.found_curve_end = true;
+            if let Some(s) = m.seeds.get_mut(i) {
+                s.aside = true;
+            }
             continue;
         }
         if s_rim && matches!(m.inward(&st, point)?, Way::Along) {
@@ -2082,6 +2096,8 @@ pub(crate) fn search(
             runs.extend(join(bwd, fwd));
         }
     }
+    // A walk from another seed may have come to one set aside, and no debt is left for it.
+    m.found_curve_end |= m.seeds.iter().any(|s| s.aside);
     if let Err(e) = m.tie(runs.get_mut(old_runs..).unwrap_or_default()) {
         return Err(m.still_owing(e));
     }
@@ -2781,6 +2797,7 @@ impl March<'_, '_> {
     fn use_seed(&mut self, i: usize) {
         if let Some(s) = self.seeds.get_mut(i) {
             s.used = true;
+            s.aside = false;
         }
     }
 
@@ -4728,7 +4745,7 @@ impl March<'_, '_> {
             if self.owns(t, s.point) || (s.point - st.p).length() <= NEAR * self.tol {
                 continue;
             }
-            if s.used {
+            if s.taken() {
                 return Err(stalled(s.point, (t.point - st.p).length()));
             }
             self.use_seed(i);
@@ -5024,7 +5041,7 @@ impl March<'_, '_> {
                 for (a, fa, b, fb) in [(&st, &fr, &q, &qfr), (&q, &qfr, &far, &ffr)] {
                     for (_, i) in self.seeds_on(a, fa, b, fb, sign) {
                         let Some(s) = self.seeds.get(i) else { continue };
-                        if s.used {
+                        if s.taken() {
                             return Err(stalled(s.point, bound));
                         }
                         self.use_seed(i);
@@ -5219,7 +5236,7 @@ impl March<'_, '_> {
             // The seeds on the span, in order.
             for (_, i) in self.seeds_on(&st, &fr, &next, &nfr, sign) {
                 let Some(s) = self.seeds.get(i) else { continue };
-                if s.used {
+                if s.taken() {
                     // The seed this chord starts at (met by the last chord, or the start).
                     if (s.point - st.p).length() <= NEAR * self.tol {
                         continue;
@@ -5372,7 +5389,7 @@ impl March<'_, '_> {
                     // (the seed within `NEAR` coincidences of the chord, the step's end short
                     // of the rim) is this walk's own: the exit at it ends the arc there
                     // (row PF2811: a ridge mitre's ask stalled 3e-5 short of its corner seed).
-                    if s.used && !self.met.contains(&i) {
+                    if s.taken() && !self.met.contains(&i) {
                         return Err(stalled(s.point, h));
                     }
                     self.use_seed(i);
@@ -5645,7 +5662,7 @@ impl March<'_, '_> {
         let sin = t.cross(rim).length() / (rl * tl);
         let mut best: Option<(f64, usize)> = None;
         for (i, s) in self.seeds.iter().enumerate() {
-            if s.used || s.rim.is_none() {
+            if s.taken() || s.rim.is_none() {
                 continue;
             }
             let d = s.point - e.p;
@@ -8287,6 +8304,7 @@ mod node_tests {
                         rim: Some(rim),
                         end: true,
                         used: false,
+                        aside: false,
                     }
                 });
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -8683,6 +8701,7 @@ mod node_tests {
                             rim: Some(if swap { Rim::B } else { Rim::A }),
                             end: true,
                             used: false,
+                            aside: false,
                         });
                         m.by_x = vec![0];
                     }
