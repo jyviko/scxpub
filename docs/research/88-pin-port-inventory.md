@@ -161570,4 +161570,4 @@ at 25 degrees, chamfers 8, rounds 1, the body came out 31.952110 mm3 larger than
   move a corner from one to the other. With rounds 0.5 and a chamfer 0.3 on a square corner that patch is about 0.0047 mm3 off the body in passes; at large chamfers it is far off (PF8825, open).
 - **Kept as they were.** A setback asked at the corner, by style or distance; a round of a law; a corner of both convexities; one chamfer, one round and a sharp edge (refused, `ViaSetback`).
 - **Truth.** The length of each line along the corner edge from the wide face to the nearest of the narrow face and the chamfers, over the section between the ball's cylinder and the walls: a quadrature with no kernel in it.
-- Tests: `round_on_bevel`. sampled: none added. retries: none. slow-downs: two passes in place of one at these corners only.
+- Tests: `round_on_bevel`. sampled: none added. retries: none. slow-downs: none; the two passes take 3.0 to 3.9 ms where the fill took 33.9 to 35.2 (four corners, CI's test build, best of 15).

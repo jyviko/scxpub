@@ -12715,7 +12715,6 @@ fn saddle_first(
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
     // the chamfers a round runs into first, then the round on what they leave (row PF8759)
-    // perf: two passes where the one call built a patch: that patch was another solid
     let bevels = corner::bevel_rim::bevel_rim(body, plan, asks, opts)
         .map_err(|vertex| InsertError::MixedOrder { vertex })?;
     if let Some(bevels) = bevels {
