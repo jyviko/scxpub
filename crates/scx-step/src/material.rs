@@ -129,7 +129,9 @@ pub struct OnOccurrence {
 /// Many aspects may share one long list of solids. So the lists of all aspects together are read
 /// up to four items for each entity of the file; the material of an aspect whose list goes past
 /// that is not given. Nor is a name of more than 4,096 bytes: [`Stated::name_too_long`] says so, the
-/// density beside it is given, and the part takes nothing from a product.
+/// density beside it is given, and the part takes nothing from a product. Where it is the
+/// product's material whose name is too long, a part with no name of its own is given the
+/// product's label or id in its place, and a part with one takes nothing from there.
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
     let all = ex.in_id_order();
@@ -147,9 +149,8 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
     let mut names: BTreeMap<u64, (Option<&str>, bool)> = BTreeMap::new();
     for (&part, &material) in &made_from.parts {
         let own = of_parts.get(&material).and_then(|&at| stated.get(at));
-        // The product's name is one of the same material as a name of its own that is too long.
         let mut name = own.and_then(|s| s.name.clone());
-        let mut name_too_long = own.is_some_and(|s| s.name_too_long);
+        let mut source_too_long = own.is_some_and(|s| s.name_too_long);
         if name.is_none()
             && let Some(product) = product(ex, material)
         {
@@ -157,15 +158,17 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
                 .entry(product)
                 .or_insert_with(|| product_name(ex, product));
             name = given.map(str::to_owned);
-            name_too_long |= too_long;
+            source_too_long |= too_long;
         }
-        name_too_long &= name.is_none();
+        // The product's label or id is then there to show, and is not the material's name.
+        let name_too_long = source_too_long && name.is_none();
         let density = own.and_then(|s| s.density);
         match of_parts.get(&part).and_then(|&at| stated.get_mut(at)) {
             // For all that is known the part's own name is that of another material.
             Some(s) if s.name_too_long => {}
-            // Another material's density is not the part's.
-            Some(s) if s.name.is_none() || s.name == name => {
+            // Another material's density is not the part's, and a name that is too long is not the
+            // part's own, whatever its product is called.
+            Some(s) if s.name.is_none() || (!source_too_long && s.name == name) => {
                 s.name_too_long = s.name.is_none() && name_too_long;
                 s.name = s.name.take().or(name);
                 s.density = s.density.or(density);
@@ -320,7 +323,7 @@ fn product(ex: &Exchange, definition: u64) -> Option<u64> {
 }
 
 /// The name of `PRODUCT` `#product`, or its id where it has none or one past [`MAX_NAME`]; and
-/// whether either is past it.
+/// whether the first it has of the two is past it.
 fn product_name(ex: &Exchange, product: u64) -> (Option<&str>, bool) {
     let p = ex.get(product).and_then(|e| e.record("PRODUCT"));
     let text = |at: usize| {
@@ -331,7 +334,7 @@ fn product_name(ex: &Exchange, product: u64) -> (Option<&str>, bool) {
     };
     let texts = [text(1), text(0)];
     let mut given = texts.into_iter().flatten();
-    let too_long = given.clone().any(|t| t.len() > MAX_NAME);
+    let too_long = given.clone().next().is_some_and(|t| t.len() > MAX_NAME);
     (given.find(|t| t.len() <= MAX_NAME), too_long)
 }
 

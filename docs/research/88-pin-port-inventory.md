@@ -163472,6 +163472,8 @@ occurrence (maxwxyz). Research 74, "Materials that are products, and on one occu
 - A material's name of over 4,096 bytes is not given, where before it was. `Stated::name_too_long` and the same of `OnOccurrence` say that
   it is there, also where no density is; the density beside it is given, and a part with such a name takes nothing from a product. The
   writer writes the name whole: left out or cut, the body or occurrence would seem to have another material.
+- Where it is the source's name that is too long, a part without a name shows the product's label or id. A part with a name of its own takes
+  no density from there, also where that label or id is the same as its name: the source's own name is another one.
 - Ours on top: `products` lists nothing with a shape or in an assembly, so leaving out what it lists loses no body and no component.
 - Ours: a casting that is ranked before every material leaves the part without one; before, the material ranked after it was taken.
 - Ours: the attribute reader lists an occurrence's material as `Reason::Material`, as a part's, and returns it no second time.

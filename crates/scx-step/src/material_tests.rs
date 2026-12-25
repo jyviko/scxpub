@@ -810,6 +810,42 @@ fn a_products_name_stands_in_for_its_materials_that_is_too_long() {
     }
 }
 
+/// A product's label or id is not its material's name where that is too long: a part whose own
+/// name is the same as the label or the id does not take the density.
+#[test]
+fn fallback_same_label() {
+    let product = |label: &str, id: &str| {
+        let named = format!("'{id}','{label}'");
+        stock("Aluminium", "raw material").replace("'EN AW-6060','Aluminium'", &named)
+    };
+    let density = |stock: String, source: &str| {
+        let from = stock
+            + &made_from(90, 84, 1)
+            + &material(100, "#84", "", source, "7800.", "#60")
+            + KG_PER_M3
+            + &name_alone(200, "#12", "Aluminium");
+        let all = read(&part(&from));
+        let of_part = |s: &&Stated| s.target == Target::Definition(12);
+        let found = all.iter().find(of_part).expect("the part names a material");
+        assert_eq!(found.name.as_deref(), Some("Aluminium"));
+        assert!(!found.name_too_long);
+        found.density
+    };
+    let long = "x".repeat(4097);
+    for (label, id) in [("Aluminium", "EN AW-6060"), ("", "Aluminium")] {
+        for bytes in [4096, 4097] {
+            let source = format!("{:x<bytes$}", "Steel");
+            assert_eq!(density(product(label, id), &source), None, "{bytes}");
+        }
+        // With no name beside the density the label or the id is the material's name.
+        assert_eq!(density(product(label, id), ""), Some(7.8));
+    }
+    // A label that is too long is the name, not the id; an id beside a label that is not is no
+    // name.
+    assert_eq!(density(product(&long, "Aluminium"), ""), None);
+    assert_eq!(density(product("Aluminium", &long), ""), Some(7.8));
+}
+
 /// A name in a complex instance is the description or, where that is blank, the id, which is in the
 /// record of the supertype.
 #[test]

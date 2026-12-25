@@ -16462,7 +16462,8 @@ an import.
   casting, is ranked before every material, the part is made from that one and has no material from
   there. Only the next product is looked at, not what that is made from. What a property states of the
   part itself goes before it, also a name that is too long to give (`name_too_long`), and the product's
-  density is taken only with its name.
+  density is taken only with its name. Where that name is too long the product's label or id is shown
+  for a part without a name, and is never compared with a name the part has.
 - **Which product is a material.** `MAKE_FROM_USAGE_OPTION` also says that a part is made from a
   casting or a blank. So a product counts as a material only where a category says it (`raw material`
   and the seven stock materials of the composite practice), or where a part is made from it, a property
