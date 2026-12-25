@@ -655,15 +655,21 @@ fn a_crease_s_tight_turn_is_an_edge_of_its_own() {
 /// (ruling D70; as a straight distance on the tube, of radius 0.1, the last takes 1.5e-6 more), and
 /// take what of `a` lies under their chord. Integrated apart from the kernel, by columns over `x`
 /// and `y`, on 1600 stations by 64; half as many agree to 4e-5 of each.
-const SHORT_ARC: [(f64, f64); 2] = [(0.02, 5.23100e-5), (0.04468683, 3.122350e-4)];
+const SHORT_ARC: [(f64, f64); 3] = [
+    (0.01, 1.12153e-5),
+    (0.02, 5.23100e-5),
+    (0.04468683, 3.122350e-4),
+];
 
 /// Row `PF8817`: at lean 30.7 the round's crease on `a`'s end disc is two short arcs, meeting in
 /// the round's seam. Chamfered, they run on past their outer ends until they leave the part, held
 /// to their distance from the walls carried on, no farther than those are carried: before, the run
 /// there followed the fitted arcs' last cubics, up to 8e-4 off the walls, and took off 0.4 to 1.7
 /// per cent too much. The round is built in both modes. The fit the certified one gives the arc has
-/// a step in its curvature that shows on the chamfer from 0.04 up (the crease, its own row), so
-/// the larger size is read on the sampled one. From 0.055 a rail is still on the part where
+/// a span of 6.6e-5 whose curvature is 20.9 where the round and the disc cross with none: at 0.01 it
+/// turns the foot on the round by 0.40 degrees and the arc's curve is the chamfer's spine still, at
+/// 0.02 by 2.1 and at the largest by 54, and the spine is the curve the two faces meet in (before,
+/// the largest had a kink of 4.5 degrees). From 0.055 a rail is still on the part where
 /// the round's net, continued, ends: refused.
 #[test]
 fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
@@ -693,9 +699,9 @@ fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
         assert_eq!(edges.len(), 2, "the arc's two halves");
         let before = vol(&body);
         for (d, truth) in SHORT_ARC {
-            // each size on one body, the certified one under Prove alone
+            // every size on the certified round, the largest on the sampled one too
             let modes: &[Proofs] = match (built, d > 0.04) {
-                (Proofs::Prove, false) => &[Proofs::Prove],
+                (Proofs::Prove, _) => &[Proofs::Prove],
                 (Proofs::Sample, true) => &[Proofs::Prove, Proofs::Sample],
                 _ => continue,
             };
