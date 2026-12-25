@@ -2977,3 +2977,68 @@ fn a_net_that_closes_smoothly_is_not_grown_past_its_seam() {
     let g = scx_surface::grown_by(&open, n.domain(), 2.0);
     assert!(g.x_min() < n.domain().x_min() && g.x_max() > n.domain().x_max());
 }
+
+/// A box grown to hold what is within 2 of a face on a cylinder's net that closes and records no
+/// period holds what lies across the net's cut: the face ends a thousandth of a turn (0.063 round
+/// the radius of 10) from one end or the other, and a point as far on the other side of the cut, the net's
+/// other end, is within the margin. The box is the whole turn, its ends the net's own bit for bit,
+/// round `u` and, the net exchanged, round `v`; so it is for a net whose ends stand 1e-3 apart. A
+/// face the margin leaves clear of the cut keeps its own box, and a box past an end by a rounding is
+/// not cut back (row PF7739).
+#[test]
+fn a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period() {
+    let c = Cylinder::new(frame(), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let round = 20.0 * core::f64::consts::PI;
+    let net = |open: f64, swap: bool| {
+        // from a parameter no sum meets exactly
+        let over = Extent2d::from_bounds(0.1, 0.0, 0.1 + round - open, 5.0).unwrap();
+        let n = Surface::Cylinder(c).to_nurbs(&over).unwrap();
+        let n = n.opened([true, true]);
+        if swap { n.swapped() } else { n }
+    };
+    for swap in [false, true] {
+        let boxed = |lo: f64, hi: f64| {
+            if swap {
+                Extent2d::from_bounds(1.0, lo, 4.0, hi).unwrap()
+            } else {
+                Extent2d::from_bounds(lo, 1.0, hi, 4.0).unwrap()
+            }
+        };
+        let along = |e: Extent2d| if swap { e.y_interval() } else { e.x_interval() };
+        let across = |e: Extent2d| if swap { e.x_interval() } else { e.y_interval() };
+        for open in [0.0, 1e-3] {
+            let n = net(open, swap);
+            let axis = if swap { ParamAxis::V } else { ParamAxis::U };
+            assert_eq!(n.closes_smoothly(axis), open == 0.0);
+            let d = along(n.domain());
+            let s = Surface::Nurbs(Arc::new(n));
+            let at = |f: f64| d.min() + f * d.length();
+            let gap = |a: f64, b: f64| {
+                let p = |t: f64| s.point(boxed(t, t + 1e-9).min());
+                p(at(a)).distance(p(at(b)))
+            };
+            assert!(gap(0.001, 0.999) < 0.13);
+            for (lo, hi, far) in [(0.001, 0.5, 0.999), (0.5, 0.999, 0.001)] {
+                let to = grown_to_hold(&s, boxed(at(lo), at(hi)), 2.0).unwrap();
+                let g = along(to);
+                assert!(
+                    g.min() <= at(far) && at(far) <= g.max(),
+                    "{swap} {open}: {to:?}"
+                );
+                if open == 0.0 {
+                    assert_eq!(g, d);
+                }
+                assert!(across(to).min() < 1.0 && across(to).max() > 4.0);
+            }
+            // a quarter of the turn from the cut on both sides
+            let g = along(grown_to_hold(&s, boxed(at(0.25), at(0.75)), 2.0).unwrap());
+            assert!(g.min() < at(0.25) && g.max() > at(0.75));
+            assert!(g.min() > d.min() && g.max() < d.max());
+            if open == 0.0 {
+                let over = boxed(d.min() - 1e-13, at(0.5));
+                let g = along(scx_surface::grown_by(&s, over, 2.0));
+                assert_eq!(g.min(), d.min() - 1e-13);
+            }
+        }
+    }
+}
