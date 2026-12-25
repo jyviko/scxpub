@@ -38,13 +38,14 @@
 //! costs a prism and a Boolean, three to four times what its own route
 //! took where that built the body.
 use super::shoulder::{
-    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed, pieces,
-    prism,
+    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed,
+    passes_end, pieces, prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
 use scx_brep::{Face, Origin};
 use scx_local::blend::Recognised;
+use scx_local::{LocalError, LocalRefusal, MoveRefusal};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -390,7 +391,13 @@ pub(super) fn through_holes(
             return Err(super::topology(&[id]));
         };
         let go = if left + zone < next { left } else { next };
-        let after = advance(on, (at, &own), -go, cx, &mut budget)?;
+        let after = advance(on, (at, &own), -go, cx, &mut budget).map_err(|e| match e {
+            // `at` is a face of the stage; the caller knows the end.
+            OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                MoveRefusal::PassesEnd { .. },
+            ))) => passes_end(id),
+            e => e,
+        })?;
         // Compared before it is taken off: the difference can round to above the zone.
         left = if left <= go + zone { 0. } else { left - go };
         made = Some(match made {

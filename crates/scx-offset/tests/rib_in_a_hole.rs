@@ -4,11 +4,17 @@
 //! along with the face as before. The volumes are by hand, from the sections' areas.
 #![allow(clippy::unwrap_used)]
 
+use std::f64::consts::PI;
+
 use scx_brep::{Brep, Document};
+use scx_num::cert::Proofs;
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::past_an_end::{block, builds, less, moved, plate, refused, split, top, with};
+use crate::past_an_end::{
+    block, builds, direct_only, less, mm, moved, plate, refused, run, split, top, with,
+};
 
 /// The block 40 x 40 x 60 with a hole 16 x 16 from its top down to 40.
 fn holed() -> Brep {
@@ -186,9 +192,48 @@ fn a_floor_open_in_its_corners_stands() {
         &high,
         &[at(12., 12.), at(24., 12.), at(12., 24.), at(24., 24.)],
     );
-    moved(&b, 60., -19., 1600. * 41. - 256. + 192. * 10.);
-    moved(&b, 60., -21., 1600. * 39. + 192. * 11.);
-    moved(&b, 60., -30., 1600. * 30. + 192. * 20.);
+    let crossed = with(
+        &holed(),
+        &[
+            bar([12., 28.], [16., 24.], [40., 50.]),
+            bar([16., 24.], [12., 28.], [40., 50.]),
+        ],
+    );
+    // At 45 as much of each wall is left in its corners as the rib's end turns over, 40 of each.
+    for b in [b, crossed] {
+        for to in [46., 45., 44., 41.] {
+            moved(
+                &b,
+                60.,
+                to - 60.,
+                1600. * to - 64. * (to - 40.) + 192. * (50. - to),
+            );
+        }
+        moved(&b, 60., -21., 1600. * 39. + 192. * 11.);
+        moved(&b, 60., -30., 1600. * 30. + 192. * 20.);
+    }
+}
+
+/// A lone pin in the hole of a block with one upright edge rounded by 3, the top moved past the hole's
+/// floor: the direct move keeps the pin on the stock under it. Over a void it would come loose.
+#[test]
+fn a_pin_beside_a_rounded_edge_stays() {
+    let at = Frame::new(Point3::new(3., 3., -10.), Vec3::Z, Vec3::X).unwrap();
+    let rod = run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&at, mm(3.), mm(80.), cx)
+    });
+    let edge = less(&block([-5.; 3], [3., 3., 65.]), &[rod.unwrap().body]);
+    let b = less(&with(&holed(), &[pin()]), &[edge]);
+    let section = 1600. - (9. - 2.25 * PI);
+    moved(&b, 60., -15., section * 45. - 256. * 5. + 360.);
+    direct_only(&b, 60., -21., section * 39. + 36. * 11.);
+    direct_only(&b, 60., -30., section * 30. + 36. * 20.);
+    // A boss on the face itself stands too.
+    let bossed = with(&b, &[block([32., 32., 60.], [36., 36., 65.])]);
+    direct_only(&bossed, 60., -21., section * 39. + 36. * 11. + 16. * 26.);
+    let hollow = less(&b, &[block([14., 14., 20.], [26., 26., 30.])]);
+    direct_only(&hollow, 60., -25., section * 35. - 1440. + 36. * 15.);
+    refused(&hollow, 60., -35.);
 }
 
 /// A bar from wall to wall over the floor, from 45 to 50: it stays while the walls hold some of it, and
@@ -202,7 +247,8 @@ fn a_hanging_bar_stays_as_long_as_the_walls_hold_it() {
 }
 
 /// The bar on legs from the floor: wherever a leg stands under it, it is held. A face that stops in the plane
-/// of the bar's underside, 45, is refused (`TopologyChanges`), PF8813.
+/// of the bar's underside, 45, is refused (`TopologyChanges`): the bar's ends and the face would share an
+/// edge alone, four faces at one edge.
 #[test]
 fn a_bar_on_a_leg_stays() {
     let hung = with(&holed(), &[bar([12., 28.], [19., 21.], [45., 50.])]);

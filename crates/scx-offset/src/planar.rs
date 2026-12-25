@@ -954,10 +954,10 @@ impl Soup {
             if side.iter().all(|&s| s < 0.0) {
                 continue;
             }
-            let square = self
-                .area(poly)
-                .normalized()
-                .is_none_or(|n| n.as_vec().dot(g.m).abs() < SQUARE);
+            // By its plane, not its area: one that crosses itself, a wall whose upper part the move
+            // turned over, may have none in all and still wind about its parts (PF8813).
+            let on = self.on.get(i).and_then(|&key| self.planes.get(key));
+            let square = on.is_none_or(|pl| pl.n.dot(g.m).abs() < SQUARE);
             for keep_above in [true, false] {
                 let (clipped, on_plane) = clip(&poly.pts, &pts, &side, keep_above);
                 if !on_plane.is_empty() && !moved.beside.contains(&i) {

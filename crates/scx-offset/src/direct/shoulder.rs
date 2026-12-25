@@ -12,8 +12,9 @@
 //! ([`super::pull`]).
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
+use scx_bodyq::Convexity;
 use scx_brep::op::{Closure, Mm, UsedUp};
-use scx_brep::{EdgeShape, Entity, Face, FaceSide, Merge, Origin, RegionId, Use};
+use scx_brep::{EdgeShape, Entity, Face, FaceSide, Loop, Merge, Origin, RegionId, Use};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -382,30 +383,51 @@ fn stops_on(
 }
 
 /// The sides of `tool` in the holes of the end `id`, but where what the hole shows is the stock the
-/// post stands on ([`crate::planar::stock_behind`]).
-fn open_gaps(b: &Brep, id: FaceId, tool: &Prism) -> Vec<FaceId> {
+/// post stands on ([`crate::planar::stock_behind`]); and apart from them those round something that
+/// rises from the end, which keeps the stock under it (PF8813).
+fn open_gaps(b: &Brep, id: FaceId, tool: &Prism) -> [Vec<FaceId>; 2] {
     if tool.gaps.is_empty() {
-        return Vec::new();
+        return [Vec::new(), Vec::new()];
     }
     let zone = b.resolution().zone().mm();
-    let kept: Vec<Point3> = crate::planar::stock_behind(b, id)
-        .into_iter()
-        .flat_map(|l| l.uses().map(|u| u.start().point()))
-        .collect();
-    let on_kept = |f: FaceId| {
-        tool.body.face(f).is_some_and(|f| {
-            f.uses().any(|u| {
-                kept.iter()
-                    .any(|&p| (u.start().point() - p).length() <= zone)
-            })
+    let points = |loops: Vec<Loop<'_>>| -> Vec<Point3> {
+        let uses = loops.into_iter().flat_map(Loop::uses);
+        uses.map(|u| u.start().point()).collect()
+    };
+    let kept = points(crate::planar::stock_behind(b, id));
+    let rises = |l: &Loop<'_>| {
+        l.uses().all(|u| {
+            scx_bodyq::convex_mid(b, u.edge().id(), scx_num::math::EFF_ZERO_RAD)
+                .is_ok_and(|c| c == Convexity::Concave)
         })
     };
-    tool.gaps
-        .iter()
-        .filter(|hole| !hole.iter().any(|&f| on_kept(f)))
-        .flatten()
-        .copied()
-        .collect()
+    let risen = b.face(id).map_or_default(|f| {
+        let holes = f
+            .loops()
+            .filter(|l| l.record().is_outer(f.surface()) == Some(false));
+        points(holes.filter(rises).collect())
+    });
+    let on = |hole: &[FaceId], at: &[Point3]| {
+        let sides = hole.iter().filter_map(|&f| tool.body.face(f));
+        let mut starts = sides.flat_map(Face::uses).map(|u| u.start().point());
+        starts.any(|q| at.iter().any(|&p| (q - p).length() <= zone))
+    };
+    let mut gaps = [Vec::new(), Vec::new()];
+    let [open, under] = &mut gaps;
+    for hole in tool.gaps.iter().filter(|hole| !on(hole, &kept)) {
+        if on(hole, &risen) {
+            under.extend(hole);
+        } else {
+            open.extend(hole);
+        }
+    }
+    gaps
+}
+
+/// The refusal of a move of `id` past an end it cannot take along.
+pub(super) fn passes_end(id: FaceId) -> OffsetError {
+    let refused = scx_local::MoveRefusal::PassesEnd { faces: vec![id] };
+    OffsetError::Local(scx_local::LocalRefusal::Move(refused).into())
 }
 
 /// [`advance`] over `outline`, in the support's plane, for the support's
@@ -448,18 +470,24 @@ pub(super) fn advance_over(
         )?;
         (made.kind(), BTreeSet::from([ahead]))
     } else {
-        let gaps = open_gaps(b, id, &tool);
-        let (made, [caps, gaps]) = cut(b, (id, own), &tool, [&[ahead], &gaps], cx, budget)?;
-        // A side of the tool in a hole of the end bounds stock only past the hole's own end.
-        let stands =
-            |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if gaps.contains(f));
+        let [open, under] = open_gaps(b, id, &tool);
+        let marked: [&[FaceId]; 3] = [&[ahead], &open, &under];
+        let (made, [caps, open, under]) = cut(b, (id, own), &tool, marked, cx, budget)?;
         let faces = &made.changes.faces;
-        let created = faces.created.iter().any(|c| c.1.iter().any(stands));
-        if created || faces.merged.iter().any(|m| m.taken.iter().any(stands)) {
-            let refused = scx_local::MoveRefusal::PassesEnd { faces: vec![id] };
-            return Err(OffsetError::Local(
-                scx_local::LocalRefusal::Move(refused).into(),
-            ));
+        let bounds = |gaps: &BTreeSet<FaceId>| {
+            let of =
+                |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if gaps.contains(f));
+            faces.created.iter().any(|c| c.1.iter().any(of))
+                || faces.merged.iter().any(|m| m.taken.iter().any(of))
+        };
+        // A side of the tool in a hole of the end bounds stock only past the hole's own end. What rises
+        // from the end keeps the stock under it, but may not come loose over a void there.
+        let loose = || {
+            let left = own.iter().flat_map(|&f| faces.kept(f)).collect();
+            lumps(&made.body, &left).len() > lumps(b, own).len()
+        };
+        if bounds(&open) || (bounds(&under) && loose()) {
+            return Err(passes_end(id));
         }
         (made, caps)
     };

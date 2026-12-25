@@ -161590,3 +161590,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open.** A body with a round or a net in it is not this reading's: Offset Face refuses the rib there, and
   `direct::move_faces` past a rib beside a round still cuts it off, as it did before PF8476.
   A rib over a void can be left loose, as a pin can (PF8788).
+
+## PF8813 as built (12-25): the face stopped half-way up a rib's end, and a pin beside a round
+
+- **The floor with a hole in each corner, and ribs 8 wide that cross, top to 45:** refused, `TopologyChanges`; 72640 by
+  hand. PF8789's reading was right, the winding route was not. In the raw offset a wall of the hole crosses itself: 40 of
+  it lies below the face in the corners, 40 is turned over beside the rib's end. `Soup::faces_on` told a polygon square to the
+  plane it solves from the polygon's area vector, which is nothing there, and left the wall out of the winding of the wall
+  across the hole. It asks the polygon's plane now. The heights beside 45 built before and build the same.
+- **A pin alone in the hole, the block with one rounded edge, top past the floor:** `direct::move_faces` comes to the floor
+  and goes on from there with the pin's foot as a hole in the face. `open_gaps` read that hole as one the body has and refused,
+  `PassesEnd`. Where every edge of the loop is concave something rises from the face: it keeps the stock under it, 62720.6748 at 39.
+  So does a boss on the face itself. Where that would part the lump, over a void, the move is still refused, and it names the face
+  asked for, not one of a stage between.
+- **Refused by its shape.** The bar on a leg with the face in the plane of its underside: the bar's ends and the face share an
+  edge and no more, four faces at one edge.
+- **Open.** Offset Face refuses the pin beside a round (PF8810).
