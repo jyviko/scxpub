@@ -3844,14 +3844,11 @@ fn touch(
                 };
                 let v = body.edge(e).and_then(|x| x.ends().get(i).copied());
                 let past_end = || v.is_some_and(|v| crate::side_trim::clear(body, e, v));
-                // (a flat net's plane is turned to the strip whatever the end is, so it is turned back where a
-                // flat face would not be: a narrowing window's jamb leaves such a round refused on
-                // either, row PF9251)
+                // (a flat net's plane is turned to the strip whatever the end is, so it is turned back
+                // where a flat face would not be: a narrowing window's jamb leaves such a round refused
+                // on either, row PF9251). A curved wall is cut by its tangent plane and is not turned
                 let net = ledge.is_some()
-                    && !matches!(
-                        body.face(*g).map(scx_brep::Face::surface),
-                        Some(Surface::Plane(_))
-                    )
+                    && nets.iter().any(|(f, _)| f == g)
                     && v.is_some_and(|v| !crate::side_trim::runs_on(body, e, v));
                 let out = if net {
                     v.and_then(|v| outward_at(body, *g, (v, at)))
