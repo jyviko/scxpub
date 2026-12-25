@@ -450,7 +450,17 @@ fn strip_error(
     {
         (wide, proved) = (gap.most.max(found), true);
     }
-    // perf: at most RECORD_POINTS points for a strip whose record nobody proved (row PF8739)
+    let Some(asked) = asked else {
+        return Ok(StripError {
+            off: 0.0,
+            length,
+            wide,
+            proved,
+            covered: true,
+        });
+    };
+    // perf: at most RECORD_POINTS points for a strip whose record nobody proved (row PF8739);
+    // not for a volume alone, which the operations read and whose record's proof none of them asks
     if !proved && !clash {
         let aim = Aim::Against(wide);
         if let Some(gap) = proved_gap(surface, p, strip.edge, aim, RECORD_POINTS, meter)? {
@@ -461,15 +471,6 @@ fn strip_error(
             }
         }
     }
-    let Some(asked) = asked else {
-        return Ok(StripError {
-            off: 0.0,
-            length,
-            wide,
-            proved,
-            covered: true,
-        });
-    };
     let bend = |wide: f64| strip_bend(surface, (p, ends), strip.edge, (wide, length), asked);
     let search = !clash && wide > NARROWS * found;
     // the recorded width can't reach what is asked wherever its curvature is enclosed: the gap is
