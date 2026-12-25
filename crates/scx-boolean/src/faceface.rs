@@ -8045,6 +8045,7 @@ fn pairs<'o>(
                 pb_acc,
                 touched.rims(ops, Side::A, face_a, face_b),
                 lens,
+                touched.over_seams(ops, [face_a, face_b], reach).beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
@@ -8189,9 +8190,10 @@ fn pairs<'o>(
             if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
             }
+            let over = touched.over_seams(ops, [face_a, face_b], reach);
             let answer = readings.intersect(
                 ops,
-                [face_a, face_b],
+                ([face_a, face_b], over.beyond()),
                 [&ua, &ub],
                 [pa_acc, pb_acc],
                 budget,

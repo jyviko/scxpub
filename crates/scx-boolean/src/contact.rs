@@ -46,6 +46,7 @@ use crate::ball_ring::{Ring, SeamAtPlane, on_edge, seam_at_plane, seam_ball, sea
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
+use crate::over_seam::{OverSeams, SeamMemo};
 use crate::own_crossing::OwnCrossings;
 use crate::reading::Readings;
 use crate::sampled;
@@ -1143,7 +1144,12 @@ impl ByPlace {
 /// The faces the pairs name on each side, with their parts: built once, read by every
 /// test and by the merge.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2], RimMemo, OwnCrossings);
+pub(crate) struct Touched(
+    [BTreeMap<FaceId, Parts>; 2],
+    RimMemo,
+    OwnCrossings,
+    SeamMemo,
+);
 
 /// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
 /// `b`: stage 2's band tests, stage 4's closed form and the merge's coincident corners all
@@ -1202,6 +1208,16 @@ impl Touched {
             Side::A => rims,
             Side::B => rims.swapped(),
         }
+    }
+
+    /// Where the surfaces of `faces`, of `a` and of `b`, go on over their seams ([`OverSeams`]).
+    pub(crate) fn over_seams<'a>(
+        &self,
+        ops: Operands<'a>,
+        faces: [Face<'a>; 2],
+        reach: f64,
+    ) -> OverSeams<'a> {
+        OverSeams::of(&self.3, ops, faces, reach)
     }
 
     /// The faces of `pairs` and their parts.
