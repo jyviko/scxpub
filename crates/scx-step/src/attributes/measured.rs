@@ -19,7 +19,7 @@ type Dimension = [f64; 7];
 /// What the measures of the schema measure ([`measured`]; ISO 10303-41 `measure_value`), each with
 /// its dimension. Not a ratio, which files also state a density as, nor the measures without a
 /// dimension: a number, a count, a text and a `CONTEXT_DEPENDENT_MEASURE`.
-const QUANTITIES: [(&str, [i8; 7]); 32] = [
+pub(crate) const QUANTITIES: [(&str, [i8; 7]); 32] = [
     ("LENGTH", [1, 0, 0, 0, 0, 0, 0]),
     ("AREA", [2, 0, 0, 0, 0, 0, 0]),
     ("VOLUME", [3, 0, 0, 0, 0, 0, 0]),

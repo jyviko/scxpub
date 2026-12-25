@@ -320,6 +320,7 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         bodies,
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     let opts = WriteOptions::default()
         .without_validation()
@@ -2033,13 +2034,9 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
         revision: "",
         bodies: vec![],
         children: (1..=standards.len())
-            .map(|part| Child {
-                part,
-                placement: at([50.0 * part as f64, 0.0, 0.0]),
-                name: "",
-            })
+            .map(|part| Child::new(part, at([50.0 * part as f64, 0.0, 0.0])))
             .collect(),
-        pmi: Pmi::default(),
+        ..Part::default()
     }];
     for (k, &standard) in standards.iter().enumerate() {
         parts.push(Part {
@@ -2049,6 +2046,7 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
             bodies: vec![Body::new("Block", &b)],
             children: vec![],
             pmi: pmi(standard),
+            ..Part::default()
         });
     }
     let opts = WriteOptions::default().without_validation();
@@ -2157,6 +2155,7 @@ fn the_pmi_validation_counts_are_the_files_own() {
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi: pmi.clone(),
+        ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
@@ -2254,6 +2253,7 @@ fn a_written_files_counts_check_against_what_the_reader_found() {
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
@@ -2415,6 +2415,7 @@ fn each_element_states_the_area_and_length_it_affects_and_its_datum_references()
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     let w = run(|cx| write(&[part(pmi.clone())], 0, &WriteOptions::default(), cx)).unwrap();
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
@@ -2723,6 +2724,7 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
         bodies: vec![Body::new("Body", &b)],
         children: Vec::new(),
         pmi: pmi.clone(),
+        ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
@@ -2967,6 +2969,7 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi: pmi.clone(),
+        ..Part::default()
     };
     // `WriteOptions` is non-exhaustive: set the field on a default.
     #[allow(clippy::field_reassign_with_default)]
@@ -3062,11 +3065,9 @@ fn an_affected_area_no_bound_stands_behind_is_left_out_and_listed() {
         };
         let part = Part {
             name: "Part",
-            part_number: "",
-            revision: "",
             bodies: vec![Body::new("Body", &b)],
-            children: Vec::new(),
             pmi,
+            ..Part::default()
         };
         let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
         let listed = w.omitted.iter().any(|(_, o)| {
@@ -3105,6 +3106,7 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
         bodies: vec![Body::new("Body", &b)],
         children: Vec::new(),
         pmi,
+        ..Part::default()
     };
     // Part 1: one datum and one flatness; part 2: two datums, a size and no tolerance.
     let first = Pmi {
@@ -3140,13 +3142,9 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
         revision: "",
         bodies: vec![],
         children: (1..=2)
-            .map(|part| Child {
-                part,
-                placement: at([50.0 * part as f64, 0.0, 0.0]),
-                name: "",
-            })
+            .map(|part| Child::new(part, at([50.0 * part as f64, 0.0, 0.0])))
             .collect(),
-        pmi: Pmi::default(),
+        ..Part::default()
     };
     let parts = [root, one_part("One", first), one_part("Two", second)];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -3322,6 +3320,7 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
         bodies: vec![Body::new("Body", &b)],
         children: Vec::new(),
         pmi: pmi.clone(),
+        ..Part::default()
     };
     let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
@@ -3672,6 +3671,7 @@ fn pmi_on_a_whole_spheres_seam_has_it_written() {
             bodies: vec![b],
             children: Vec::new(),
             pmi,
+            ..Part::default()
         };
         let opts = WriteOptions::default().naming_faces([FaceName {
             part: 0,

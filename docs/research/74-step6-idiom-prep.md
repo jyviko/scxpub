@@ -16415,3 +16415,31 @@ an import.
   that 100 parts naming one list of 200 values do not give 20,000 attributes.
 - **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
   product's; the caller picks one.
+
+## User attributes as built, the writing half (12-24, scx#420)
+
+`write::Part` has a `description` and `attributes`, `write::Child` a `reference_designator` and
+`attributes`, `write::Body` its `face_attributes`. The value of an `Attribute` is the reader's own
+`Value`, so what was read can be written without a second model (`src/write/attributes.rs`).
+
+- **The form** is the practice's long one (section 5.1): `GENERAL_PROPERTY`, `PROPERTY_DEFINITION` and
+  their association for each attribute. The short one is read and not written. The attributes of a
+  face are on one `SHAPE_ASPECT` for the face as the file has it, so a face between two solids, which
+  the file has twice, has them on both.
+- **Whole numbers are written as reals** (section 7.2), which the reader takes back as whole. From
+  9e15 on they are written as integers, because a real no longer holds each of them.
+- **Units.** A named unit without a size goes back out with its name and no size. A product of SI units
+  in the reader's spelling (`kilogram metre^-3`) is written as those units, so that a density keeps its
+  dimension.
+- **Listed or refused.** What cannot be written is left out as an `Omitted::Attribute` with its place
+  in the input and its cause, listed ahead of the PMI records of all parts. With
+  `OnUnwritable::Refuse` the first refuses the file as `WriteError::Attribute` (scx#436, decision 4).
+  All of them are found before the first entity is written, so `plan` has the same list.
+- **No edition is asked for** (scx#436, decision 3). Each entity and measure type written here is in the
+  four long forms of AP242 (doc 100, "The editions of AP242") with the same attributes, and a
+  `characterized_definition` takes a part, an occurrence and a shape aspect from edition 1 on. The
+  schemas' rules were not evaluated.
+- **The counts** (section 8) are of what is in the file, by element and by type. An occurrence's are
+  stated at the assembly it is in, a group's on the group. `Written::attributes` has the same numbers
+  for validation (scx#428).
+- **Without any of this** the file is byte for byte the earlier writer's (`tests/data/plate_pmi.step`).

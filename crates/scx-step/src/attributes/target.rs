@@ -280,9 +280,13 @@ impl<'a> Targets<'a> {
             }
             Ok(())
         };
-        let mut seen = BTreeSet::from([id]);
+        let mut seen = BTreeSet::new();
         let mut left = vec![id];
         while let Some(at) = left.pop() {
+            // Of one named twice the first is read.
+            if !seen.insert(at) {
+                continue;
+            }
             look()?;
             let e = ex.get(at).ok_or(Reason::Dangling { entity: at })?;
             // Whether it names items, those listed before among them.
@@ -311,7 +315,7 @@ impl<'a> Targets<'a> {
                 // Last in, first out: pushed in reverse, they are read in the file's order.
                 for &part in aspects.related.get(&at).into_iter().flatten().rev() {
                     look()?;
-                    if seen.insert(part) {
+                    if !seen.contains(&part) {
                         left.push(part);
                     }
                 }

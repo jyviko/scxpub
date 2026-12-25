@@ -43,9 +43,11 @@ mod measured;
 mod target;
 mod value;
 
+pub(crate) use measured::{QUANTITIES, dimension_of};
 use target::Targets;
 pub use target::{Item, On};
 use value::{Held, Values, item_name};
+pub(crate) use value::{MAX_ELEMENTS, MAX_EXPONENT};
 pub use value::{Measure, Quantity, Unit, Value};
 
 /// The most bytes of a property's name that is compared with the names read elsewhere.
@@ -324,6 +326,18 @@ fn property(e: &Instance) -> Option<&[Param]> {
 pub(crate) fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
     let mut filled = records.into_iter().filter_map(|name| e.record(name));
     filled.find(|p| !p.is_empty())
+}
+
+/// Whether readers may take a property named `name` for something other than an attribute: a note,
+/// a validation property of the recommended practices or a material. This one asks what the
+/// property has too ([`Reader::elsewhere`]); a writer keeps clear of the names.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    let name = name.trim();
+    let mut known = VALIDATION
+        .into_iter()
+        .chain(CHECKS)
+        .chain(["semantic text", material::NAME]);
+    known.any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// An attribute on its way to its values.

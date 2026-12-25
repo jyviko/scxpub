@@ -3069,3 +3069,108 @@ fn a_unit_that_contexts_share_is_looked_through_in_time() {
     assert_eq!(read.left_out.iter().filter(summed).count(), SHARING / 2);
     assert_eq!(read.left_out.iter().filter(named).count(), SHARING / 2);
 }
+
+/// An aspect that is related twice gives its items where it is named first.
+#[test]
+fn items_of_a_repeated_aspect_come_where_it_is_named_first() {
+    let usage = |id: u64, aspect: u64, face: u64| {
+        format!("#{id}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{aspect},#24,#{face});\n")
+    };
+    let face = |item: &Item| match item {
+        Item::Face(id) => *id,
+        item => panic!("{item:?}"),
+    };
+    // The aspects #42 (A) and #43 (B), and #41, which holds B and A.
+    let shared = "#40=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=COMPOSITE_GROUP_SHAPE_ASPECT('','',#13,.T.);\n\
+         #42=SHAPE_ASPECT('','',#13,.T.);\n#43=SHAPE_ASPECT('','',#13,.T.);\n\
+         #44=ADVANCED_FACE('',(),$,.T.);\n#45=ADVANCED_FACE('',(),$,.T.);\n\
+         #46=SHAPE_ASPECT_RELATIONSHIP('','',#41,#43);\n\
+         #47=SHAPE_ASPECT_RELATIONSHIP('','',#41,#42);\n"
+        .to_owned()
+        + &usage(48, 42, 44)
+        + &usage(49, 43, 45);
+    for (related, faces) in [
+        ([42, 43, 42], [44, 45]),
+        ([43, 42, 43], [45, 44]),
+        ([42, 41, 43], [44, 45]),
+        ([41, 42, 43], [45, 44]),
+        // Itself among them.
+        ([40, 43, 42], [45, 44]),
+    ] {
+        let mut entities = shared.clone();
+        entities.extend((50..).zip(related).map(|(id, aspect)| {
+            format!("#{id}=SHAPE_ASPECT_RELATIONSHIP('','',#40,#{aspect});\n")
+        }));
+        entities += &attribute(100, "a", 40, "DESCRIPTIVE_REPRESENTATION_ITEM('','x')");
+        let read = whole(&file(MM, &entities));
+        let On::Shape { items, .. } = &read[0].on else {
+            panic!("{:?}", read[0].on);
+        };
+        let found: Vec<u64> = items.iter().map(face).collect();
+        assert_eq!(found, faces, "{related:?}");
+    }
+}
+
+/// An entity that is no unit gives none: the value is listed, as its own unit and as one of the
+/// elements of a derived unit. Units without a name, and those of a kind the file only names, stay.
+#[test]
+fn what_is_no_unit_is_not_read_as_one() {
+    let read = |entity: &str, value: &str, unit: u64| {
+        let item = format!("MEASURE_REPRESENTATION_ITEM('',{value},#{unit})");
+        let entities = format!(
+            "#40={entity};\n#41=DERIVED_UNIT((#42,#43));\n#42=DERIVED_UNIT_ELEMENT(#44,1.);\n\
+             #43=DERIVED_UNIT_ELEMENT(#40,-1.);\n#44=SI_UNIT(*,$,.METRE.);\n\
+             #45=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n"
+        ) + &attribute(100, "a", PART, &item);
+        all(&file(MM, &entities))
+    };
+    for entity in [
+        "CARTESIAN_POINT('',(0.,0.,0.))",
+        "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#44)",
+        "( LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#44) )",
+        "DERIVED_UNIT_ELEMENT(#44,1.)",
+        "DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)",
+        "PRODUCT('SI_UNIT','mm','',())",
+    ] {
+        for value in ["LENGTH_MEASURE(2.)", "FORCE_MEASURE(2.)", "2."] {
+            for unit in [40, 41] {
+                let read = read(entity, value, unit);
+                assert_eq!(read.attributes, [], "{value} in #{unit}, {entity}");
+                let expected = [(105, Reason::Unread { entity: 40 })];
+                assert_eq!(
+                    reasons(&read.left_out),
+                    expected,
+                    "{value} in #{unit}, {entity}"
+                );
+            }
+        }
+    }
+    let named = |name: &str| Unit::Named(name.into());
+    for (entity, own, element) in [
+        ("RATIO_UNIT(#45)", Unit::Missing, "metre ?^-1"),
+        (
+            "( NAMED_UNIT(#45) RATIO_UNIT() )",
+            Unit::Missing,
+            "metre ?^-1",
+        ),
+        (
+            "LUMINOUS_FLUX_UNIT(#45)",
+            named("luminous flux unit"),
+            "metre ?^-1",
+        ),
+        ("CURRENCY(#45,'EUR')", named("currency"), "metre ?^-1"),
+        (
+            "( CONTEXT_DEPENDENT_UNIT('EUR') CURRENCY() NAMED_UNIT(#45) )",
+            named("EUR"),
+            "metre EUR^-1",
+        ),
+    ] {
+        for (unit, expected) in [(40, own), (41, named(element))] {
+            let read = read(entity, "NUMERIC_MEASURE(2.)", unit);
+            assert_eq!(read.left_out, [], "#{unit}, {entity}");
+            let expected = measure(Quantity::Number, 2.0, expected);
+            assert_eq!(read.attributes[0].value, expected, "#{unit}, {entity}");
+        }
+    }
+}

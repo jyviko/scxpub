@@ -15,10 +15,10 @@ use super::measured::Units;
 /// The most elements of a derived unit whose size is worked out. The measures here need three (a
 /// moment of inertia is a mass and a length); a value in a unit of more is kept as written, under
 /// its name.
-const MAX_ELEMENTS: usize = 8;
+pub(crate) const MAX_ELEMENTS: usize = 8;
 
 /// The largest exponent of an element, either way, for the same.
-const MAX_EXPONENT: i64 = 9;
+pub(crate) const MAX_EXPONENT: i64 = 9;
 
 /// The quantities that are converted ([`sized`]), each under what its unit measures ([`measured`]).
 pub(super) const SIZED: [(&str, Quantity); 6] = [
