@@ -162716,3 +162716,34 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
 - Tests: scx-blend `tray_rim_after_chamfer`; lab `drafted_tray`. The pin's 69230.84890 at 1 stands on its one-station chamfer.
 - Open (row PF8685): r 2 sampled is refused where the march's rail runs along a knot line of the chamfer's net; with proofs it builds. Main refuses every size in both modes.
 - 42 faces: 18, the eight links' rounds and 16 short pieces, two at each join. About 0.008 long on the straight links and 0.036 on the corners at r 1, 0.017 and 0.08 at r 2 (read from the pieces' spine parameters). Why the two at a join are not merged into one face (`geom/groups.rs`) is not traced; none of them ends in a corner, so it is not row PF8683's cause.
+### PF8449 as built (12-25): a seam that dips into another spindle by less than the resolution crosses it twice
+
+- Three spindles 40 long and 10 across on z, x and y, the x one's seam 0.01 degrees from where the first two touch. The seam stands 8.7e-4 mm
+  beside the touch and dips 7e-8 mm into the z spindle, between two crossings 1.7e-3 mm apart. Every such union from 0.003 to 0.1 degrees was
+  refused, `pcurve_loop_winds`, in Sample and Prove; the general intersector had the section right, with both crossings of the seam.
+- **First wrong decision.** The curve against surface search gave the dip as one tangent point. No point stood where the section crosses the
+  seam, so the section went over it uncut, and the face's loop wound round. PF6889 is the same fault on two balls.
+- **Now.** An edge along a meridian of one recorded spindle torus is read against a face on another by the difference of the two tori's forms along its
+  arc (`SpindlePair::meridian_crossings`, the first piece of PF7135's work to land), in every mode. The difference is a cubic whose coefficients are formed exactly, so it keeps its own size
+  however near the two tori are. The section itself is still the general method's.
+- **What is proved.** A stretch between two crossings keeps its sign by more than the form's rounding and what either surface's recorded distance from
+  its torus can make (`Difference::past`). At a crossing the sign changes, and the form rises or falls all along the bracket, an eighth of the
+  resolution either way: one crossing of the tori. That the surfaces, each within its recorded distance of its torus, cross once there is not proved;
+  several inside that bracket are read as one place. What is not decided (an end by the other part, a touch, two crossings nearer than the
+  brackets) goes to the search, as before.
+- Measured, both modes: the closed integrals 2767.778173020 for two and 3764.929775500 for three with the x seam at 0.001, 0.01 and 0.1 degrees. solidcore builds 0.01 and 0.1, and fails
+  0.001 and 0.05 (docs/12).
+- **Not cured.** With the y seam at 0.01 degrees too the second union stalls beside (8.7e-4, 8.7e-4, 5): two seams beside one touch; solidcore builds it. Of two spindles 20 long and 6
+  across, a seam a hair beside the touch is refused still where the section is; tracing the section on the form is PF7135 and PF7136.
+- **The parameter given** (t2 1277J). The proof is of the rational arc on `[0, 1]`; the curve's own point at each parameter given, and at the ends asked over, is enclosed and held within an
+  eighth of the resolution of the arc's (`Arc::stands_off`). A curve whose parameters are too coarse for that, or whose knots are not clamped, goes to the search. The slopes
+  that bound the form's change are taken over all the way travelled, not at its start.
+- **A slit across a neck.** Two spindles 45 degrees apart about one centre, the second wider by 1e-8 mm, the first's seam through the touch: read by the form
+  the pair builds, and the seam, which lies on the wider wall within the resolution there, was left imprinted across the wider face's neck, a `Slit`
+  (four such pairs had it already where the search answered). The union takes such an edge out (`Draft::take_out_slits`), but the cut joins the face's
+  outside, which runs through the tips, to the hole about the far side, and the runs were parted by their areas only where both close in uv clear of the
+  poles. Now one run that closes, clockwise, is enough: it bounds a disc on its right, the face is on its left, so it is a hole whatever the other run passes.
+- Tests: scx-ssi `a_seam_beside_a_touch_is_proved_to_cross_twice`, `a_dip_no_deeper_than_the_record_is_not_proved`, `the_cubic_is_the_two_quartics_difference_exactly`; scx-make
+  `spindles_join_with_a_seam_a_hair_beside_a_touch`, `a_spindle_wider_by_a_hair_keeps_no_slit_across_its_neck`; scx-brep `a_cut_in_a_cap_round_a_pole_parts_the_hole_that_closes`,
+  and three wedge tests that now ask which run closes, their holes parted.
+- Sampled: none new. Retries: none.

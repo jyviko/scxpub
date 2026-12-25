@@ -32,6 +32,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
@@ -349,6 +350,162 @@ impl Revolution {
             }
         };
         Some(view)
+    }
+}
+
+/// The torus a spindle part's face is recorded on, `(rho -+ R)^2 + h^2 = r^2` about the axis
+/// through `origin` (`-` the apple, `+` the lemon), with the distance the recorded surface may
+/// lie from it (rows PF7135, PF7136). It is read once from the definition, so every face cut
+/// from one support, whatever its trim or seam, has the same bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpindleTorus {
+    /// The centre, on the axis.
+    pub origin: Point3,
+    /// The axis: unit to rounding, and not taken as exactly unit by a reader.
+    pub axis: Vec3,
+    /// `R`, positive.
+    pub major: f64,
+    /// `r`, above `R`.
+    pub minor: f64,
+    /// The part the surface is.
+    pub part: TorusPart,
+    /// An upper bound of the distance from a point of the revolution to this part, in mm.
+    pub within: f64,
+}
+
+impl Revolution {
+    /// The spindle torus this revolution lies on over `over`, with the proved distance between
+    /// the two; `None` where [`Revolution::spindle`] gives none or the generator over it reaches
+    /// across the axis. Only the part is read from `over`: the numbers are the definition's.
+    ///
+    /// The distance is measured on the generator, not taken from the recovery's tolerances.
+    /// With `s` a point's distance from the axis along `X`, `q` across and `h` up, its distance
+    /// from the meridian circle in the plane `q = 0` is `|(s - R)^2 + h^2 - r^2| / r` at most.
+    /// The numerator is enclosed over the whole generator: by its Bernstein coefficients for a
+    /// NURBS one, by the two semi-diameters for a conic. To it are added `|q|`, twice what `s`
+    /// reaches past the axis on the other part's side, and what turning about the recorded axis
+    /// instead of the view's can move a point.
+    #[must_use]
+    pub fn spindle_torus(&self, over: &Extent2d) -> Option<SpindleTorus> {
+        use crate::procedural::Generator;
+        let view = self.spindle()?;
+        let part = match (view.generator, self.generator()) {
+            (Some(part), _) => part,
+            (None, Generator::Conic { .. }) => {
+                let turn = Arcs::turn(1.0);
+                view.part(Extent1d::new(
+                    turn.angle(over.y_min()),
+                    turn.angle(over.y_max()),
+                )?)?
+            }
+            (None, _) => return None,
+        };
+        let f = view.frame;
+        let (o, x, y, z) = (f.origin(), f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+        let (big, small) = (Ivl::from(view.major), Ivl::from(view.minor));
+        let wide = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+        let from = |p: Point3, q: Point3| {
+            Vec3::new(
+                Ivl::from(p.x) - Ivl::from(q.x),
+                Ivl::from(p.y) - Ivl::from(q.y),
+                Ivl::from(p.z) - Ivl::from(q.z),
+            )
+        };
+        let along = |v: Vec3<Ivl>| [v.dot(wide(x)), v.dot(wide(y)), v.dot(wide(z))];
+        // What `s` reaches past the axis, away from the part's own side.
+        let past = |s: Ivl| match part {
+            TorusPart::Apple => (-s.lo).max(0.0),
+            TorusPart::Lemon => s.hi.max(0.0),
+        };
+        // The numerator over `r`, the reach across and past, and the generator's reach.
+        let (off, reach) = match self.generator() {
+            Generator::Conic { origin, a, b } => {
+                let [s, q, h] = along(from(origin, o));
+                let centre = (s - big) * (s - big) + h * h;
+                let (a, b) = (wide(a), wide(b));
+                let round = [a.dot(a), b.dot(b)]
+                    .iter()
+                    .fold(0.0_f64, |m, d| m.max((*d - small * small).mag()));
+                let across = q.mag() + a.dot(wide(y)).mag() + b.dot(wide(y)).mag();
+                let r = Ivl::from(round) + Ivl::from(a.dot(b).mag());
+                // The part's own range ends on the axis to the roundings `part` allows.
+                let tie = FLAT_PART * (view.major + view.minor);
+                let off = centre.sqrt() + r / small + Ivl::from(across) + Ivl::from(2.0 * tie);
+                (off.hi, (big + small + off).hi)
+            }
+            Generator::Nurbs(n) => {
+                let ws = |i: usize| n.weights().map_or(Some(1.0), |w| w.get(i).copied());
+                let mut most = (0.0_f64, 0.0_f64, 0.0_f64);
+                let mut least_w = f64::INFINITY;
+                let count = n.points().len();
+                for k in (0..count.checked_sub(2)?).step_by(2) {
+                    let mut c = [[Ivl::from(0.0); 3]; 3];
+                    for (i, c) in c.iter_mut().enumerate() {
+                        let w = ws(k + i)?;
+                        least_w = least_w.min(w);
+                        let p = Point3::from_array(*n.points().get(k + i)?);
+                        let [s, q, h] = along(from(p, o));
+                        most.1 = most.1.max(q.mag());
+                        most.2 = most.2.max(past(s));
+                        let w = Ivl::from(w);
+                        *c = [(s - big) * w, h * w, small * w];
+                    }
+                    let [c0, c1, c2] = c;
+                    // The Bernstein coefficients of `((s - R) w)^2 + (h w)^2 - (r w)^2`.
+                    let third = |x: Ivl| x / Ivl::from(3.0);
+                    let sum = |f: &dyn Fn(usize) -> Ivl| f(0) + f(1) - f(2);
+                    let at = |c: &[Ivl; 3], i: usize| c.get(i).copied().unwrap_or(Ivl::whole());
+                    let coefs = [
+                        sum(&|i| at(&c0, i) * at(&c0, i)),
+                        sum(&|i| at(&c0, i) * at(&c1, i)),
+                        sum(&|i| {
+                            third(
+                                at(&c0, i) * at(&c2, i) + Ivl::from(2.0) * at(&c1, i) * at(&c1, i),
+                            )
+                        }),
+                        sum(&|i| at(&c1, i) * at(&c2, i)),
+                        sum(&|i| at(&c2, i) * at(&c2, i)),
+                    ];
+                    most.0 = coefs.iter().fold(most.0, |m, c| m.max(c.mag()));
+                }
+                let w = Ivl::from(least_w);
+                let off = Ivl::from(most.0) / (w * w * small)
+                    + Ivl::from(most.1)
+                    + Ivl::from(2.0) * Ivl::from(most.2);
+                (off.hi, (big + small + off).hi)
+            }
+            Generator::Line { .. } | Generator::Meridian { .. } => return None,
+        };
+        // Turned about the recorded axis, not the view's: the lines' distance at the centre and
+        // their directions' over the reach, each met twice (to the axis and back).
+        let own = self.axis().as_vec();
+        let w = from(o, self.origin());
+        let up = w.dot(wide(own));
+        let aside = Vec3::new(
+            w.x - up * Ivl::from(own.x),
+            w.y - up * Ivl::from(own.y),
+            w.z - up * Ivl::from(own.z),
+        )
+        .norm();
+        let lean = Vec3::new(
+            Ivl::from(z.x) - Ivl::from(own.x),
+            Ivl::from(z.y) - Ivl::from(own.y),
+            Ivl::from(z.z) - Ivl::from(own.z),
+        )
+        .norm();
+        // The frame's axes and the recorded one are unit and square to a few roundings, which
+        // the coordinates `s`, `q` and `h` carry at the reach.
+        let frame = Ivl::from(16.0 * f64::EPSILON) * Ivl::from(reach);
+        let within =
+            (Ivl::from(off) + Ivl::from(2.0) * (aside + lean * Ivl::from(reach)) + frame).hi;
+        within.is_finite().then_some(SpindleTorus {
+            origin: o,
+            axis: z,
+            major: view.major,
+            minor: view.minor,
+            part,
+            within,
+        })
     }
 }
 
