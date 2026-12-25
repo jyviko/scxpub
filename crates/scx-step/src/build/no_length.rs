@@ -8,7 +8,7 @@
 //! a closed spline the same two ends are a full turn, which stays the edge it is.
 //!
 //! Only an edge its loops run on without is left out: in each of them the use before it ends
-//! where the use after it starts. Otherwise a vertex is written wrong, not an edge too many, and
+//! at the vertex where the use after it starts, and the edge is at that point. Otherwise a vertex is written wrong, not an edge too many, and
 //! the edge stays for the build to refuse by its name
 //! ([`BuildError::Degenerate`](crate::import::BuildError::Degenerate)). The pin leaves out only
 //! an edge between two `VERTEX_POINT`s and refuses one on a single vertex.
@@ -69,8 +69,8 @@ fn hold(faces: &mut BTreeSet<u64>, face: u64) {
 impl Reading<'_> {
     /// The edges of no length ([`Joins::no_length`](super::Joins)) that a loop of `body` still
     /// uses, each with two at most ([`hold`]) of the faces whose loops do not run on without it:
-    /// the use before it does not end, or the use after it does not start, at the edge's own
-    /// vertex. A use without an orientation is one of these wherever it stands: the build reads
+    /// the use before it does not end at the vertex the use after it starts at, or the edge is
+    /// not at that point. A use without an orientation is one of these wherever it stands: the build reads
     /// no orientation of an edge left out, and would not refuse it. The loops are taken as the
     /// build reads them, without the faces and edges left out so far.
     pub(super) fn left_by_loops(&self, body: &ImportedBody) -> BTreeMap<u64, BTreeSet<u64>> {
@@ -119,9 +119,10 @@ impl Reading<'_> {
                     Some(([a, z], false)) => [Some(z), Some(a)],
                     None => [None, None],
                 };
+                // The edge's own vertex may be a second one written at the corner's point.
                 let met = |x: &u64| {
-                    self.ends_of(*x)
-                        .is_some_and(|[v, _]| before == Some(v) && start == Some(v))
+                    let at = |v: u64| before == Some(v) || self.same_point(before, v);
+                    before == start && self.ends_of(*x).is_some_and(|[v, _]| at(v))
                 };
                 for x in run.drain(..).filter(|x| !met(x)) {
                     hold(held.entry(x).or_default(), face);
@@ -130,6 +131,12 @@ impl Reading<'_> {
             }
         });
         held
+    }
+
+    /// Whether the file writes the vertices `a` and `b` at one point (their coordinates equal).
+    fn same_point(&self, a: Option<u64>, b: u64) -> bool {
+        let at = |v: u64| self.vertex_at(v);
+        a.and_then(at).is_some_and(|p| at(b) == Some(p))
     }
 
     /// Leaves out each `EDGE_CURVE` of no length on a `LINE` ([`Joins::no_length`](super::Joins))

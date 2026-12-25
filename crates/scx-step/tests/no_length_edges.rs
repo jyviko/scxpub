@@ -667,6 +667,42 @@ fn a_face_of_no_size_does_not_hide_an_edge_at_another_corner() {
     }
 }
 
+/// The edge's vertex may be a second `VERTEX_POINT` at the corner's coordinates, which nothing
+/// else uses: the loop runs on without it there too, and the block is the block, with a face of
+/// no size on the edge and without one.
+#[test]
+fn an_edge_on_a_second_vertex_at_the_corner_is_left_out() {
+    for with_dot in [false, true] {
+        let mut w = W::default();
+        let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+        let second = w.vertex(corner(0));
+        let (still, dot) = dot(&mut w, 0, second, On::Line);
+        let mut faces = block_faces(&mut w, &vertices, |face, p| {
+            if (face, p) == (BOTTOM, 0) {
+                still.map(|e| (e, ".T.")).to_vec()
+            } else {
+                Vec::new()
+            }
+        });
+        if with_dot {
+            faces.push(dot);
+        }
+        let b = built(&solid(w, &faces)).unwrap_or_else(|e| panic!("dot {with_dot}: {e}"));
+        assert_eq!(counts(&b), (6, 12, 8), "dot {with_dot}: {:?}", b.notes);
+        assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+        let v = volume(
+            &b.body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!((v - 6000.0).abs() <= 1e-6, "dot {with_dot}: {v}");
+    }
+}
+
 /// The counts of the faces, the edges and the vertices of `b`.
 fn counts(b: &Built) -> (usize, usize, usize) {
     let b = &b.body;
