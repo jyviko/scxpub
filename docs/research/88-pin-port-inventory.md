@@ -162219,3 +162219,28 @@ moved face cut it, or the gap did not close. The body was the exact plain cut, b
   it too, whatever the promotion setting.
 
 sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also reached under a turn. retries: none.
+||||||| parent of 40405cee09 (PF8515: an edge the fitting writer leaves off its face past its reach records the gap)
+## PF8515 as built (2026-12-24): an edge left off its face by a rounding past the resolution records it
+
+- **Case.** A plug beside a leaning wall, the gap exactly the resolution: slope 1.005 with a shorter plug; slope 10 with a shorter one, a step, a corner; both
+  orders. The union was right in volume and faces, and the Full check found one rim off the other's wall (`EdgeOffFace`): by 1.0000000000011405e-5 at
+  1.005 and 1.0000000000000023e-5 at 10, against an allowance of 1e-5.
+- **The writer.** The rim does stand that far off. The exact pcurve writer reads the distance rounded, 9.999999999843e-6 at 1.005: within the edge's reach, so
+  it asks for a fit in place of refusing the edge as off the face, and only that refusal records a gap on an edge (PF605, PF606). The fitting writer takes the
+  line's projection and states its certified gap on the use. The edge was left without a record.
+- **The change.** `imprint::left_off`, asked of the uses just written: where a use's bound is past its edge's reach and the curve is not proved within that reach of
+  the surface, the edge records the gap, as the loops writer states one. A gap the search cannot tell from the reach is recorded at the upper end of its finest
+  bracket, certified on the edge's own faces where they allow it (`Claim::CurveOnSurfaces`); one proved past it to the writer's width, or as the use's
+  certified bound where that is less. Never less than the gap. A first form recorded every such gap at the wider bound, `Measured`, and took the place of an opened
+  mouth's corner record (PF3159) and of a torus seam's (PF3550); their tests caught it.
+- **An unfinished search is no measurement** (review 1276F). A search the budget ends is the Boolean's exhaustion, a stop its cancel, and its own fault the defect `EdgeGap`,
+  here and where the edge's own faces are asked for the certificate; only a bracket floating point ended is read. Every search ends before the first
+  record is written, and the merged face's splice records only once its loops are placed.
+- **Callers of the fitting writer.** The two loop writes of `imprint` (whole faces, and faces cut) are where the cases land. The merged face's splice and a contact
+  drawn on a face (`build`) and a net written as its analytic surface (`analytics`) dropped the gap in the same way and ask it too; no case here reaches those
+  three. `build::wafer` proves its arc inside the resolution, and `build::lens` records its fit's bound already.
+- **Swept.** 21 slopes, 6 shapes, gaps 0.9, 0.999, 1 and 1.001, both orders, 1,008 unions under the Full check: 8 with a definite finding before, none after; 104 of one
+  solid left open before (`EdgeOffFace`, `AtAllowance`), none after; the 120 of two bodies at 1.001 stay open (`FacesCross`). Nothing else changed.
+  Round plugs in round holes the resolution apart and rods along a flat face, 4 radii, 4 places, 864 operations: 12 left open by the same thing before, none after.
+- Tests: `leaning_gap::a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face`, with nothing left open; `a_round_plug_the_resolution_smaller_than_its_hole_leaves_no_rim_open`. `imprint::left_off_tests`: exhaustion, a stop, and what a record keeps.
+- sampled: none. retries: none. pin-shape: none. slow-downs: one certified curve-surface gap for each use whose bound is past its edge's reach; not measured.

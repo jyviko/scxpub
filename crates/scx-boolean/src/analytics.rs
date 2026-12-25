@@ -97,18 +97,28 @@ pub(crate) fn add(
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let written = match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
-            Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
-            Err(PcurveWriteError::Fit {
-                cause: FitCause::Exhausted(x),
-                ..
-            }) => return Err(BooleanError::of_budget(x)),
-            Err(PcurveWriteError::Fit {
-                cause: FitCause::Stopped,
-                ..
-            }) => return Err(BooleanError::Cancelled),
-            Ok(_) | Err(_) => continue,
-        };
+        let (written, fitted) =
+            match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(x),
+                    ..
+                }) => return Err(BooleanError::of_budget(x)),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Ok(_) | Err(_) => continue,
+            };
+        crate::imprint::record_left_off(
+            draft,
+            written.iter().flat_map(|l| &l.uses),
+            &fitted,
+            &found,
+            doc.resolution().zone().mm(),
+            budget,
+            stop,
+        )?;
         draft.edit_face(f, |r| {
             r.surface = found;
             r.loops = written;

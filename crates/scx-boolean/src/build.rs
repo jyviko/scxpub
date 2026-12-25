@@ -266,6 +266,7 @@ fn slit(
             got => break got,
         }
     };
+    let mut fits = Vec::new();
     let mut written = match first {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
@@ -273,7 +274,10 @@ fn slit(
                 .draft
                 .fitted_loops(&surface, &loops, &[], &doc, m.proofs, budget, stop)
             {
-                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => {
+                    fits = fit;
+                    w
+                }
                 // A fit's budget running out is the Boolean's, and a stop its cancel.
                 Err(PcurveWriteError::Fit {
                     cause: FitCause::Exhausted(x),
@@ -344,6 +348,8 @@ fn slit(
             u.geom = g;
         }
     }
+    let zone = doc.resolution().zone().mm();
+    crate::imprint::record_left_off(&mut m.draft, &lr.uses, &fits, &surface, zone, budget, stop)?;
     budget.charge(1)?;
     m.draft
         .edit_face(p, |r| match at {
@@ -3793,7 +3799,20 @@ fn spliced(
                     {
                         head.rotate_right(1);
                     }
-                    scx_brep::pcurve::placed(&surface, alone)
+                    let placed = scx_brep::pcurve::placed(&surface, alone);
+                    // only once the loops are placed: a refused placement leaves the draft as it was
+                    if let Ok(loops) = &placed {
+                        crate::imprint::record_left_off(
+                            &mut m.draft,
+                            loops.iter().flat_map(|l| &l.uses),
+                            &fit,
+                            &surface,
+                            doc.resolution().zone().mm(),
+                            budget,
+                            stop,
+                        )?;
+                    }
+                    placed
                 }
                 Err(e) => Err(e),
             };
