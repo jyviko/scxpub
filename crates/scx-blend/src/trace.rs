@@ -4666,7 +4666,7 @@ mod sampled {
 
 struct Tracer<'a> {
     body: &'a Brep,
-    edge: EdgeId,
+    edge: LinkEdge<'a>,
     faces: [FaceId; 2],
     blend: Blend,
     edge_t: [f64; 2],
@@ -4844,15 +4844,19 @@ struct Own<'a> {
 }
 
 impl<'a> Own<'a> {
-    fn new(body: &'a Brep, e: EdgeId, stop: &'a Stop) -> Result<Self, TraceError> {
-        let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-        let (curve, [a, b]) = curve_of(body, e)?;
-        let over = Extent1d::new(a, b).ok_or(TraceError::NoEdge { edge: e })?;
+    fn new(body: &'a Brep, e: &LinkEdge<'a>, stop: &'a Stop) -> Result<Self, TraceError> {
+        let missing = || TraceError::NoEdge { edge: e.named() };
+        let (curve, [a, b]) = e.curve(body)?;
+        let over = Extent1d::new(a, b).ok_or_else(missing)?;
+        let [v, w] = e.ends(body)?.map(|v| body.vertex(v));
+        let (Some(v), Some(w)) = (v, w) else {
+            return Err(missing());
+        };
         Ok(Self {
             curve,
             over,
-            ends: [edge.start().point(), edge.end().point()],
-            accuracy: accuracy(body, edge),
+            ends: [v.point(), w.point()],
+            accuracy: e.accuracy(body).ok_or_else(missing)?,
             stop,
         })
     }
@@ -4924,7 +4928,7 @@ fn held_past_end(
                 }
             };
             let (curve, span) = curve_of(body, seam)?;
-            let face = body.face(beside).ok_or(TraceError::NoFoot {
+            let face = body.face(beside).ok_or_else(|| TraceError::NoFoot {
                 edge: e.named(),
                 face: beside,
             })?;
@@ -4939,7 +4943,7 @@ fn held_past_end(
                     scx_brep::record::UseGeom::Pcurve { curve, .. } => Some(curve.point(there)),
                     scx_brep::record::UseGeom::Point(_) => None,
                 })
-                .ok_or(TraceError::NoFoot {
+                .ok_or_else(|| TraceError::NoFoot {
                     edge: e.named(),
                     face: beside,
                 })?;
@@ -5825,9 +5829,10 @@ fn run<R: Reach>(
         Some(_) if section == Section::Chord && matches!(asked, Size::Chamfer(_)) => Some(
             crate::chamfer_section::knife_at(body, e.single()?, &reading, asked, budget, stop)?,
         ),
-        Some(gap) => {
-            Some(in_cusp(asked, section, gap).ok_or(TraceError::KnifeEdge { edge: e.named() })?)
-        }
+        Some(gap) => Some(
+            in_cusp(asked, section, gap)
+                .ok_or_else(|| TraceError::KnifeEdge { edge: e.named() })?,
+        ),
         None => None,
     };
     // the wedge the ball sits in, read at the edge's middle; the size there (crate::size):
@@ -6110,7 +6115,7 @@ fn run<R: Reach>(
     for (k, face_id) in reading.faces.iter().enumerate() {
         let face = body
             .face(*face_id)
-            .ok_or(TraceError::NotTwoFaces { edge: e.named() })?;
+            .ok_or_else(|| TraceError::NotTwoFaces { edge: e.named() })?;
         if !face.is_region_proved() {
             return Err(TraceError::RegionUnproved { face: *face_id });
         }
@@ -6675,7 +6680,7 @@ fn run<R: Reach>(
         },
         inward: [Vec2::default(); 2],
         body,
-        edge: sole,
+        edge: *e,
         faces: reading.faces,
         blend: seed_blend,
         edge_t: [ta, tb],
@@ -7667,7 +7672,7 @@ fn run<R: Reach>(
         let near = tight.name(near, budget, stop)?;
         let read = first_reads(&tracer, &reading, tm, &near, budget, stop);
         tight.name(read, budget, stop)?;
-        R::solved_near(reading.faces, near, &tracer.blend).ok_or(TraceError::Station {
+        R::solved_near(reading.faces, near, &tracer.blend).ok_or_else(|| TraceError::Station {
             edge: e.named(),
             cause: StationError::Undecided {
                 t: tm,
@@ -8052,7 +8057,9 @@ fn centre_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, TraceError> {
-    let here = read(tracer.body, tracer.edge, t.clamp(ta, tb), budget, stop)?;
+    let here = tracer
+        .edge
+        .read(tracer.body, t.clamp(ta, tb), budget, stop)?;
     if here.faces != reading.faces {
         return Ok(None);
     }
@@ -9168,7 +9175,7 @@ fn first_solved<S>(
     stop: &Stop,
     solve: impl Fn(&Blend, f64, [Point2; 2]) -> Result<S, StationError>,
 ) -> Result<S, TraceError> {
-    let e = tracer.edge;
+    let e = tracer.edge.named();
     let mut first = seeds;
     if let Some(nears) = own {
         let each = tracer.blend.supports().iter().zip(nears).zip(reading.faces);
@@ -9261,7 +9268,7 @@ fn along_far_edge(
         let far = |foot: Option<Point3>, budget: &mut Budget| -> Result<_, TraceError> {
             Ok(match foot {
                 Some(p) => edge_within(tracer.body, face, p, tracer.tol, budget, stop)?
-                    .filter(|x| *x != tracer.edge && !asked.contains(x)),
+                    .filter(|x| !tracer.edge.covers(*x) && !asked.contains(x)),
                 None => None,
             })
         };
@@ -9426,7 +9433,7 @@ fn far_edge_samples(
             .flat_map(scx_brep::Loop::uses)
             .map(|u| u.record().edge)
     });
-    for x in edges.filter(|x| *x != tracer.edge) {
+    for x in edges.filter(|x| !tracer.edge.covers(*x)) {
         let Ok((curve, [a, b])) = curve_of(tracer.body, x) else {
             continue;
         };
@@ -9541,7 +9548,7 @@ fn rolls_across(
     // an edge of the face with no foot is not passed over: the seam is not known (PF1507)
     if nearest.skipped {
         return Err(TraceError::NoFoot {
-            edge: tracer.edge,
+            edge: tracer.edge.named(),
             face,
         });
     }
@@ -9645,7 +9652,7 @@ fn end_on_faces(
         .zip(joins)
         .filter_map(|(t, join)| (inner || join.is_none()).then_some(t));
     for t in at {
-        let here = read(tracer.body, tracer.edge, t, budget, stop)?;
+        let here = tracer.edge.read(tracer.body, t, budget, stop)?;
         if here.faces != reading.faces {
             continue;
         }
@@ -9674,7 +9681,7 @@ fn first_reads(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TraceError> {
-    let e = tracer.edge;
+    let e = tracer.edge.named();
     // a chamfer held from the edge has no point standing off its faces (row PF4992): its feet
     // are solved alone, and no offset can be tighter than a face
     let held_from_edge = matches!(tracer.blend.size(), DefSize::Chords(_));
@@ -9733,7 +9740,7 @@ fn march_run<R: Reach>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
-    let e = tracer.edge;
+    let e = tracer.edge.named();
     let [start_join, end_join] = joins;
     let [s0, s1] = tracer.blend.supports();
     first_reads(tracer, reading, tm, &first.near(), budget, stop)?;
@@ -10136,7 +10143,7 @@ fn chord_clear(
         if narrowed.get(k) == Some(&true) && !into(k) {
             let on = blend.touched(t, uv, tol);
             return Err(TraceError::ChordCrosses {
-                edge: tracer.edge,
+                edge: tracer.edge.named(),
                 face: on.and_then(|k| feet_on.0.get(k).copied()),
                 t,
                 fits: None,
@@ -10155,7 +10162,15 @@ fn chord_clear(
         } else {
             blend
         };
-        match chord_clear_at(blend, tracer.edge, feet_on, (t, uv), tol, budget, stop) {
+        match chord_clear_at(
+            blend,
+            tracer.edge.named(),
+            feet_on,
+            (t, uv),
+            tol,
+            budget,
+            stop,
+        ) {
             Err(TraceError::ChordCrosses { edge, face, t, .. }) => {
                 let fits = widest_clear(blend, &knots, tol, budget, stop)?;
                 return Err(TraceError::ChordCrosses {
@@ -12337,10 +12352,12 @@ impl<'a> Tracer<'a> {
             .faces
             .get(j)
             .copied()
-            .ok_or(TraceError::NotTwoFaces { edge: self.edge })?;
-        self.body
-            .face(id)
-            .ok_or(TraceError::NotTwoFaces { edge: self.edge })
+            .ok_or_else(|| TraceError::NotTwoFaces {
+                edge: self.edge.named(),
+            })?;
+        self.body.face(id).ok_or_else(|| TraceError::NotTwoFaces {
+            edge: self.edge.named(),
+        })
     }
 
     /// `cell` moved by whole periods of face `j`'s surface towards the face's uv box.
@@ -12514,7 +12531,7 @@ impl<'a> Tracer<'a> {
         self.blend
             .knot_station(k)
             .map_err(|cause| TraceError::Station {
-                edge: self.edge,
+                edge: self.edge.named(),
                 cause,
             })
     }
@@ -12717,7 +12734,7 @@ impl<'a> Tracer<'a> {
         self.blend
             .station_from(t, RailKnot::between(a, b, t))
             .map_err(|cause| TraceError::Station {
-                edge: self.edge,
+                edge: self.edge.named(),
                 cause,
             })
     }
@@ -12739,10 +12756,13 @@ impl<'a> Tracer<'a> {
         let (Some(&face), Some(&foot)) = (self.faces.get(j), end.feet.get(j)) else {
             return Ok(false);
         };
-        let Ok(cands) = crate::leave::candidates(self.body, self.edge, face) else {
+        // of a pair, all the face's edges: its own two are passed over below
+        let own = self.edge.single().ok();
+        let Ok(cands) = crate::leave::candidates_of(self.body, own, face) else {
             return Ok(false);
         };
-        for c in cands.iter().filter(|c| c.ends.iter().any(|(w, _)| *w == v)) {
+        let others = cands.iter().filter(|c| !self.edge.covers(c.edge));
+        for c in others.filter(|c| c.ends.iter().any(|(w, _)| *w == v)) {
             budget.charge(1)?;
             let domain = Extent1d::new(c.interval[0], c.interval[1]);
             let near = match c.curve.invert_within(foot, domain.as_ref(), budget, stop) {
@@ -12987,7 +13007,7 @@ impl<'a> Tracer<'a> {
         if leg.exits != [None, None] {
             return Ok(false);
         }
-        let own = Own::new(self.body, self.edge, stop)?;
+        let own = Own::new(self.body, &self.edge, stop)?;
         let open = [true, true];
         let held = leg.spans.len();
         let mut cur = *cur;
@@ -13479,7 +13499,7 @@ impl<'a> Tracer<'a> {
                 .flat_map(scx_brep::Vertex::edges);
             for seam in seams.filter(|x| x.fins().count() == 2 && x.fins().all(|f| f.face == face))
             {
-                if Own::new(self.body, seam.id(), stop)?.holds(points, budget)? {
+                if Own::new(self.body, &seam.id().into(), stop)?.holds(points, budget)? {
                     return Ok(true);
                 }
             }
@@ -13517,7 +13537,7 @@ impl<'a> Tracer<'a> {
             return Ok(None);
         };
         let from = k0.near().uv;
-        let own = Own::new(self.body, self.edge, stop)?;
+        let own = Own::new(self.body, &self.edge, stop)?;
         let open = [true, true];
         let whole = (t_end - k0.t()).abs();
         let mut s = self.step(k0).min(whole);
@@ -13619,7 +13639,15 @@ impl<'a> Tracer<'a> {
             if self.inside_edge(t) {
                 // beside the edge itself no foot has rolled off a face
                 let feet_on = (self.faces, [None; 2]);
-                chord_clear_at(whole, self.edge, feet_on, (t, uv), self.tol, budget, stop)?;
+                chord_clear_at(
+                    whole,
+                    self.edge.named(),
+                    feet_on,
+                    (t, uv),
+                    self.tol,
+                    budget,
+                    stop,
+                )?;
                 leg.clear = [leg.clear[0], t];
             }
             *read += 1;
@@ -13799,14 +13827,14 @@ impl<'a> Tracer<'a> {
                     }
                     Err(cause) => {
                         return Err(TraceError::Rail {
-                            edge: here.edge,
+                            edge: here.edge.named(),
                             cause,
                         });
                     }
                 };
                 if here.folds(&cur) {
                     return Err(TraceError::Folds {
-                        edge: here.edge,
+                        edge: here.edge.named(),
                         t: cur.t(),
                     });
                 }
@@ -13827,7 +13855,7 @@ impl<'a> Tracer<'a> {
                 && let Some(cause) = cur.rate_knot_line()
             {
                 let refused = TraceError::Rail {
-                    edge: here.edge,
+                    edge: here.edge.named(),
                     cause,
                 };
                 let t1 = cur.t();
@@ -13878,7 +13906,7 @@ impl<'a> Tracer<'a> {
                     break;
                 }
                 return Err(TraceError::Stalled {
-                    edge: here.edge,
+                    edge: here.edge.named(),
                     t: cur.t(),
                     step: h,
                 });
@@ -14053,7 +14081,7 @@ impl<'a> Tracer<'a> {
                     let spine = here.blend.spine();
                     if (spine.point(t_end) - spine.point(cur.t())).length() <= here.tol {
                         let err = TraceError::Stalled {
-                            edge: here.edge,
+                            edge: here.edge.named(),
                             t: cur.t(),
                             step: (t1 - cur.t()).abs(),
                         };
@@ -14209,7 +14237,7 @@ impl<'a> Tracer<'a> {
                 match self.closing(&cur, dir, (!over).then_some(open), budget, stop)? {
                     Closing::Closed(t_end, c) => {
                         let refused = TraceError::Stalled {
-                            edge: here.edge,
+                            edge: here.edge.named(),
                             t: cur.t(),
                             step: h,
                         };
@@ -14241,7 +14269,7 @@ impl<'a> Tracer<'a> {
                     break;
                 }
                 return Err(TraceError::Folds {
-                    edge: here.edge,
+                    edge: here.edge.named(),
                     t: knot.t(),
                 });
             }
@@ -14406,18 +14434,18 @@ impl<'a> Tracer<'a> {
                 let kout = here
                     .end_knot(&st, arriving(dir))
                     .map_err(|cause| TraceError::Rail {
-                        edge: here.edge,
+                        edge: here.edge.named(),
                         cause,
                     })?;
                 if here.folds(&kout) {
                     return Err(TraceError::Folds {
-                        edge: here.edge,
+                        edge: here.edge.named(),
                         t: kout.t(),
                     });
                 }
                 budget.charge(2)?;
                 let cut = here.span(&cur, &kout).map_err(|cause| TraceError::Rail {
-                    edge: here.edge,
+                    edge: here.edge.named(),
                     cause,
                 })?;
                 for (i, f) in found.iter().enumerate() {
@@ -14576,7 +14604,7 @@ impl<'a> Tracer<'a> {
             return Ok(Sampled::Uncrossed);
         };
         let rail = |cause| TraceError::Rail {
-            edge: self.edge,
+            edge: self.edge.named(),
             cause,
         };
         budget.charge(8)?;
@@ -14674,7 +14702,7 @@ impl<'a> Tracer<'a> {
         }
         if self.folds(&joint.far_knot) {
             return Err(TraceError::Folds {
-                edge: self.edge,
+                edge: self.edge.named(),
                 t: joint.t,
             });
         }
@@ -14818,7 +14846,7 @@ impl<'a> Tracer<'a> {
         if self.blend.crosses_line(from, ahead) {
             let t = [cur.t().min(t1), cur.t().max(t1)];
             return Err(TraceError::Rail {
-                edge: self.edge,
+                edge: self.edge.named(),
                 cause: RailError::KnotLine { t },
             });
         }
@@ -14990,7 +15018,7 @@ impl<'a> Tracer<'a> {
                 return match wide {
                     Some((kept, _)) => kept,
                     None => Err(TraceError::Stalled {
-                        edge: self.edge,
+                        edge: self.edge.named(),
                         t: cur.t(),
                         step: least,
                     }),
@@ -15128,11 +15156,11 @@ impl<'a> Tracer<'a> {
         budget.charge(1)?;
         let (seed, side) = (self.blend.seed_toward(cur, t1), arriving(t1 - cur.t()));
         let station = |cause| TraceError::Station {
-            edge: self.edge,
+            edge: self.edge.named(),
             cause,
         };
         let rail = |cause| TraceError::Rail {
-            edge: self.edge,
+            edge: self.edge.named(),
             cause,
         };
         // at the end of a held chamfer's edge its rails may turn, where it starts to narrow into
@@ -15245,7 +15273,7 @@ impl<'a> Tracer<'a> {
             && !self.ends_at(span, t, k0, dir)
         {
             return Err(TraceError::LeavesWedge {
-                edge: self.edge,
+                edge: self.edge.named(),
                 t,
                 turns: false,
             });
@@ -15341,7 +15369,15 @@ impl<'a> Tracer<'a> {
         let seeds = span.controls().map(|[p, ..]| p);
         for u in [lo, 0.5 * (lo + hi), hi] {
             if followed(u) {
-                spine_on_walls(self.edge, &self.blend, u, seeds, self.tol, budget, stop)?;
+                spine_on_walls(
+                    self.edge.named(),
+                    &self.blend,
+                    u,
+                    seeds,
+                    self.tol,
+                    budget,
+                    stop,
+                )?;
             }
         }
         let mut kept = self
@@ -15369,7 +15405,8 @@ impl<'a> Tracer<'a> {
                 // followed from the edge's end, so only from a span that begins there
                 _ if near == joint => kept.insert(crate::wedge::PastEnd::new(
                     self.body,
-                    self.edge,
+                    // read at the edge's own parameter, which a pair's second edge may not share
+                    self.edge.single()?,
                     spine,
                     (joint, after),
                     (starts, swapped),
@@ -15378,7 +15415,7 @@ impl<'a> Tracer<'a> {
                 )?),
                 _ => {
                     return Err(TraceError::LeavesWedge {
-                        edge: self.edge,
+                        edge: self.edge.named(),
                         t: [lo, hi],
                         turns: false,
                     });
@@ -15402,8 +15439,10 @@ impl<'a> Tracer<'a> {
         joint: f64,
         to: f64,
     ) -> Result<([crate::wedge::Start; 2], bool), TraceError> {
-        let missing = || TraceError::NoEdge { edge: self.edge };
-        let edge = self.body.edge(self.edge).ok_or_else(missing)?;
+        let missing = || TraceError::NoEdge {
+            edge: self.edge.named(),
+        };
+        let edge = self.body.edge(self.edge.at(joint).0).ok_or_else(missing)?;
         let mut own = edge.uses().map(scx_brep::Use::face);
         let (Some(f0), Some(f1)) = (own.next(), own.next()) else {
             return Err(missing());
@@ -15414,7 +15453,7 @@ impl<'a> Tracer<'a> {
             || self.faces == [f0.id(), f1.id()];
         let faces = if same { [f0, f1] } else { [f1, f0] };
         let unread = || TraceError::LeavesWedge {
-            edge: self.edge,
+            edge: self.edge.named(),
             t: [joint.min(to), joint.max(to)],
             turns: false,
         };
@@ -15486,7 +15525,7 @@ impl<'a> Tracer<'a> {
         let [c0, c1] = span.cells();
         // read only on the refusal path (row PF3727)
         let turned = || TraceError::LeavesWedge {
-            edge: self.edge,
+            edge: self.edge.named(),
             t: [lo, hi],
             turns: self.wedge_turns(span),
         };
@@ -15778,7 +15817,7 @@ impl<'a> Tracer<'a> {
             let mut v = Vec::new();
             for u in face.uses() {
                 let e = u.edge();
-                if e.id() == self.edge {
+                if self.edge.covers(e.id()) {
                     continue;
                 }
                 match e.bounding_box() {
@@ -15882,10 +15921,9 @@ impl<'a> Tracer<'a> {
     /// its own vertex (joined there to nothing, or to itself), so both legs end at that one
     /// vertex and the rail runs on across it from one leg into the other (row PF2463).
     fn runs_on_round(&self, join: Option<VertexId>) -> bool {
-        self.body.edge(self.edge).is_some_and(|e| {
-            let v = e.start().id();
-            v == e.end().id() && join.is_none_or(|j| j == v)
-        })
+        self.edge
+            .ends(self.body)
+            .is_ok_and(|[v, w]| v == w && join.is_none_or(|j| j == v))
     }
 
     /// Whether the foot of rail `j` at `end`, read outside its face, is still on it: within the
@@ -16896,7 +16934,7 @@ mod tests {
                 inward: [Vec2::default(); 2],
                 sides: Sides::default(),
                 body: &body,
-                edge: edge.id(),
+                edge: edge.id().into(),
                 faces: [f0.id(), f1.id()],
                 blend: Blend::new(
                     [support(f0), support(f1)],
@@ -18155,7 +18193,7 @@ mod tests {
             )
             .unwrap();
             let mut t = bare(&body, faces[wall].id(), blend);
-            t.edge = rim;
+            t.edge = rim.into();
             t.faces = [faces[0].id(), faces[1].id()];
             t.tol = 1e-6;
             t.past = [true; 2];
@@ -18294,7 +18332,7 @@ mod tests {
             sides: Sides::default(),
             inward: [Vec2::default(); 2],
             body,
-            edge: body.edges().next().unwrap().id(),
+            edge: body.edges().next().unwrap().id().into(),
             faces: [face; 2],
             blend,
             edge_t: [0.0, 6.0],
@@ -18360,7 +18398,7 @@ mod tests {
                 .find(|f| *f != face)
                 .unwrap();
             let mut t = bare(&body, face, blend.clone());
-            t.edge = edge;
+            t.edge = edge.into();
             t.faces = [face, wall];
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let first = blend.station_from(3.3, seeds(3.3)).unwrap();
@@ -18468,7 +18506,7 @@ mod tests {
         };
         let march = |proved: Option<&Proved>| {
             let mut t = bare(&body, faces[0].id(), blend.clone());
-            t.edge = edge.id();
+            t.edge = edge.id().into();
             t.faces = faces.map(scx_brep::Face::id);
             t.edge_t = [0.0, 10.0];
             t.proved = [None, proved];
@@ -19150,7 +19188,8 @@ mod tests {
                 .edges()
                 .find(|e| y0(e.start().point()) && y0(e.end().point()))
                 .unwrap()
-                .id();
+                .id()
+                .into();
             let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
                 .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
             let span = t.span(&a, &b).unwrap();
@@ -19206,7 +19245,8 @@ mod tests {
                 .edges()
                 .find(|e| y0(e.start().point()) && y0(e.end().point()))
                 .unwrap()
-                .id();
+                .id()
+                .into();
             let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
                 .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
             let span = t.span(&a, &b).unwrap();
@@ -19260,8 +19300,8 @@ mod tests {
                 e.unwrap().id()
             };
             let mut t = bare(&body, face, blend.clone());
-            t.edge = along(if other { [-0.5, 0.5] } else { [0.5, 1.5] });
-            let own = Own::new(&body, t.edge, &stop).unwrap();
+            t.edge = along(if other { [-0.5, 0.5] } else { [0.5, 1.5] }).into();
+            let own = Own::new(&body, &t.edge, &stop).unwrap();
             assert_eq!(own.accuracy, zone);
             let [a, b] = [(1.0, Approach::Above), (5.0, Approach::Below)]
                 .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
@@ -19553,7 +19593,7 @@ mod tests {
         let mut two = Budget::new(2 * one);
         assert_eq!(t.knot_aimed(&cur, t1, false, &mut two), Ok(kept));
 
-        let (edge, at) = (t.edge, [cur.t(), t1]);
+        let (edge, at) = (t.edge.named(), [cur.t(), t1]);
         let rail = |cause| TraceError::Rail { edge, cause };
         let wedge = |turns| TraceError::LeavesWedge { edge, t: at, turns };
         // the kept span, then `err` at every shorter try
@@ -19947,7 +19987,7 @@ mod tests {
             sides: Sides::default(),
             inward: [Vec2::default(); 2],
             body: &body,
-            edge: e,
+            edge: e.into(),
             faces: run.faces(),
             blend: run.blend().clone(),
             edge_t,
