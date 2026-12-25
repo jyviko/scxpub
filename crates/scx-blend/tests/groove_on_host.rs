@@ -1982,6 +1982,49 @@ fn a_ball_in_a_slit_rods_opening_stays_on_nets() {
     }
 }
 
+/// A bar over a turned slit's opening, clear of the host, is no part of what is picked, on nets as
+/// on the host's own surfaces (review 1289S): it is there whole when the rims are chamfered.
+#[test]
+fn a_bar_over_a_turned_slits_opening_stays_on_nets() {
+    let (st, ct) = fmath::sin_cos(15.0_f64.to_radians());
+    let bar = with_cx(|cx| {
+        let (x, y) = (-0.55, -0.02);
+        let at = [ct * x - st * y, st * x + ct * y, 10.05];
+        let f = frame(at, [0.0, 0.0, 1.0], [ct, st, 0.0]);
+        scx_make::block(&f, [mm(1.1), mm(0.04), mm(0.04)], cx)
+            .unwrap()
+            .body
+    });
+    let mut off = Vec::new();
+    for torus in [true, false] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("torus {torus} {proofs:?}");
+            let host = leaning(0.0, torus, 6.15, [5.0; 2], 15.0, proofs);
+            let body = boolean_under(&host, &bar, BooleanOp::Union, proofs);
+            assert_eq!(body.lumps().count(), 2, "{what}");
+            let of = |b: &Brep| chamfer_nets(&on_nets(b), &rims(b), 0.6, (false, proofs));
+            let (alone, out) = match (of(&host), of(&body)) {
+                (Ok(alone), Ok(out)) => (alone, out),
+                (a, b) => {
+                    let [a, b] = [a, b].map(|r| r.map(|b| vol(&b)));
+                    off.push(format!("{what}: alone {a:?}, with the bar {b:?}"));
+                    continue;
+                }
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mid = Point3::new(0.0, 0.0, 10.07);
+            let inside = scx_bodyq::classify_point(&out, mid, &mut budget, &stop).unwrap();
+            let held =
+                matches!(inside, scx_bodyq::PointClass::In(r) if out.lumps().any(|l| l == r));
+            let (n, more) = (out.lumps().count(), vol(&out) - vol(&alone));
+            if n != 2 || !held || (more - vol(&bar)).abs() > 1e-6 {
+                off.push(format!("{what}: {n} solids, {more} more, {inside:?}"));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
 /// Another solid in the groove's opening, or in a hole beside it, is none of the picked rod's: it
 /// stays as it was while the rims are chamfered (row `PF7999`). A ball of radius 0.05 at z 8.5, where
 /// the opening of walls square and leaning 30 spans x 0 to 0.866, clear of both; the bevels of a wall
