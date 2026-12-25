@@ -161562,5 +161562,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 
 - **What was wrong.** `tangency::across` proves two faces tangent along an edge from a NURBS image of each, cut to the box of the edge's path on the face's chart. `uv_box` enclosed that path in four pieces. On a cylinder's or a cone's chart a piece has no finite angle while its enclosure in space holds the axis, and the enclosure widens with the degree: at degree 9 the first quarter of a quarter circle had none. No box, no image, no proof on any piece. The join was told `Unproven`, with a sampled angle well within the limit.
 - **Cure.** A piece with no finite enclosure is halved, each up to `MAX_DEPTH` (10) times. A path through the axis still has no box, and the halving ends there.
+- **Its cost.** Each half is a unit of the budget and polls the stop, so a long search ends as exhausted or cancelled, never as a curve with no box.
+- **The first four pieces share their ends** (t2, 1288S). On a grid `t0 + k step` a piece could end one rounding short of the next one's start, and a whole knot span can lie in that gap: neither the box nor the proof saw it. The cuts are now midpoints, each computed once.
 - The bound and its limit are as before, so a real miss stays `Unproven`: tested at 1 part in 1e6 over the limit, twice it, and 0.1 radian.
 - Found on the trial of PF8801 (all corner fills at degree 9): three of the nine joins of `the_r5_box_corner_is_filled_g2` lost their proof, and have it back.
