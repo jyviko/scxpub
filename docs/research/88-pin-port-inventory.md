@@ -161567,6 +161567,27 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Change.** Such an edge is read on the new surface, which turns about the same axis. No other surface is read
   differently.
 - **Built now:** `bare_nurbs`, `boss_only_nurbs`, `rounds_nurbs`, `boss_rounds_nurbs` of `acid_1_half_torus`, at the derived volumes.
-  `boss_notch_nurbs` stays refused: the feature split declines on a deletion (`MixedLoops`).
+  `boss_notch_nurbs` followed (below).
 - **Test.** `acid_shells::a_half_torus_of_nets_is_shelled_as_its_own_faces_are`: sharp and rounded rims, two walls each, against
   Pappus and Steiner.
+### PF7834, PF7836, PF7833 (rest) as built (2026-12-25): three refusals of acid shells whose faces are nets
+All Sample, geometry promotion off; the pin builds each.
+- **A cone and its own cap (PF7834, acid-7).** `FacesUndecided`, `Ceiling`: the bands beside the shared edge left one ask that ran to the
+  pair's limit. A plane and a net have the crease proof (`plane_crease_clean`) at that ask; two nets had it only where the edge runs across
+  the box (PF6926), because a block's twin took twice its work with both. Now a flat net beside a curved one has it as a plane does, and two
+  flat nets still do not. The pin asks no such question of a pair.
+- **An edge of 1,056 pieces (PF7836, acid-2).** `Join`, `Crease`: `smooth_image` joined the pieces of a carried edge within exactly their own
+  gap, and `NurbsCurve::joined` rounds that distance another way: one piece was one unit in the last place past it. The pieces are joined
+  within the approximation tolerance; their gap is recorded as before.
+- **A bore that has no filling, beside a notch (PF7833, acid-1).** `TopologyChanges`: the notch crosses the wall, and the feature split
+  declined because the boss's bore, a through feature, refused its own deletion (`MixedLoops`). Such a feature now stays in the body, as a
+  blind one did. Where it is the one that breaks through, that body's offset refuses.
+- **PF7693, by the same change.** Acid test 3's padded block, eight bores and one round it, shelled closed by 1.2, faces their own: the pads and the bores
+  that cut them are one through feature with no filling, so the split had declined. It builds now at 22311.894436, 22311.894411 by hand
+  (100 faces, Full clean, nothing undecided, both modes); solidcore refuses it. It owes `PinRetry` and `ScxRetry`.
+- **Built now:** `holes_nurbs`, `holes_draft_nurbs`, `holes_draft_pocket_nurbs`; `round_draft_nurbs`, `round_bosses_draft_nurbs`;
+  `boss_notch_nurbs`, at the derived volumes. The truth of `holes`, not derived before: 212722.800934.
+- **Open.** acid-7 with its rounds: a rim's round held as a net is not read as running along its rail (`drop::collapsing`), and with that
+  read the rounds' deletion refuses nets (`MixedLoops`, PF8819). acid-8, two bores or more (PF7739). acid-9's bore and ball is refused with its own
+  faces too (PF7689).
+- **Test.** `acid_shells::a_cone_of_nets_is_shelled_as_its_own_faces_are`. The other two are held by the lab's points.

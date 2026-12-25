@@ -2873,9 +2873,10 @@ fn pair<'n, 'b: 'n>(
     // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
     // that runs across the box or reaches an ask, in place of the crease's trace where it
     // decides. PF6926: a net x net pair, one of them flat, is tried where the edge runs across
-    // the box and not at the first ask: along a side its bands decide it for less (a block's
-    // twin took twice its work with both). Reading a net's heights costs a product a control
-    // point, once a face.
+    // the box. At the first ask only where the other is curved (PF7834: the ask the bands of a
+    // cone's net and its cap's leave ran to the pair's limit): two flat nets' bands decide them
+    // for less (a block's twin took twice its work with both). Reading a net's heights costs a
+    // product a control point, once a face.
     let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
     // Two curved faces on shared edges, decided whole from both faces' enclosures (`band::both`,
     // row PF6873): before the bands, whose many pieces and the search they leave are what it
@@ -2894,7 +2895,9 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
-    let mut creased = !plane(a) && !plane(b);
+    let mut creased = !plane(a)
+        && !plane(b)
+        && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
     if band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
         let most = band::crease::Cells::Most;

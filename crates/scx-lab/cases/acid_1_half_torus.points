@@ -92,8 +92,7 @@ point boss_notch
   expect match
 
 point boss_notch_nurbs
-  note NURBS twin of boss_notch. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Control: boss and notch, no rounds. Derived volume 4412.237.
-  row PF7833
+  note NURBS twin of boss_notch. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: boss and notch, no rounds. Derived volume 4412.237.
   mode sample
   param boss seam
   param notch yes
@@ -101,9 +100,7 @@ point boss_notch_nurbs
   param rounds no
   param wall 0.6
   pin {"area":14705.70131435449,"edges":23,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":4412.236954072149}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":7,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
-  twin scx PF7833 verdict right=analytic
+  expect match
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point bare
