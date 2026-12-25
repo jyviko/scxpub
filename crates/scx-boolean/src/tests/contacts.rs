@@ -802,7 +802,10 @@ fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
     };
     let mut touch = |sides: &[Side]| {
         let mut m = m.clone();
-        let live = kept(sides);
+        let live = crate::cells::Pieces {
+            live: kept(sides),
+            merged: Vec::new(),
+        };
         crate::cells::touches(ops, &mut m, &ff.edge_touches, &live, &mut budget, &stop)
     };
     match touch(&Side::BOTH) {

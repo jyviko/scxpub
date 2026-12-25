@@ -1369,3 +1369,66 @@ fn a_lens_wider_than_the_capture_distance_is_refused_in_a_union_only() {
         full_clean(&done.body, &tag);
     }
 }
+
+/// A cube of side 4 standing on its corner upside down, the corner on the underside of a slab, cut
+/// across 1 under it. The tip's three walls run on in the rest's, so each pair is one face of the
+/// result, named after the first operand's. Whichever comes first, the result is the cube and the
+/// slab sharing one vertex, which the slab's underside holds alone (`PF7500`: with the tip second
+/// its walls were read as gone, and the underside did not hold it).
+#[test]
+fn a_tip_set_on_its_foot_touches_the_slab_over_it_in_every_order() {
+    let doc = Document::default();
+    let boxed = |lo: [f64; 3], size: [f64; 3]| {
+        let at = Point3::new(lo[0], lo[1], lo[2]);
+        let f = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        block(&f, size.map(Length::from_mm), &doc).unwrap().body
+    };
+    let op = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut PlainCx::new().cx(&doc)).unwrap();
+    let apex = Point3::new(0.0, 0.0, 10.0);
+    // the cube's edges from the corner, down at a third of a turn from each other
+    let (out, down) = ((2.0_f64 / 3.0).sqrt(), -(1.0_f64 / 3.0).sqrt());
+    let along = |turn: f64| {
+        let (s, c) = fmath::sin_cos(turn * 2.0 * PI / 3.0);
+        Vec3::new(out * c, out * s, down)
+    };
+    let cube = block(
+        &Frame::new(apex, along(2.0), along(1.0)).unwrap(),
+        [4.0; 3].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let slab = boxed([-5.0, -5.0, 10.0], [10.0, 10.0, 4.0]);
+    let over = boxed([-10.0, -10.0, 9.0], [20.0, 20.0, 1.0]);
+    let tip = op(&cube, &over, BooleanOp::Intersect).body;
+    let foot = op(&cube, &over, BooleanOp::Subtract).body;
+    let unite = |a: &Brep, b: &Brep| op(a, b, BooleanOp::Union).body;
+    for (tag, a, b) in [
+        ("tip second", unite(&foot, &slab), tip.clone()),
+        ("tip first", tip.clone(), unite(&foot, &slab)),
+        ("foot last", unite(&slab, &tip), foot.clone()),
+        ("slab last", unite(&foot, &tip), slab.clone()),
+    ] {
+        let done = op(&a, &b, BooleanOp::Union);
+        assert!(
+            done.report.warnings.is_empty(),
+            "{tag}: {:?}",
+            done.report.warnings
+        );
+        let body = &done.body;
+        assert!((volume(body) - 464.0).abs() < 1e-9, "{tag}");
+        assert_eq!(body.faces().count(), 12, "{tag}");
+        let there: Vec<_> = body
+            .vertices()
+            .filter(|v| v.point().distance(apex) < 1e-6)
+            .map(scx_brep::Vertex::id)
+            .collect();
+        assert_eq!(there.len(), 1, "{tag}");
+        let round = body
+            .faces()
+            .filter(|f| f.uses().any(|u| there.contains(&u.start().id())))
+            .count();
+        assert_eq!(round, 4, "{tag}: the cube's walls and the slab's underside");
+        full_clean(body, tag);
+    }
+}

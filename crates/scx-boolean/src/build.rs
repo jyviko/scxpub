@@ -2027,6 +2027,14 @@ fn selected(
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
+        // A wall that runs on in the other operand's is one face named after one of the two; the
+        // step reads it for the other too, where the touch is proved on it.
+        let merged: Vec<(FaceId, Side, FaceId)> = absorbed
+            .values()
+            .copied()
+            .filter(|(f, ..)| kept.contains_key(f) && m.draft.face(*f).is_some())
+            .collect();
+        let live = cells::Pieces { live, merged };
         cells::touches(ops, &mut m, &ff.touches, &live, budget, stop)?;
         cells::touches(ops, &mut m, &ff.edge_touches, &live, budget, stop)?;
     }

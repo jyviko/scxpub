@@ -633,12 +633,79 @@ fn signs(
         .collect()
 }
 
+/// The faces of the result as [`touches`] reads them: each with its side and the operand face it
+/// is a piece of.
+pub(crate) struct Pieces {
+    /// The live kept faces under the operand face they are named after.
+    pub(crate) live: Vec<(FaceId, Side, FaceId)>,
+    /// Those of them that pieces of other faces were merged into, under each of those faces.
+    pub(crate) merged: Vec<(FaceId, Side, FaceId)>,
+}
+
+/// The faces of the result that hold the touch `t` inside them and need a lone point there, where
+/// a face at it is kept only as a part of one it was merged into: a tip set on its foot, whose
+/// walls are the foot's, under a slab its point reaches (`PF7500`; without this the slab held the
+/// point or not by which operand came first). Only a touch proved one point and proved, in each of
+/// its two faces, on the boundary or inside a piece; `None` for any other, also where a foot is not
+/// found, and the result is what it was without this reading.
+// perf: only for a touch one of whose faces has no piece of its own at it: a foot on each piece of
+// the two faces until one holds it.
+fn on_merged(
+    m: &Imprint,
+    t: &Touch,
+    faces: &Pieces,
+    merged: Option<VertexId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(FaceId, scx_num::vector2d::Point2)>>, BooleanError> {
+    if !t.alone || faces.merged.is_empty() {
+        return Ok(None);
+    }
+    let mut lone = Vec::new();
+    for (side, of) in [Side::A, Side::B].into_iter().zip(t.faces) {
+        let pieces = || {
+            let all = faces.live.iter().chain(&faces.merged);
+            all.filter(move |k| (k.1, k.2) == (side, of)).map(|k| k.0)
+        };
+        if merged.is_some_and(|v| pieces().any(|f| uses_vertex(m, f, v))) {
+            continue;
+        }
+        let mut inside = None;
+        for f in pieces() {
+            stop.check()?;
+            let view = m.draft.face(f).ok_or_else(defect)?;
+            let domain = view.uv_box();
+            let Ok(foot) = view
+                .surface()
+                .invert(t.at, None, domain.as_ref(), budget, stop)
+            else {
+                stop.check()?;
+                return Ok(None);
+            };
+            let uv = foot.foot().at;
+            if view.contains_uv(uv) == Some(UvSide::Inside) {
+                inside = Some((f, uv));
+                break;
+            }
+        }
+        let Some(at) = inside else {
+            return Ok(None);
+        };
+        // The two faces are one there: nothing touches.
+        if lone.iter().any(|&(f, _)| f == at.0) {
+            return Ok(None);
+        }
+        lone.push(at);
+    }
+    Ok(Some(lone))
+}
+
 /// Writes each touch inside a face where both faces keep a piece (the result meeting
 /// itself at a point, D5): a vertex there (the merged point's, where the touch has one)
 /// and, in each kept piece whose inside holds the touch, a loop of one point use on a
 /// collapsed edge at it, scx-brep's lone vertex in a face (01, the entity table). A face
-/// whose boundary already passes through the vertex needs no loop. `kept` lists the live
-/// kept faces with their operand faces.
+/// whose boundary already passes through the vertex needs no loop. A face kept only as a part of
+/// one it was merged into is read too, where the touch is proved on it ([`on_merged`]).
 ///
 /// # Errors
 ///
@@ -651,22 +718,21 @@ pub(crate) fn touches(
     ops: Operands<'_>,
     m: &mut Imprint,
     touches: &[Touch],
-    kept: &[(FaceId, Side, FaceId)],
+    faces: &Pieces,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     for t in touches {
         let pieces = |side: Side, of: FaceId| {
-            kept.iter()
-                .filter(move |k| (k.1, k.2) == (side, of))
-                .map(|k| k.0)
+            let live = faces.live.iter();
+            live.filter(move |k| (k.1, k.2) == (side, of)).map(|k| k.0)
         };
         let sides = [Side::A, Side::B];
-        if !sides
+        let both = sides
             .into_iter()
             .zip(t.faces)
-            .all(|(side, of)| pieces(side, of).next().is_some())
-        {
+            .all(|(side, of)| pieces(side, of).next().is_some());
+        if !both && faces.merged.is_empty() {
             continue;
         }
         stop.check()?;
@@ -676,8 +742,8 @@ pub(crate) fn touches(
         };
         let mut lone: Vec<(FaceId, scx_num::vector2d::Point2)> = Vec::new();
         let mut unplaced = false;
-        let mut absent = false;
-        for (side, of) in sides.into_iter().zip(t.faces) {
+        let mut absent = !both;
+        for (side, of) in sides.into_iter().zip(t.faces).filter(|_| both) {
             let on_boundary =
                 merged.is_some_and(|v| pieces(side, of).any(|f| uses_vertex(m, f, v)));
             if on_boundary {
@@ -711,7 +777,10 @@ pub(crate) fn touches(
             }
         }
         if absent {
-            continue;
+            let Some(at) = on_merged(m, t, faces, merged, budget, stop)? else {
+                continue;
+            };
+            (lone, unplaced) = (at, false);
         }
         if unplaced {
             let [a, b] = [0, 1].map(|i| {

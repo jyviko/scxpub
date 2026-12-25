@@ -94019,6 +94019,15 @@ empty. That is also the truth: the solids meet at the one point.
   subtract both ways and intersect both orders (the operand alone or empty, Full clean). No
   pin test covers this pair (the pin's #22582 test is the intersect of the rim-point pair,
   already empty in scx). No test removed.
+- **Merged walls (12-25, PF7500).** The touch step asks for a kept piece of both faces at the point. Where the walls
+  at the corner run on in the other operand's, the merge names each pair after one operand face, and the
+  other's was read as gone: a spike's tip set on its foot under a slab lost its vertex in the slab when it came second and kept
+  it when it came first. Where a face at a touch has no piece of its own there, the step now reads the faces its pieces were merged into
+  (`cells::on_merged`), and joins only a touch proved one point and proved on the boundary or inside a piece of both faces; anything
+  else leaves the result as it was. Two touching faces merged into one are no touch: a first form without that check lost four corpus unions (below). The
+  warning `TouchNotJoined` (PF7300) finds its face by the operand face alone, as before. Tests:
+  `a_tip_set_on_its_foot_touches_the_slab_over_it_in_every_order`, and the four unions,
+  `unions_that_make_one_face_of_two_touching_ones_build` (scx-difftest, both proof modes).
 - **Costs** (one host, test build with debug-assertions off, instructions:u op only = op run
   less load-only run, medians of 7; the test harness makes runs bimodal by about 0.7M, so
   medians, not best): a = 2e-6 exact: main 2.84M (wrong body), branch 3.01M (+0.17M, the lone
