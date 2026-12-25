@@ -162595,3 +162595,43 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   (at z = 2^34), `a_crossing_that_ends_in_a_strip_past_a_knot_is_never_lost`; in `field::tests`, the runs' joints, the bent wall on a plane, `a_straight_rim_is_not_the_copy_of_a_bow_it_shares_its_ends_with` and
   `an_edge_s_bend_is_its_own_on_a_cell_a_rounding_wide`.
 - Sampled: none. Retries: none. The pin was not run on the case.
+## PF6337 as built (2026-12-24): a slit torus's rims are chamfered on nets as on its own faces
+
+- Before: the chamfer of both rims of a slit torus went to the blend's general answer where the faces were nets. At `zA` 8 it took 0.0037 more
+  than option F (the pin's answer), and at 9 it did not build at the groove's tip.
+- Two causes. The law of option F was asked of an analytic torus and analytic planes only. And its first step, one wall's whole rim chamfered,
+  was refused on nets (`Rib`): a torus's net closes both ways, `closed_exactly_axis` names no axis for such a net, so the net was never
+  unrolled and the rail stopped at the seam, 0.018 short of its joint.
+- Now a rail beside an edge that meets a seam at its joint takes its axis from the seam it meets (`trace::cut_by`: the seam's two pcurves stand
+  apart along it), and the net must close exactly along that axis. A closed rim's rail takes the axis its own rim runs once round
+  (`trace::lapped_along`); on a net closed both ways it was refused (`AtSeam`). Pieces come home along either axis (`unroll::closings`). The seam stays
+  where it is.
+- `groove_tip::host` reads a net as the net it is, promotion on or off: a host that closes exactly both ways (`rings`), a wall flat within
+  the zone (`wall_plane`), mirror geometry by a certified bound between the net and its reflection (`NurbsSurface::image_gap`: the
+  poles and their images enclosed, a reading backward only on knots that are exactly each other's mirror). The walls'
+  nets are extended for the whole-rim chamfers and the wall is put on the extended net (`wall_on_net`).
+- Where the bisector mirrors the net the two bevels are trimmed on it (`Slit::halved`). A turned slit with the ring or a wall on a net stays the
+  blend's: `Slit::united` (PF7095) reads the host as a torus (`off_host`, `setback_error`) and the walls as planes. Told before anything is cut.
+- The mirror bound is of the reflection as its map is stored; it does not certify that map against the ideal bisector.
+- Volumes, half 10, chamfer 0.1, against an integral taken outside the kernel:
+
+| zA | truth | nets | pin |
+|---|---|---|---|
+| 8 | 69082.4439578 | -1.7e-6 | -0.003722 |
+| 9 | 69086.3031847 | -1.1e-6 | -0.001504 |
+
+- At half 5, zA 6.15 (`torus_tip_1_2`, `torus_wrap`) option F is met on nets under Prove, asked at 1.2 and 1.5, below and past `s*`. Under Sample it
+  is refused from 0.6 up (PF8770), as it was before this row: on the bevel's rail the boolean's refit misses its 5e-6 bar by up to 0.26e-6. The two lab
+  twins stay `known` there.
+- Not changed: `trace::seam_at_turn`, `trace/joined_run.rs` and `unroll::at_cut` still read a closed net by the one-axis test. No refusal
+  that only nets have was found there.
+- One leaning wall's whole rim, chamfer 0.1, is asked for the integral's 0.3130361 at every start of the ring, on the torus and on its net
+  (its distances are held by PF1992).
+- One cut a link: a link that meets both of a net's cuts is unrolled along the first alone. None is known or tested.
+- Open: with the ring's start cutting that rim (at -2 degrees), a round on the net is refused (PF8771), as it was before this row; its chamfer builds.
+  Built on an older base the round had the torus's volume, and the full check left ring against round undecided near the start (PF8270): no test
+  or lab point reaches that pair until PF8771.
+- Tests: `groove_on_host.rs` (PF8770's and PF8771's are there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
+- sampled: the walls' extensions owe what `extend_sides` owes (`Owed::SurfaceClosure`), on the wall's face. retries: none. pin-shape: none,
+  the pin takes its general blend here. solidcore bugs: none new (pin-groove-rim-chamfer-short-of-option-f).
+- slow-downs: a groove on nets now runs option F, with two extensions and two body edits besides; not measured.
