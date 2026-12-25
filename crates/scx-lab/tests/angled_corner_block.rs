@@ -103,3 +103,33 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
         }
     }
 }
+
+/// Row PF8849: both edges of the corner's chamfer chamfered at its size again, wider together than
+/// it: a ridge, or one plane where that is asked for. The script holds each body to its closed form
+/// and its count of faces before the corner is cut back.
+#[test]
+fn the_corners_chamfer_is_chamfered_to_a_ridge_or_one_plane() {
+    for flat in ["ridge", "one_plane"] {
+        for size in [0.5, 15.0] {
+            for mode in [Mode::Sample, Mode::Prove] {
+                let p: Point = [
+                    ("corner", Value::Text("chamfer".to_string())),
+                    ("corner_size", Value::Num(size)),
+                    ("flat", Value::Text(flat.to_string())),
+                    ("cut", Value::Text("none".to_string())),
+                    ("hole_pos", Value::Num(25.0)),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+                let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+                assert!(
+                    body.is_some() && m.unmet.is_empty(),
+                    "{flat}, {size}: {:?} {:?}",
+                    m.volume,
+                    m.unmet
+                );
+            }
+        }
+    }
+}

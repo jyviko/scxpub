@@ -163426,3 +163426,14 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8849 as built (2026-12-25)
+
+Chamfers on both edges of a flat, together wider than it, each stand alone and meet in a ridge (Brett, D159, which reverses the 12-14 answer of PF4028 for the default). One plane is `BlendOptions::chamfers_meet: OnePlane`, today's code unchanged.
+
+- **Route.** The pin's: `plan_past_swallowed_edges`, each chamfer's prism cut from the body as it was. It was here already for chains and strips (PF7422); `swallowed::ridges` now gives it the pairs of chamfers on one flat, whole or split, parallel or not, of one size or two, whatever the walls do. `flat_corner::find` takes chamfers only under `OnePlane`. Where a prism cannot run on (a flat standing on a base, its ends concave), the blend's own tie of crossing bands builds the same body, now on leaning walls too (`flat_corner::each_alone`).
+- **A chamfer wider than the flat** has no rail on it, so its definition is read off the edge and its two contact lines (`RunOut::from_lines`), as a strip's round already was.
+- **Bound.** A chamfer whose plane reaches the other's contact line on the far wall leaves nothing of it: refused as too large, the bound less the pin's fit margin named (upright walls, 10 wide, 4 on one edge: 14 on the other). It never falls to one plane.
+- **Bodies** (tests/chamfers_meet.rs, closed forms, both modes, both pick orders, turned and moved, on nets): walls 20/20, 0/20, upright, leaning in 10, in 10 out 20, in 10 out 10, and 0.0001; 5.0000005, 5.5, 7, 5.5 with 5, 7 with 4. No jump across 5. The cube with a 0.2 cut: 0.537258 at 0.2, 8.035325 at 1.
+- **Cured on the way**, refused before: both walls leaning in; parallel walls at 5.0000005; two sizes; one end edge picked too, at 5 and 5.5; edges that are not parallel at 5.5 and 7.
+- **Open.** All four edges of a flat past the size that takes it whole stay refused, as in the pin (`refuse_polygons_taken_whole`).

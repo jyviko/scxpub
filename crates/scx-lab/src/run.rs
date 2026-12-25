@@ -40,8 +40,8 @@ mod smooth;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, ChamfersMeet, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack, Size, WallFoot,
-    blend_with,
+    BlendAsk, BlendOptions, Chamfer, ChamfersMeet, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack,
+    Size, WallFoot, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
