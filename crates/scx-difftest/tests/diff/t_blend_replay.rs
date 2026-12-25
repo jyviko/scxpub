@@ -4409,6 +4409,179 @@ fn a_concave_nxn_corner_of_a_leaning_step_is_the_rolled_ball() {
     }
 }
 
+/// The solid `b` with `asks` blended, both modes, and the vertices its warnings name whose
+/// rounds do not end on their chamfer (rows `PF8825`, `PF9001`).
+fn patched_for_want_of_an_order(
+    b: &Brep,
+    asks: &[BlendAsk],
+    proofs: Proofs,
+) -> Result<(Brep, Vec<VertexId>), String> {
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = scx_blend::blend_with(b, asks, &BlendOptions::default(), &mut cx)
+        .map_err(|e| format!("{e:?}"))?
+        .done;
+    let named = done
+        .report
+        .warnings
+        .iter()
+        .filter(|w| {
+            matches!(
+                w.kind,
+                scx_brep::op::WarningKind::PickNotHonoured {
+                    why: scx_brep::op::NotHonoured::RoundsNotOnChamfer
+                }
+            )
+        })
+        .filter_map(|w| match w.entity {
+            scx_brep::Entity::Vertex(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    Ok((done.body, named))
+}
+
+/// Rows `PF8825`, `PF9001`: every edge asked of a step whose inside edge `K` is chamfered 0.3
+/// and the rest rounded 0.5, and of a post on a wall whose outer edge `K` is. `K`'s far corner
+/// wants `K` first, its near one wants it together with that corner's rounds, so no order fits:
+/// the far corner is closed by the patch, its edges owe the proof, and a warning names it.
+///
+/// The truth there, no kernel in it: in a box of 1.5 round the far corner, whose three planes are
+/// square to each other, the step is the box less the notch (`3^3 - 1.5^3`), the chamfer's
+/// fill along `K` (`0.045 * 1.5`), and what both rounds then fill (scx-blend's `off_both`):
+/// 2.335126265699 over 30 and 14 of their edges, less `(1 - pi / 4) / 4` for each unit past 1.5.
+/// The post is what the step leaves of the box. With the post's upright chamfered as well, both
+/// 0.5, it is the octant's length along the one round, `1.5 - max(0, 0.5 - min(x, z))`, over the
+/// round's section; that upright's far corner then has no order either.
+#[test]
+fn a_step_all_blended_keeps_a_patch_where_no_order_fits_and_says_so() {
+    let steps = |rr: f64| {
+        let b = op(
+            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            &cyl([5.0 - rr, 0.0, -6.0], rr, 12.0),
+            BooleanOp::Intersect,
+        );
+        let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+        let turned = Frame::new(
+            Point3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        (b, [2.5, 1.0, 0.0], turned.unwrap())
+    };
+    let lean = |th: f64, ax: f64| {
+        let t = th.to_radians();
+        let u = Vec3::new(1.0, ax, 0.0) * (1.0 / (1.0 + ax * ax).sqrt());
+        let rot = |v: Vec3| v * t.cos() + u.cross(v) * t.sin() + u * (u.dot(v) * (1.0 - t.cos()));
+        let o = Point3::new(0.0, 0.0, 5.0) + rot(Vec3::new(0.0, 0.0, -5.0));
+        let ez = rot(Vec3::new(0.0, 0.0, 1.0));
+        let f = Frame::new(o, ez, rot(Vec3::new(1.0, 0.0, 0.0))).unwrap();
+        let cut = scx_make::block(
+            &f,
+            [mm(8.0), mm(8.0), mm(12.0)],
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let at = o + ez * 2.5;
+        let b = minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &cut);
+        (b, [at.x, at.y, at.z], f)
+    };
+    // a post on a wall, its lower front edge chamfered
+    let post = (
+        op(
+            &bx([0.0, 1.0, 0.0], [5.0, 4.5, 4.5]),
+            &bx([5.0, -6.0, -7.0], [4.0, 18.0, 18.0]),
+            BooleanOp::Union,
+        ),
+        [2.5, 1.0, 0.0],
+        steps(20.0).2,
+    );
+    // its upright too
+    let two = post.clone();
+    let a = 1.5;
+    let past = (1.0 - core::f64::consts::FRAC_PI_4) * 0.25 * (30.0 + 14.0 - 2.0 * a);
+    let truth = 8.0 * a * a * a - a * a * a + 0.045 * a + 2.335_126_265_699 - past;
+    for (at, (b, k, f)) in [
+        ("cylinder 20", steps(20.0)),
+        ("cylinder 8", steps(8.0)),
+        ("lean 15", lean(15.0, -1.0)),
+        ("lean 0", lean(0.0, 0.0)),
+        ("post", post),
+        ("post, two chamfers", two),
+    ] {
+        // the post's corner is the step's turned inside out
+        let (d, truth, over) = match at {
+            "post" => (0.3, 8.0 * a * a * a - truth, -0.003_903),
+            "post, two chamfers" => (0.5, 2.985_598_746, -0.000_133),
+            _ => (0.3, truth, 0.003_903),
+        };
+        let mut cut = vec![edge_at(&b, k).unwrap()];
+        let mut corners = vec![f.origin()];
+        if at == "post, two chamfers" {
+            cut.push(edge_at(&b, [0.0, 1.0, 2.25]).unwrap());
+            corners.push(Point3::new(0.0, 1.0, 4.5));
+        }
+        let rest: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                !cut.contains(&e.id()) && !(fs.len() == 2 && fs[0] == fs[1])
+            })
+            .map(|e| e.id())
+            .collect();
+        let near = |p: Point3| corners.iter().any(|&c| (p - c).length() < a);
+        let mut want: Vec<_> = b
+            .vertices()
+            .filter(|v| near(v.point()))
+            .map(|v| v.id())
+            .collect();
+        want.sort();
+        // proved on one of each
+        let modes = [Proofs::Sample, Proofs::Prove];
+        let both = matches!(at, "cylinder 20" | "post, two chamfers");
+        for proofs in modes.into_iter().take(if both { 2 } else { 1 }) {
+            let asks = [round(&rest, 0.5), chamfer(&cut, d)];
+            let (done, mut named) = patched_for_want_of_an_order(&b, &asks, proofs)
+                .unwrap_or_else(|e| panic!("{at} {proofs:?}: {e}"));
+            named.sort();
+            assert_eq!(named, want, "{at} {proofs:?}");
+            // every patch owes its tangency
+            for &c in &corners {
+                let owes = |e: scx_brep::Edge<'_>| {
+                    e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::MixedCorner)
+                        && e.uses().any(|u| (u.start().point() - c).length() < a)
+                };
+                assert!(done.edges().any(owes), "{at} {proofs:?}: {c:?}");
+            }
+            let doc = Document::default();
+            // (the steps' Full check is their own tests')
+            if at.starts_with("post") {
+                let full =
+                    scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+                        .unwrap();
+                assert_eq!(full.class, scx_check::Class::Solid, "{at}");
+                assert!(full.list.is_empty(), "{at}: {full:?}");
+            }
+            let low = f.origin() - (f.x().as_vec() + f.y().as_vec() + f.z().as_vec()) * a;
+            let around = scx_make::block(
+                &Frame::new(low, f.z().as_vec(), f.x().as_vec()).unwrap(),
+                [mm(2.0 * a); 3],
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let v = scx_volume(&op(&done, &around, BooleanOp::Intersect)).unwrap();
+            assert!(
+                (v - truth - over).abs() < 1e-6,
+                "{at} {proofs:?}: {v}, want {truth}"
+            );
+        }
+    }
+}
+
 /// Row `PF2421` (ruling 12-09, option (b)): `A` and `B` rounded 0.5 and `K` chamfered 0.3 at
 /// the concave N x N corner on a curved `T` (`uneven_step_k`, the three edges only). The pin
 /// builds it (its `Linear` side, the line in `T`'s parameters lifted, not tangent to the
@@ -4420,9 +4593,9 @@ fn a_concave_nxn_corner_of_a_leaning_step_is_the_rolled_ball() {
 /// gap to the pin (-1.178e-2 at radius 20) is the sum of two corners' (to 1e-5): this
 /// corner's, 1.10e-2 under (`a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1`),
 /// and the far end of `K` (`x = 0`, where `K` meets the two step edges, all three concave),
-/// 8.0e-4 under at both radii: the pin's convex N x N patch there (row `PF2442`,
-/// `a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch`; it was the
-/// setback fill, 5.925e-2 over).
+/// 8.0e-4 under at both radii: the pin's convex N x N patch there, which stands in because no
+/// order fits (row `PF9001`,
+/// `a_step_all_blended_keeps_a_patch_where_no_order_fits_and_says_so`).
 #[test]
 fn a_concave_nxn_corner_with_a_chamfered_k_on_a_curved_t_builds_g1() {
     // (radius of the side, scx's volume, the pin's)
@@ -4663,8 +4836,8 @@ fn a_three_edge_concave_nxn_corner_with_a_chamfered_k_builds_g1() {
 /// scx's own: a solid with no findings at `Scope::Full`, its corner fill G1 to every
 /// neighbour along each side. Was `a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it`
 /// (row `PF1288`), which asserted the refusal. The leaning steps' far end of `K`, where it
-/// meets the step's two rounded edges, is the pin's convex N x N patch (row `PF2442`; was the
-/// setback fill, 6.005e-2 more).
+/// meets the step's two rounded edges, is the pin's convex N x N patch, which stands in
+/// because no order fits (row `PF9001`).
 #[test]
 fn a_concave_nxn_corner_with_a_chamfered_k_on_a_plane_t_builds_g1() {
     let corner = Point3::new(0.0, 0.0, 5.0);
@@ -5894,24 +6067,20 @@ fn two_convex_rounds_of_two_radii_about_a_concave_round_take_the_pins_fill() {
     }
 }
 
-/// Row `PF2442`: the pin's convex N x N corner (one convexity, every edge there blended), two
-/// rounds 0.5 and a chamfer 0.3 meeting square: the L-step's inner corner at `x = 0` (`K`
-/// along `x` at `y = 1, z = 0`, the step's edges along `y` and `z`), on a plane side and on
-/// `curved_step`'s cylinder sides (the corner is the same: its faces are the step's planes),
-/// and the block's outer corner `(5, 5, 5)`. Was the setback fill (a chord among rounds,
-/// `SetbackWhy::Section`), 18 faces to the pin's 14 on the curved step and 5.925e-2 over the
-/// pin. The truth: the rounds and the chamfer are exact up to their rails' crossings, so a
-/// corner face through the three crossings adds (or, outside, removes) at least the union of
-/// the three blends run on to the walls and at most that union filled to the plane through
-/// the crossings (closed form outside the corner's box `0.5` on a side, a quadrature inside
-/// it to 1e-6: 900.682360 and 900.717888 on the plane step, removal 998.502485 and 998.466957
-/// on the block). The setback fill's 900.7463 lay outside; the pin's 900.687065 and scx's
-/// lie inside. scx is Full-clean and 8.0e-4 under the pin's volume on every body (the
-/// patches' interiors differ: scx blends the exact rational ribs, the pin fitted ones), within
-/// 1e-6 of it relative; its face count is the pin's but on the curved step, where the pin
-/// splits a side face the corner does not touch (14).
+/// Rows `PF2442`, `PF8825`: two rounds 0.5 and a chamfer 0.3 meeting square, one convexity. At
+/// the block's outer corner `(5, 5, 5)` both rounds end on the chamfer. At the L-step's inner
+/// corner at `x = 0` (`K` along `x` at `y = 1, z = 0`, the step's edges along `y` and `z`), on a
+/// plane side and on `curved_step`'s cylinder sides, the rounds are larger than the chamfer,
+/// and even one of them alone is refused on the chamfered body (row `PF9000`): the one blend is
+/// refused by that name.
+///
+/// The truth on the block: each round's own cut, less the piece both take, by quadrature
+/// (`off_both` in scx-blend's `round_on_bevel`): 998.502484761. The pin's kernel fills the corner
+/// with one patch that stands out past the chamfer's plane by 0.028 (998.497760026391, docs/12
+/// `patch-of-two-rounds-stands-out-past-the-chamfer`). On the steps it did too: 900.687064798171,
+/// 884.869157400370 and 858.829779521959, 0.0047 over on the plane one.
 #[test]
-fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
+fn rounds_at_a_one_bend_corner_end_on_the_chamfer() {
     let plane_step = || {
         minus(
             &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
@@ -5926,51 +6095,36 @@ fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
         );
         minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]))
     };
-    // (what, body, its three edges' points (rounds, rounds, chamfer), the pin's volume and
-    // faces, the truth's bounds)
-    type Case = (
-        &'static str,
-        Brep,
-        [[f64; 3]; 3],
-        f64,
-        usize,
-        Option<[f64; 2]>,
-    );
+    // (what, body, its three edges' points (rounds, rounds, chamfer), the volume and the faces;
+    // `None` refused)
+    type Case = (&'static str, Brep, [[f64; 3]; 3], Option<(f64, usize)>);
     let cases: [Case; 4] = [
         (
             "step",
             plane_step(),
             [[0.0, 3.0, 0.0], [0.0, 1.0, 2.5], [2.5, 1.0, 0.0]],
-            900.687_064_798_171,
-            13,
-            Some([900.682_36, 900.717_888]),
+            None,
         ),
         (
             "cylinder 20",
             curved(20.0),
             [[0.0, 3.0, 0.0], [0.0, 1.0, 2.5], [2.5, 1.0, 0.0]],
-            884.869_157_400_370,
-            13,
             None,
         ),
         (
             "cylinder 8",
             curved(8.0),
             [[0.0, 3.0, 0.0], [0.0, 1.0, 2.5], [2.5, 1.0, 0.0]],
-            858.829_779_521_959,
-            13,
             None,
         ),
         (
             "block",
             bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
             [[5.0, 5.0, 0.0], [5.0, 0.0, 5.0], [0.0, 5.0, 5.0]],
-            998.497_760_026_391,
-            10,
-            Some([998.466_956, 998.502_486]),
+            Some((998.502_484_761, 9)),
         ),
     ];
-    for (at, b, [p0, p1, pk], pin, faces, truth) in cases {
+    for (at, b, [p0, p1, pk], built) in cases {
         let (e0, e1, ek) = (
             edge_at(&b, p0).unwrap(),
             edge_at(&b, p1).unwrap(),
@@ -5981,7 +6135,16 @@ fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
             &[round(&[e0, e1], 0.5), chamfer(&[ek], 0.3)],
             &the_pins(),
         )
-        .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
+        .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))));
+        let Some((truth, faces)) = built else {
+            let e = done.expect_err(at);
+            assert!(
+                e.contains("Unrolled") && e.contains("why: Concave"),
+                "{at}: {e}"
+            );
+            continue;
+        };
+        let done = done.unwrap_or_else(|e| panic!("{at}: {e}"));
         let doc = Document::default();
         let full =
             scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
@@ -5989,13 +6152,7 @@ fn a_chamfer_among_rounds_at_a_one_bend_corner_is_the_pins_three_sided_patch() {
         assert!(full.list.is_empty(), "{at}: {full:?}");
         let v = scx_volume(&done).unwrap();
         assert_eq!(done.faces().count(), faces, "{at}");
-        assert!(
-            (v - pin).abs() <= 1e-6 * pin,
-            "{at}: {v} against the pin's {pin}"
-        );
-        if let Some([lo, hi]) = truth {
-            assert!(v >= lo && v <= hi, "{at}: {v} outside [{lo}, {hi}]");
-        }
+        assert!((v - truth).abs() <= 1e-6, "{at}: {v} against {truth}");
     }
 }
 

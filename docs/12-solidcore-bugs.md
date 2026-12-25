@@ -184,6 +184,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tapered-cylinder-dipping-into-a-top-refused-or-negative`](#tapered-cylinder-dipping-into-a-top-refused-or-negative): a cylinder on splines that grows by 5e-6 to 3e-5 over its length and dips by that into a block's top: half the unions and differences are refused, one is a body of negative volume.
 - [`curved-end-put-on-the-axis-in-silence`](#curved-end-put-on-the-axis-in-silence): a revolved spline or conic whose end is within the resolution of the axis is moved onto it, and the volume that moves is not said.
 - [`small-loft-common-with-a-cone-beside-it-is-the-whole-cone`](#small-loft-common-with-a-cone-beside-it-is-the-whole-cone): a small loft from a circle and a cone standing 9e-6 beside that circle: their common is the whole cone, valid, and the join is refused.
+- [`patch-of-two-rounds-stands-out-past-the-chamfer`](#patch-of-two-rounds-stands-out-past-the-chamfer): two rounds and a chamfer at one corner in one kernel call are closed by a patch that stands out past the chamfer, and at large chamfers adds material.
+- [`step-with-a-large-chamfer-among-rounds-comes-back-open`](#step-with-a-large-chamfer-among-rounds-comes-back-open): a step whose inside edge is chamfered more than its other edges are rounded, in one kernel call, comes back open and without an error.
 
 **Wrong intersections, projections and sections**
 
@@ -8542,3 +8544,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.
 - scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
 - Row: PF4787, for scx's own line. Evidence: the two points' pin lines.
+### `patch-of-two-rounds-stands-out-past-the-chamfer`
+
+**Two rounds and a chamfer at one corner, asked in one kernel call, are closed by a patch that stands out past the chamfer's plane.**
+- Reach: the raw fillet session only (`FilletSession` with both kinds). `solidcore_ops::blend` takes one kind a call and never makes this corner, so no user of the operations meets it.
+- Input: a box 50 x 30 x 14, its walls leaning in by 0 to 25 degrees; one top edge chamfered `D`, the next one and the upright between them rounded `r`.
+- Truth: by quadrature over both rounds' sections, no kernel in it: at 0 degrees, `D` 0.3, `r` 0.5 the rounds take 2.335126 mm3 off the chamfered box; at 25 degrees, `D` 8, `r` 1, 2.969662.
+- solidcore (pin d917cbe37f, every fix on, run): 2.340272, its patch standing 0.028 past the chamfer's plane; and -8.764166, so the rounds add material, its patch 1.52 past the plane. Its check finds no fault in either. The patch was past the plane at all 13 sizes measured, 0.008 at `D` 0.1 the least.
+- scx: 2.335126 and 2.969662, Full clean, the same body as the chamfer first and then both rounds.
+- In turn solidcore gives the truth where the two rounds do not reach each other before the chamfer, and refuses the others (`TooLarge`, `NoRoom`).
+- Evidence: `crates/scx-blend/tests/round_on_bevel.rs` `two_rounds_end_on_a_chamfer_at_every_size`. Row: PF8825. Where no order of passes fits, scx keeps such a patch, with a warning (PF9001).
+
+### `step-with-a-large-chamfer-among-rounds-comes-back-open`
+
+**A step whose inside edge is chamfered more than its other edges are rounded, all in one kernel call, comes back as an open body, with no error.**
+- Reach: the raw fillet session only (`FilletSession` with both kinds); `solidcore_ops::blend` takes one kind a call.
+- Input: the box from (-5, -5, -5) to (5, 5, 5) cut to a cylinder of radius 20 about x = -15, less the box from (0, 1, 0) of 30 x 6 x 6; its inside edge along x chamfered `D`, every other edge but the cylinder's seam rounded 0.5.
+- solidcore (pin d917cbe37f, every fix on, run): right to 0.03 mm3 up to `D` 0.5 (878.700106). At 0.7, 1, 1.5, 2, 2.5 and 3 it returns 52 faces where it had 49, volume 0; read at 0.7 and 1, `check_solid` says `NotManifold`, while `check` at its fullest level lists no failure.
+- scx: builds all of them (880.433313 at 1), with a warning that the far corner is approximate: 0.038 mm3 short there at 1, 0.676 at 3 (PF9001).
+- Evidence: the table in docs/research/88, "PF8825 as built". Row: PF8825.

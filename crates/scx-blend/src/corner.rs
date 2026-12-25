@@ -460,9 +460,11 @@ pub enum CornerRoute {
     /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
     /// `crate::mixed::concave_nxn`).
     ConcaveNxN,
-    /// Three blends of one convexity along lines between planes, every edge at the vertex
-    /// blended, a chord or a chamfer among ball rounds, so no ball meets them all (row
-    /// `PF2442`): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
+    /// Two ball rounds and a chord or a chamfer of one convexity along lines between planes,
+    /// every edge at the vertex blended, so no ball meets them all (rows `PF2442`, `PF8825`):
+    /// taken only where no order of passes ends the rounds on the chamfer
+    /// ([`bevel_rim`], row `PF9001`), with a warning
+    /// ([`NotHonoured::RoundsNotOnChamfer`](scx_brep::op::NotHonoured::RoundsNotOnChamfer)): the pin's convex N x N corner (`FilletCornerKind::ConvexNByN`, of one
     /// convexity whichever it is; `fillet_corner::topology::make_convex_nxn_corner_topology`
     /// and `create_corner_patch_default_with`'s three-sided patch), one face between the
     /// three rails' crossings ([`crate::mixed::convex_nxn`]). Also more than four ball rounds
@@ -1562,11 +1564,13 @@ fn auto_route(
                     && (ball_round(plan, asks, e)
                         || ask(e).is_some_and(|a| a.section == Section::Chord))
             })
+            && blended.len() == 3
             && !blended.iter().any(|&e| opts.asked(e, v).is_some())
         {
-            // a chord or chamfer among ball rounds of one convexity along lines between
-            // planes, every edge there blended (row `PF2442`): the pin's convex N x N corner,
-            // its three-sided patch between the rails' crossings
+            // chords or chamfers among ball rounds, three of one convexity along lines between
+            // planes, every edge there blended: the pin's three-sided patch between the rails'
+            // crossings (row `PF2442`), which the blend comes to only where `bevel_rim` finds
+            // no order that ends the rounds on the chamfers (row `PF8825`)
             CornerRoute::ConvexNxN
         } else if chords > 0 {
             // a chord meeting rounds: no sphere or bisector plane meets both tangentially

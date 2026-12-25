@@ -520,7 +520,8 @@ fn chamfer(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
 /// other loop is. The chamfers go before the round of an upright of their own bend (row
 /// `PF8759`), and the L's one upright of the other bend goes before them; its far end stands
 /// among blends that hang together with the first uprights, so those would have to go first and
-/// last (`MixedOrder`; `CornerSolve` before that row, when one call was to fill the corner). In
+/// last. The corners without an order then stay with their patches (row `PF8825`), all in one
+/// call, and that call has no corner for the upright of the other bend: `CornerSolve` there. In
 /// passes that cut the foot about the still sharp uprights the body came out 0.26 to 2.80 mm3 too
 /// full.
 #[test]
@@ -538,7 +539,7 @@ fn a_chamfered_loop_beside_round_uprights_is_refused_not_built_wrong() {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let got = blended(&body, &asks, proofs);
                 assert!(
-                    matches!(got, Err(InsertError::MixedOrder { .. })),
+                    matches!(got, Err(InsertError::CornerSolve { .. })),
                     "{got:?}"
                 );
             }

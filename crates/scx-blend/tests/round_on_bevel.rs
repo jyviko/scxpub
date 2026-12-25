@@ -8,6 +8,9 @@
 //! round takes off is the length of each line along the edge from the wide face to the nearest
 //! of the others, over the section between the cylinder and the walls ([`off_a_corner`]). No
 //! kernel call.
+//!
+//! Two rounds beside one chamfer (row `PF8825`) end on it the same way: what both take off is
+//! each one's, less the piece both would ([`off_both`]).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,7 +20,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, RollWhy, Size, blend_with};
 use scx_bodyq::nurbs_twin_of;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -355,20 +358,278 @@ fn on_nets_the_one_blend_answers_as_the_two_in_turn() {
     }
 }
 
-/// Two rounds and a chamfer keep the pin's three-sided patch (row `PF2442`): the number of
-/// rounds decides, at every size.
+/// What a round of `r` between two planes (outward unit normals and offsets) and a second one
+/// between `others` two planes take off a convex body within the planes `within`, together:
+/// each line along an edge, over the section between the round and its walls, clipped to the
+/// body, less for the first round the piece the second one takes too ([`nodes`] of `n`).
+fn off_both(
+    first: [(Vec3, f64); 2],
+    second: [(Vec3, f64); 2],
+    within: &[(Vec3, f64)],
+    r: f64,
+    n: u32,
+) -> f64 {
+    let nodes = nodes(n);
+    // the round's axis (a point, its direction)
+    let axis = |[(n1, d1), (n2, d2)]: [(Vec3, f64); 2]| {
+        let g = n1.dot(n2);
+        let (a, b) = (d1 - r, d2 - r);
+        let k = 1.0 - g * g;
+        (
+            n1 * ((a - g * b) / k) + n2 * ((b - g * a) / k),
+            *n1.cross(n2).normalized().unwrap(),
+        )
+    };
+    // the piece of `p + t along` within the planes, from `span`
+    let clip = |p: Vec3, along: Vec3, planes: &[(Vec3, f64)], span: (f64, f64)| {
+        planes.iter().fold(span, |(low, high), &(n, d)| {
+            let (slope, room) = (n.dot(along), d - n.dot(p));
+            if slope.abs() < 1e-12 {
+                if room < -1e-12 {
+                    (low, low)
+                } else {
+                    (low, high)
+                }
+            } else if slope > 0.0 {
+                (low, high.min(room / slope))
+            } else {
+                (low.max(room / slope), high)
+            }
+        })
+    };
+    let (p2, along2) = axis(second);
+    let [(m1, _), (m2, _)] = second;
+    let g2 = m1.dot(m2);
+    // between the second round's rails: past its axis on both sides
+    let wedge = [m2 * g2 - m1, m1 * g2 - m2].map(|w| (w, w.dot(p2)));
+    let taken_too = |p: Vec3, along: Vec3, span: (f64, f64)| {
+        let (low, high) = clip(p, along, &wedge, span);
+        if high <= low {
+            return 0.0;
+        }
+        let square = |v: Vec3| v - along2 * v.dot(along2);
+        let (v, l) = (square(p - p2), square(along));
+        let (a, b, c) = (l.dot(l), v.dot(l), v.dot(v) - r * r);
+        let disc = b * b - a * c;
+        let inside = if disc > 0.0 {
+            let root = disc.sqrt();
+            (high.min((-b + root) / a) - low.max((-b - root) / a)).max(0.0)
+        } else {
+            0.0
+        };
+        high - low - inside
+    };
+    let mut sum = 0.0;
+    for (walls, less) in [(first, true), (second, false)] {
+        let (at, along) = axis(walls);
+        let [(n1, _), (n2, _)] = walls;
+        let wide = fmath::acos(n1.dot(n2));
+        let side = (n2 - n1 * n1.dot(n2)).normalized().unwrap();
+        for half in 0..2 {
+            for &(x, w) in &nodes {
+                let f = wide / 2.0 * (f64::from(half) + x);
+                let out = r / fmath::cos(if half == 0 { f } else { wide - f });
+                for &(y, g) in &nodes {
+                    let q = r + (out - r) * y;
+                    let p = at + (n1 * fmath::cos(f) + side * fmath::sin(f)) * q;
+                    let span = clip(p, along, within, (-1e3, 1e3));
+                    let mut length = (span.1 - span.0).max(0.0);
+                    if less && length > 0.0 {
+                        length -= taken_too(p, along, span);
+                    }
+                    sum += w * wide / 2.0 * g * (out - r) * q * length;
+                }
+            }
+        }
+    }
+    sum
+}
+
+/// What the rounds `r` of the rim edge at x and the corner edge beside it take off
+/// [`leaning_box`] with the rim edge at y chamfered `d` back, and how far 16 panels are from 32.
+fn off_two(draft: f64, d: f64, r: f64) -> (f64, f64) {
+    let a = draft.to_radians();
+    let (s, c, t) = (fmath::sin(a), fmath::cos(a), fmath::tan(a));
+    let (hx, hy) = (25.0 + 18.0 * t, 15.0 + 18.0 * t);
+    let (x, y, top) = (
+        (Vec3::new(c, 0.0, s), c * hx),
+        (Vec3::new(0.0, -c, s), c * hy),
+        (Vec3::Z, 14.0),
+    );
+    let within = [
+        x,
+        y,
+        top,
+        (Vec3::new(-c, 0.0, s), c * hx),
+        (Vec3::new(0.0, c, s), c * hy),
+        (-Vec3::Z, 0.0),
+        chamfer_plane([y.0, top.0], Vec3::new(0.0, 14.0 * t - hy, 14.0), d),
+    ];
+    let fine = off_both([x, top], [x, y], &within, r, 32);
+    (
+        fine,
+        (fine - off_both([x, top], [x, y], &within, r, 16)).abs(),
+    )
+}
+
+/// Worked out apart from this file, by another program.
 #[test]
-fn two_rounds_and_a_chamfer_keep_their_patch_at_every_size() {
-    let b = leaning_box(0.0, false);
-    let (rim, posts) = picks(0.0, false);
-    for (d, r) in [(0.3, 0.5), (0.5, 0.5), (1.0, 0.5), (2.0, 2.0)] {
+fn the_truth_of_two_rounds_is_the_reports() {
+    for (draft, d, r, known) in [
+        (25.0, 8.0, 1.0, 2.969_662),
+        (5.0, 6.0, 1.0, 6.104_621),
+        (0.0, 4.0, 1.0, 7.821_536),
+        (25.0, 2.0, 1.0, 4.295_439),
+        (5.0, 1.0, 4.0, 127.127_243),
+        (15.0, 5.0, 5.0, 129.702_361),
+        (0.0, 0.3, 0.5, 2.335_126),
+    ] {
+        let (off, error) = off_two(draft, d, r);
+        assert!(
+            (off - known).abs() < 1e-5 + error,
+            "{draft} {d} {r}: {off} {error}"
+        );
+    }
+}
+
+/// The rim edge at y chamfered `d`, the rim edge at x and the corner edge between them rounded
+/// `r`, in one blend: what the rounds take off (or, in a pocket, fill) is the truth, one face
+/// each, in both orders of the picks and both proofs, and the body is the one the chamfer first
+/// and then both rounds give, to the last digit.
+#[track_caller]
+fn both_end_on(draft: f64, d: f64, r: f64, pocket: bool) {
+    let b = leaning_box(draft, pocket);
+    let (rim, posts) = picks(draft, pocket);
+    let (want, error) = off_two(draft, d, r);
+    let want = if pocket { -want } else { want };
+    for proofs in BOTH {
+        let chamfer = Ask::Chamfer(vec![rim[0]], d);
+        let plain = blended(&b, std::slice::from_ref(&chamfer), proofs, true)
+            .unwrap()
+            .done
+            .body;
+        let what = format!("{draft} degrees, chamfer {d}, rounds {r}, {proofs:?}");
+        for (last, picked) in [[rim[1], posts[0]], [posts[0], rim[1]]]
+            .into_iter()
+            .enumerate()
+        {
+            let rounds = Ask::Round(picked.to_vec(), r);
+            let turn = blended(&plain, std::slice::from_ref(&rounds), proofs, true)
+                .unwrap()
+                .done
+                .body;
+            let mut asks = vec![chamfer.clone()];
+            asks.insert(last, rounds);
+            let got = blended(&b, &asks, proofs, true)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+            sound(&what, &got);
+            assert_eq!(got.faces().count(), plain.faces().count() + 2, "{what}");
+            let took = vol(&plain) - vol(&got);
+            assert!(
+                (took - want).abs() < 1e-5 + 8.0 * error,
+                "{what}: {took}, want {want}"
+            );
+            assert!(same_body(&got, &turn), "{what}");
+        }
+    }
+}
+
+/// Row `PF8825`: two rounds and a chamfer at one corner. One patch through their crossings
+/// stood out past the chamfer's plane at every size, and at 25 degrees with a chamfer of 8 the
+/// blend put 4.267 mm3 on where the rounds take 2.970 off.
+#[test]
+fn two_rounds_end_on_a_chamfer_at_every_size() {
+    for (draft, d, r) in [
+        (0.0, 0.1, 0.5),
+        (0.0, 0.3, 0.5),
+        (0.0, 4.0, 1.0),
+        (0.0, 1.0, 2.0),
+        (5.0, 6.0, 1.0),
+        (5.0, 1.0, 4.0),
+        (15.0, 5.0, 5.0),
+        (25.0, 8.0, 1.0),
+    ] {
+        both_end_on(draft, d, r, false);
+    }
+}
+
+#[test]
+fn two_rounds_end_on_a_chamfer_of_a_pocket_s_floor() {
+    both_end_on(0.0, 1.5, 1.0, true);
+    both_end_on(15.0, 5.0, 1.0, true);
+}
+
+/// In a pocket, rounds larger than the chamfer run past it along the walls' own edge. One of
+/// them alone is refused there on the chamfered body (row `PF9000`), and so are both in one blend,
+/// by the same name.
+#[test]
+fn rounds_past_a_smaller_chamfer_of_a_pocket_s_floor_are_refused() {
+    let b = leaning_box(0.0, true);
+    let (rim, posts) = picks(0.0, true);
+    let chamfer = Ask::Chamfer(vec![rim[0]], 0.3);
+    let rounds = Ask::Round(vec![rim[1], posts[0]], 0.5);
+    for proofs in BOTH {
+        let plain = blended(&b, std::slice::from_ref(&chamfer), proofs, true)
+            .unwrap()
+            .done
+            .body;
+        for (on, asks) in [
+            (&plain, vec![Ask::Round(vec![rim[1]], 0.5)]),
+            (&plain, vec![rounds.clone()]),
+            (&b, vec![chamfer.clone(), rounds.clone()]),
+        ] {
+            let got = blended(on, &asks, proofs, true);
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Unrolled {
+                        why: RollWhy::Concave,
+                        ..
+                    })
+                ),
+                "{proofs:?}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The faces written as NURBS surfaces: right, or refused by the name the rounds alone are
+/// refused by on the chamfered body.
+#[test]
+fn on_nets_two_rounds_answer_as_in_turn() {
+    for (draft, d, r, builds) in [(0.0, 2.0, 0.5, true), (25.0, 2.0, 2.0, false)] {
+        let b = leaning_box(draft, false);
+        let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        let b = nurbs_twin_of(&b, &faces).unwrap().body;
+        let (rim, posts) = picks(draft, false);
         let asks = [
             Ask::Chamfer(vec![rim[0]], d),
             Ask::Round(vec![rim[1], posts[0]], r),
         ];
-        let got = blended(&b, &asks, Proofs::Sample, true).unwrap();
-        // the box's six, the three blends and the patch
-        assert_eq!(got.done.body.faces().len(), 10, "{d} {r}");
+        let (want, error) = off_two(draft, d, r);
+        for proofs in BOTH {
+            let plain = blended(&b, &asks[..1], proofs, true).unwrap().done.body;
+            let turn = blended(&plain, &asks[1..], proofs, true);
+            let one = blended(&b, &asks, proofs, true);
+            assert_eq!(one.is_ok(), builds, "{draft} {proofs:?}");
+            match (one, turn) {
+                (Ok(one), Ok(turn)) => {
+                    let took = vol(&plain) - vol(&one.done.body);
+                    assert!(
+                        (took - want).abs() < 1e-5 + 8.0 * error,
+                        "{proofs:?}: {took}"
+                    );
+                    assert!(same_body(&one.done.body, &turn.done.body), "{proofs:?}");
+                }
+                (one, turn) => assert_eq!(
+                    one.err().map(|e| core::mem::discriminant(&e)),
+                    turn.err().map(|e| core::mem::discriminant(&e)),
+                    "{draft} {proofs:?}"
+                ),
+            }
+        }
     }
 }
 
@@ -511,4 +772,17 @@ fn a_round_too_large_beside_the_chamfers_is_refused() {
         let got = blended(&b, &asks, proofs, true);
         assert!(got.is_err());
     }
+}
+
+/// Whether two bodies are one to the last digit: their faces' surfaces, their edges' curves and
+/// their vertices, in any order.
+fn same_body(a: &Brep, b: &Brep) -> bool {
+    let say = |x: &Brep| {
+        let mut all: Vec<String> = x.faces().map(|f| format!("{:?}", f.surface())).collect();
+        all.extend(x.edges().map(|e| format!("{:?}", e.shape())));
+        all.extend(x.vertices().map(|v| format!("{:?}", v.point())));
+        all.sort_unstable();
+        all
+    };
+    say(a) == say(b)
 }

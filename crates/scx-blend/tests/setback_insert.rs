@@ -362,9 +362,8 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
 
 /// Row `BL14g`'s chord: a chamfer of distances `d₁` (on the top face) and `d₂` along x
 /// meeting rounds of radius 1 along y and z takes the triangle `d₁ d₂ / 2` off its run.
-/// Unasked, that corner is the pin's convex N x N patch (row `PF2442`,
-/// `chamfer_corner::chamfer_corners_off_the_closed_forms_are_routed_by_name`); the setback
-/// fill is the one asked, so each edge asks the setback the fill would choose.
+/// Unasked, the chamfer goes first and the rounds end on it (row `PF8825`,
+/// `round_on_bevel.rs`); the setback fill is the one asked, so each edge asks the setback the fill would choose.
 #[test]
 fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
     let body = block();
