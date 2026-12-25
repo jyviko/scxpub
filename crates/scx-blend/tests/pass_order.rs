@@ -1118,7 +1118,7 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
     let feet = S * r * r * (9.0 + 3.0 - 2.0 * q) + FRAC_PI_2 * (S * q * r * r - M * r * r * r);
     // the upright's fill, on the floor's own height
     let truth = sharp + S * q * q * 5.0 + feet;
-    let (d, big) = (0.3, 20.0);
+    let (d, big): (f64, f64) = (0.3, 20.0);
     let beside = Vec3::new(d, 0.0, (big * big - d * d).sqrt()) * (1.0 / big);
     let tops = [
         ("flat", flat, 2),
