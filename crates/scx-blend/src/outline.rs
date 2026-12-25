@@ -55,7 +55,9 @@
 //! alone (one edge, one constant circular round) whose ends are cut by planes is taken, as the
 //! pin takes only a lone round: every other face at its edge's ends planar, or, beyond the pin
 //! (row `PF6378`), a cylinder the round ends beside on the plane tangent to it there (a lip's
-//! rounded nose, [`crate::free_cap::ledge_plane`]).
+//! rounded nose, [`crate::free_cap::ledge_plane`]). A side that turns out from the edge by no more than
+//! the 10 degrees a blend runs on over does not end it: the round ends square at the vertex
+//! ([`turned_out`], row `PF9250`).
 //!
 //! **Nets** (row `PF7782`). Along a straight edge a face written as a net is read on the plane
 //! its own corners span ([`crate::own_plane`]), with nothing recognized in the net, so it and
@@ -3239,6 +3241,25 @@ fn stands_off(body: &Brep, face: FaceId, at: Point3, n: Vec3) -> f64 {
         .unwrap_or(f64::INFINITY)
 }
 
+/// Whether edge `e` runs on smoothly past its end `v` at `p` ([`crate::side_trim::runs_on`]) along the
+/// side `g`, which turns out from it there, so that the face the round keeps goes on past the end. The round
+/// then ends on its whole section at the vertex, as one that fits its face does, not on the side's
+/// plane (row `PF9250`: 5 degrees out, that plane passes the other end of an edge as long as its
+/// face is wide). A side in line with the edge, or turned in, is not one. One whose normal is not
+/// read there (a net creased at the vertex) is taken as turned out: its plane would end nothing either.
+fn turned_out(body: &Brep, (e, v): (EdgeId, VertexId), g: FaceId, p: Point3, inward: Vec3) -> bool {
+    let outward = || match body.face(g) {
+        Some(face) if matches!(face.surface(), Surface::Nurbs(_)) => {
+            let n = crate::corner::net_normal_at(face, face.surface(), v)?;
+            crate::chain::outward(body, g, n)
+        }
+        _ => crate::cliff::outward_at(body, g, p),
+    };
+    crate::side_trim::runs_on(body, e, v)
+        && outward()
+            .is_none_or(|n| n.dot(inward) > crate::crease::SMOOTH * n.length() * inward.length())
+}
+
 /// The section of the round of radius `r` on convex edge `e` where the outline reads one
 /// (module docs: **Decided**, **Open arcs**); `None` where it does not.
 ///
@@ -3290,7 +3311,9 @@ fn setup(
             let [g] = others.as_slice() else {
                 return Ok(None);
             };
-            if !arc
+            if !arc && turned_out(body, (e, v), *g, vertex.point(), inward) {
+                *ledge = Some((vertex.point(), inward));
+            } else if !arc
                 && !matches!(
                     body.face(*g).map(scx_brep::Face::surface),
                     Some(Surface::Plane(_))
@@ -3740,14 +3763,14 @@ fn touch(
                 }
                 // the strip lies behind the face where the part ends there, but before it where the
                 // edge ends at a wall standing on the face rolled off, which goes on beneath it (a
-                // leaning one at a foot kept, row PF7858; a ledge's plane is turned to the strip already)
+                // leaning one at a foot kept, row PF7858), or at a side turned out past the edge (row
+                // PF9250); a ledge's plane is turned to the strip already
                 let into = if (at - ends3[0]).dot(du) > 0.0 {
                     -du
                 } else {
                     du
                 };
-                if foot
-                    && ledge.is_none()
+                if ledge.is_none()
                     && crate::cliff::outward_at(body, *g, at).is_some_and(|n| n.dot(into) > 0.0)
                 {
                     cut.front = !cut.front;

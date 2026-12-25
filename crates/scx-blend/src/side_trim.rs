@@ -188,6 +188,14 @@ pub(crate) fn reached(
     found
 }
 
+/// Whether another edge runs on smoothly from `pick` at its end `v` ([`crate::plan::continues_at`]).
+pub(crate) fn runs_on(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges()
+            .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
+    })
+}
+
 /// The walls that cover part of `pick`, refused as too large or as running into the material, from
 /// an end where another edge runs on from it: the first such end's that has any. An end where none
 /// does is cut on its end face, as at a corner refused there, and its wall is not built into.
@@ -203,11 +211,7 @@ pub(crate) fn beside_refused(
 ) -> Result<Vec<Reached>, InsertError> {
     let mut found = Vec::new();
     for v in body.edge(pick).into_iter().flat_map(scx_brep::Edge::ends) {
-        let runs_on = body.vertex(v).is_some_and(|x| {
-            x.edges()
-                .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
-        });
-        if !runs_on {
+        if !runs_on(body, pick, v) {
             continue;
         }
         let mut budget = cx.budget();

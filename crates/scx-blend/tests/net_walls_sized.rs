@@ -20,6 +20,7 @@ use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
@@ -164,7 +165,7 @@ const EDGE: [f64; 3] = [T, DEPTH, 0.5 * H];
 /// `xc = sqrt(r^2 - (r - t)^2)`, the ball's foot `xc` down the side.
 fn kept_over(t: f64, r: f64) -> f64 {
     let xc = (r * r - (r - t) * (r - t)).sqrt();
-    r * xc - 0.5 * (xc * (r * r - xc * xc).sqrt() + r * r * scx_num::fmath::asin(xc / r))
+    r * xc - 0.5 * (xc * (r * r - xc * xc).sqrt() + r * r * fmath::asin(xc / r))
 }
 
 fn kept_section(r: f64) -> f64 {
@@ -174,7 +175,7 @@ fn kept_section(r: f64) -> f64 {
 /// The section taken where the round rolls past, on the narrow face continued: the ball tangent
 /// to both faces, `∫_0^T (r - sqrt(r^2 - (r - x)^2)) dx`.
 fn past_section(r: f64) -> f64 {
-    let under = |w: f64| 0.5 * (w * (r * r - w * w).sqrt() + r * r * scx_num::fmath::asin(w / r));
+    let under = |w: f64| 0.5 * (w * (r * r - w * w).sqrt() + r * r * fmath::asin(w / r));
     r * T - under(r) + under(r - T)
 }
 
@@ -351,4 +352,52 @@ fn a_net_bowed_past_half_the_zone_is_never_silent() {
         }
     }
     assert!(built > 0, "none built: the warning was not tested");
+}
+
+/// The block `[0, 10] x [0, 10]`, 20 high, carried on 6 past `(0, 10)` by a flat side that leaves the
+/// block's own side outward by `leave` degrees.
+fn side_out(leave: f64) -> Brep {
+    let a = leave.to_radians();
+    let far = [-6.0 * fmath::sin(a), 10.0 + 6.0 * fmath::cos(a)];
+    let round = [[0.0, 0.0], [10.0, 0.0], [10.0, far[1]], far, [0.0, 10.0]];
+    extrude_xy(polygon(&round), Vec::new(), 0.0, 20.0)
+}
+
+/// Row PF9250: a round of 11 on the 10 long edge of a top 10 wide, kept on the top's far edge, where
+/// the side past the edge's end turns out by up to 10 degrees. It ends square at that end, on
+/// planes and nets alike: cut on the turned side's plane, the nets lost 37.77 at 5 degrees and 67.80
+/// at 10. At 60 degrees the side does end the round, on its plane.
+#[test]
+fn a_kept_round_ends_square_where_the_side_turns_out_a_little() {
+    let r = 11.0_f64;
+    // the section over the top less its height at the far edge, along y at x
+    let far = r - (r * r - 1.0).sqrt();
+    let height = |x: f64| r - (r * r - (r - x) * (r - x)).sqrt() - far;
+    // in x, by the midpoint rule: over the edge's 10, less what a side `tan` out cuts off
+    let taken = |tan: f64| {
+        let n = 40_000;
+        (0..n)
+            .map(|i| (f64::from(i) + 0.5) * 10.0 / f64::from(n))
+            .map(|x| height(x) * (10.0 - x * tan) * 10.0 / f64::from(n))
+            .sum::<f64>()
+    };
+    for (leave, want) in [
+        (5.0_f64, taken(0.0)),
+        (10.0, taken(0.0)),
+        (60.0, taken(1.0 / fmath::tan(60.0_f64.to_radians()))),
+    ] {
+        let planes = side_out(leave);
+        let nets = twin(&planes);
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            for (how, s) in settings() {
+                let what = format!("{leave} out, {on}, {how}");
+                let done = rounded_at(body, [0.0, 5.0, 20.0], r, &s)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let gone = vol(body) - vol(&done.done.body);
+                assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
+                assert!(!says_past(&done), "{what}");
+                sound(&what, &done.done.body);
+            }
+        }
+    }
 }
