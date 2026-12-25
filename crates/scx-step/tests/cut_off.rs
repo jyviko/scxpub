@@ -169,7 +169,8 @@ fn records(text: &str) -> (String, Vec<&str>) {
 }
 
 /// A file cut before each of its records, and within it, never gives a closed solid with
-/// faces missing: every body with material is the whole part. The records stand as the writer
+/// faces missing: every body with material is the whole part. Every import of one says first
+/// that the file ends early, whatever it gave. The records stand as the writer
 /// leaves them (what a record names comes before it) and the other way round (as many systems
 /// write), and the read is plain or takes every liberty the caller can give it.
 #[test]
@@ -187,8 +188,9 @@ fn a_file_cut_in_the_middle_never_gives_a_solid_with_faces_missing() {
             let (mut partly, mut whole, mut refused) = (0, 0, 0);
             let mut so_far = head.clone();
             for (k, line) in lines.iter().enumerate() {
-                // Within the record: its first half.
+                // Within the record, its first half, and before it: the same is read.
                 let short = format!("{so_far}{}", &line[..line.len() / 2]);
+                assert_eq!(taking_cut_off(&so_far), taking_cut_off(&short));
                 so_far.push_str(line);
                 so_far.push('\n');
                 let ex = match taking_cut_off(&short) {
@@ -206,6 +208,9 @@ fn a_file_cut_in_the_middle_never_gives_a_solid_with_faces_missing() {
                         refused += 1;
                         continue;
                     };
+                    let said = got.read.report.warnings.first();
+                    let early = ex.ends_early.map(ImportWarning::EndsEarly);
+                    assert_eq!(said, early.as_ref(), "{at}");
                     if got.built.iter().any(|b| has_material(&b.body)) {
                         assert_whole(&got, truth, &at);
                         whole += 1;
@@ -217,6 +222,14 @@ fn a_file_cut_in_the_middle_never_gives_a_solid_with_faces_missing() {
                         partly += 1;
                     }
                 }
+            }
+            // After the last record, and within what closes the file.
+            for end in ["", "ENDSEC;\n", "ENDSEC;\nEND-ISO-10303-21"] {
+                let ex = taking_cut_off(&format!("{so_far}{end}")).unwrap();
+                let got = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+                assert_whole(&got, truth, end);
+                let early = ImportWarning::EndsEarly(ex.ends_early.unwrap());
+                assert_eq!(got.read.report.warnings, [early], "{name} {order} {end}");
             }
             eprintln!("{name} {order}: {refused} refused, {partly} without a solid, {whole} whole");
             assert!(partly > 0 && whole > 0, "{name} {order}: {partly}, {whole}");
