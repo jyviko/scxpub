@@ -161557,3 +161557,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7118 as built, slice 2b (12-25): a trace takes one edge or a pair a seam parts
+No chain joins its links yet, so no result changes; PF7209 (leans 15 and 16) is still refused.
+- **The type.** `link_edge::LinkEdge` is one edge, or a `JoinedEdge`: two open edges running on across a seam's vertex, on one
+  curve record, end to start in its parameter (a turn on where a circle or an ellipse starts over), between the same faces in the
+  same order, less than a whole turn together. `Parted` says why two edges are not a pair, before anything is traced. A pair gives
+  no `EdgeId` for itself: a reader asks for the edge at a station, at an end or at a vertex.
+- **Refused, not cut short.** A reader of one edge takes it by `single`, which refuses a pair with `TraceError::SeveralEdges`. Read
+  as its first edge a pair would be trimmed short, silently.
+- **Converted:** `trace::run`, the helpers it calls and the march (`Tracer::edge`).
+- **Open:** the closed forms (`closed::Ask`), the held chamfers and laws, the building of the ask, the plan, the corners, the
+  geometry and the insert still read one edge. Joining stays off until all that a joined pick reaches takes the pair. Two edges on two
+  curve records, as a NURBS twin may have, are not a pair yet.
