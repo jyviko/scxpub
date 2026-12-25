@@ -10,7 +10,9 @@
 //!
 //! What the groups list may leave the order open: each lists both items, or one lists both and the
 //! other neither. The two representations named are asked then, and where they do not answer
-//! for both items the order is not guessed ([`Order::Unclear`]).
+//! for both items the order is not guessed ([`Order::Unclear`]). ISO 10303-43 wants each item among
+//! those of the named representation itself, so there what that one lists outranks what is only
+//! linked to it.
 
 use super::Representation;
 use crate::units::Unit;
@@ -27,11 +29,10 @@ pub(super) enum Order {
 }
 
 /// What the lists say of the two items: whether one is of the side that crosses them, and whether
-/// one is of the side ISO has it on; and whether both are of the side that crosses them.
+/// one is of the side ISO has it on.
 struct Says {
     crossed: bool,
     written: bool,
-    both_crossed: bool,
 }
 
 impl Says {
@@ -41,11 +42,9 @@ impl Says {
         (one, two): (usize, usize),
         (item_1, item_2): (u64, u64),
     ) -> Self {
-        let (first, second) = (only(two, one, item_1), only(one, two, item_2));
         Self {
-            crossed: first || second,
+            crossed: only(two, one, item_1) || only(one, two, item_2),
             written: only(one, two, item_1) || only(two, one, item_2),
-            both_crossed: first && second,
         }
     }
 
@@ -133,9 +132,12 @@ impl Sides {
     ///
     /// What one side lists and the other does not decides, a side being the whole group. Where
     /// plain links join the two sides themselves, their one group tells nothing apart, and the two
-    /// representations are asked alone. They are asked too where the groups leave it open. Both
-    /// items on the crossed side of these two are crossed; one alone may be an origin the
-    /// products share, which says neither.
+    /// representations are asked alone. They are asked too where the groups leave it open. If only
+    /// one item looks crossed there, it may be an origin the products share, which says neither;
+    /// the items are crossed where each of the two representations lists the one that crossing
+    /// gives it. That is then the only order in which each lists its own, and ISO 10303-43 wants
+    /// an item among those of the named representation itself: a linked one that lists it on the
+    /// other side too is no evidence against that.
     pub(super) fn order(&self, reps: (usize, usize), items: (u64, u64)) -> Order {
         let by_one = |one, other, item| self.by_one.only_by(one, other, item);
         let named = Says::new(by_one, reps, items);
@@ -147,8 +149,10 @@ impl Sides {
         if let Some(order) = Says::new(by_group, groups, items).order() {
             return order;
         }
+        let lists = |rep, item| self.by_one.by(rep, item).is_some();
+        let each_lists_its_own = lists(reps.1, items.0) && lists(reps.0, items.1);
         match named.order() {
-            Some(Order::Crossed) if !named.both_crossed => Order::Unclear,
+            Some(Order::Crossed) if !each_lists_its_own => Order::Unclear,
             Some(order) => order,
             None => Order::AsWritten,
         }

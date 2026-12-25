@@ -310,8 +310,9 @@ pub enum Transformation {
     /// - Where links join `rep_1` and `rep_2` all the same, by way of a third, only what these
     ///   two list themselves is asked.
     /// - So it is where the two sides leave the order open (each lists both items, say). If
-    ///   `rep_1` and `rep_2` then have both items crossed, they are; if only one of the items
-    ///   says so, and it may be an origin that both products use, the relationship is left out
+    ///   `rep_1` and `rep_2` then have both items crossed, they are, also where one of them lists
+    ///   both; if only one of the items says so and the other is not listed where crossing
+    ///   puts it, it may be an origin that both products use, and the relationship is left out
     ///   with [`InvalidValue::ItemOrder`](crate::error::InvalidValue::ItemOrder).
     /// - Items about which the lists say nothing at all are read as written.
     Items {

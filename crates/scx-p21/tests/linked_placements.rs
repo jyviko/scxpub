@@ -169,6 +169,32 @@ fn items_listed_on_both_sides_are_told_apart_by_the_named_representations() {
     );
 }
 
+/// A sketch linked to the part lists the assembly's placement too, so both sides list both items, and
+/// the two products share one item. The two named representations each list an item of their own
+/// in one order alone, and it is taken, whichever item is shared and whichever representation the
+/// relationship names first: what is only linked says nothing against it.
+#[test]
+fn an_item_listed_by_the_named_representation_outranks_a_linked_listing() {
+    let sketch = plain(180, 171, 170);
+    // The origin is shared; then the placement is, and the assembly's linked one lists the origin.
+    let origin = rep(170, &[101, 1]) + &rep(171, &[2]) + &rep(160, &[1, 2]) + &sketch;
+    let placement = rep(170, &[101, 1, 2]) + &rep(160, &[3, 2]) + &rep(161, &[1]);
+    let placement = placement + &plain(181, 160, 161);
+    for shapes in [&origin, &placement] {
+        stands_at_50(shapes);
+        for items in [IN_ORDER, CROSSED] {
+            let turned = placed(items).replace("'',#170,#160)", "'',#160,#170)");
+            let s = structure(&format!("{shapes}{turned}"));
+            assert_eq!(s.left_out, []);
+            let link = s.links.iter().find(|l| l.entity == 93).unwrap();
+            let Some(Transformation::Items { item_1, item_2, .. }) = &link.transformation else {
+                panic!("{link:?}");
+            };
+            assert_eq!((item_1, item_2), (&at(50.0), &at(0.0)), "items {items:?}");
+        }
+    }
+}
+
 /// The sides leave it open and the named representations list one of the items only, an origin both
 /// products use, perhaps. Items that then look crossed are not guessed at, whichever of the
 /// two is the wrong guess; items that look as ISO 10303-43 has them are read so.
@@ -184,6 +210,9 @@ fn an_order_no_list_tells_is_left_out() {
     // The assembly's placement is listed nowhere.
     let nowhere = rep(170, &[]) + &rep(171, &[101, 1]) + &rep(160, &[1]) + &rep(161, &[]);
     is_unclear(&(nowhere + &linked), IN_ORDER);
+    // The part's side lists both, the assembly neither.
+    let one_side = rep(170, &[101, 1]) + &rep(171, &[2]) + &rep(160, &[3]);
+    is_unclear(&(one_side + &plain(180, 170, 171)), CROSSED);
     let s = structure(&format!("{part}{linked}{}", placed(IN_ORDER)));
     assert_eq!(s.left_out, []);
     let link = s.links.iter().find(|l| l.entity == 93).unwrap();
