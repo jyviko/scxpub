@@ -1892,7 +1892,6 @@ fn trace_links<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
-    chain.one_edge_each()?;
     let links = chain.links();
     let n = links.len();
     let mut restarted = Vec::new();
@@ -3970,7 +3969,6 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let Some(link) = chain.links().get(at) else {
             return Ok(None);
         };
-        chain.one_edge_each()?;
         let unfolded = crate::wedge::measured(body, chain, size, section, budget, stop)?;
         let mut measured = unfolded.value;
         let sizes = chain.link_sizes(body, size);
@@ -5981,7 +5979,6 @@ fn concave_crossing(
     let Some((neighbour, k)) = rims.asked_chain(other) else {
         return Ok(0.0);
     };
-    neighbour.chain.one_edge_each()?;
     // the neighbour's offsets, as its own trace measures them (a stop asked before then ends
     // the run here, as the measurement may not look)
     stop.check()?;
