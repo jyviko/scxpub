@@ -18,7 +18,8 @@
 //! their long names (§12.2.11); a repeated instance id keeps its first definition.
 
 use core::cmp::Ordering;
-use std::collections::BTreeMap;
+
+use crate::sections::Sections;
 
 /// A parameter value (ISO 10303-21:2016 §5.5 `PARAMETER`).
 #[derive(Clone, Debug, PartialEq)]
@@ -411,7 +412,7 @@ pub struct Exchange {
     /// The REFERENCE section's text between `REFERENCE;` and `ENDSEC;` (§10), as written.
     pub reference: Option<String>,
     /// The DATA sections, in file order.
-    pub sections: Vec<DataSection>,
+    pub sections: Sections,
     /// The SIGNATURE sections' texts between `SIGNATURE;` and `ENDSEC;` (§14), as written.
     pub signatures: Vec<String>,
     /// Set where the text read ended early. A record read may then belong to one that is
@@ -443,8 +444,7 @@ impl<'a> InIdOrder<'a> {
             .chain(merged.into_iter().flatten().copied())
     }
 
-    /// The instance `#id`, the one [`Exchange::get`] finds. That one asks each DATA section in
-    /// turn, and a file may have as many of them as instances; this one halves the one list.
+    /// The instance `#id`, the one [`Exchange::get`] finds, by one search.
     #[must_use]
     pub fn get(&self, id: u64) -> Option<&'a Instance> {
         self.search(|x| x.cmp(&id))
@@ -474,14 +474,20 @@ impl Exchange {
     pub fn new(header: Header, data: DataSection) -> Self {
         Self {
             header,
-            sections: vec![data],
+            sections: vec![data].into(),
             ..Self::default()
         }
     }
 
-    /// The instance `#id` (from the first section that defines it).
+    /// The instance `#id` (from the first section that defines it): one search, however many
+    /// sections there are.
     pub fn get(&self, id: u64) -> Option<&Instance> {
-        self.sections.iter().find_map(|s| s.get(id))
+        self.sections.first_of(id, || ())
+    }
+
+    /// The largest id of an instance; `None` where there is none.
+    pub fn last_id(&self) -> Option<u64> {
+        self.sections.last_id()
     }
 
     /// The label every listed face carries, repeats included: a face's label is its
@@ -521,11 +527,7 @@ impl Exchange {
         if self.sections.len() <= 1 {
             return InIdOrder::One(self.sections.first().map_or(&[], DataSection::instances));
         }
-        let mut all: BTreeMap<u64, &Instance> = BTreeMap::new();
-        for (id, e) in self.instances() {
-            all.entry(id).or_insert(e);
-        }
-        InIdOrder::Merged(all.into_iter().collect())
+        InIdOrder::Merged(self.sections.firsts())
     }
 
     /// Every instance, section by section, each in id order.

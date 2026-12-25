@@ -84,8 +84,15 @@ impl Reading<'_> {
         if none.is_empty() {
             return held;
         }
-        each_edge_loop(self.ex, body, |face, lp| {
-            if joins.dropped.contains(&face) || !lp.iter().any(|(e, _)| none.contains(e)) {
+        // What a loop holds back is the same for each face it bounds, and two are kept: a loop
+        // is read for two faces at most.
+        let mut read: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        let wanted = |face, l| {
+            let faces = read.entry(l).or_default();
+            !joins.dropped.contains(&face) && faces.len() < 2 && faces.insert(face)
+        };
+        each_edge_loop(self.ex, body, wanted, |face, lp| {
+            if !lp.iter().any(|(e, _)| none.contains(e)) {
                 return;
             }
             // The loop as the build reads it.

@@ -165647,4 +165647,31 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   `tests/external_join.rs` (`an_identifier_is_in_the_file_of_what_it_stands_on`).
 - Open: ordered lists, identifiers on supplemental geometry, on user-defined attributes and on the lower frames of a composite tolerance; no
   public file holds a UUID, so only our own reader has read these files.
+## PF9021 as built (2026-12-25, PR #528): one index over all DATA sections
+
+- **What was wrong.** `Exchange::get` asked each DATA section in turn, so a look-up in a file of many sections walked their list, and all
+  that is built on it took time with the square of the file. The pin reads every section into one map and has no such cost.
+- **Now.** `Exchange::sections` is a `Sections`: a slice of the sections with the place of each number's first definition, sorted. The read
+  fills it, any mutable access empties it, the next look-up fills it again. A file of one section has none: its instances are that list.
+  `in_id_order`, `last_id` and the warning for a number defined again in a later section read it.
+- **What a look-up finds is unchanged:** the first section that defines a number, and in a section its first definition.
+- **Cost** (release, one entity per section, before and after): 40,007 sections, every number looked up 2.50 s and 0.9 ms, the product tree
+  2.92 s and 10 ms. One section: within 0.2% of the instructions. The index is 24 bytes an entity and stays with the exchange.
+- pin-shape: none. sampled: none. retries: none. splits: none.
+
+## PF9022 as built (2026-12-25, PR #529): faces that share edge loops
+
+- **What was wrong.** The searches for slivers, lenses and walls of no width copied the edges of every face, and a file names one loop for
+  many faces, one bound many times or one face many times in a few bytes each. Each sliver was held against every edge of the body.
+- **Now** (`build/slivers.rs`). `FileFaces` holds every face and every loop once and one sorted list of the uses; `Left` holds the edges under
+  their vertices, so a sliver asks only the edges at its own. `each_edge_loop` reads a face once and a loop where its caller wants it:
+  for the body's edges once, for the edges of no length (PR #473) for two faces at most.
+- **A shared loop and slivers.** Two edges of a shared loop never part a face from two different others, so its faces are no sliver with
+  pairs and no lens. A face of edges of no length alone is another matter: two of them on one loop, or one listed twice, use each edge
+  twice in all, and both are left out (`used_twice`). Until PR #473 a sliver could not take another face's whole loop, so this did not arise.
+- **Cost** (release, whole import, before and after): 2,000 faces on a loop of 2,000 edges 1.79 s and 5 ms, 75 MB and 12 MB; one face with
+  4,000 bounds on a loop of 4,000 edges 6.2 s and 6 ms, 266 MB and 16 MB; 2,000 slivers, no shared loop, 3.3 s and 0.12 s.
+- **Open.** The build after it still makes every face on a shared loop before it refuses the body, and `Joins::join` walks all vertices joined
+  so far.
+- **Tests:** `slivers/tests.rs` (counts, and the answers against a plain walk over seeded sheets), `faces_of_no_size_on_one_loop_go_together`.
 - pin-shape: none. sampled: none. retries: none. splits: none.

@@ -25,6 +25,7 @@ pub mod parse;
 pub mod part42;
 pub mod product;
 pub mod protocol;
+pub mod sections;
 mod short_names;
 mod text;
 pub mod units;
@@ -38,4 +39,5 @@ pub use exchange::{
 pub use parse::{
     Limits, ParseOptions, Parsed, Progress, Unwatched, check_memory, parse, parse_as, parse_with,
 };
+pub use sections::Sections;
 pub use write::{Writer, write, write_into};
