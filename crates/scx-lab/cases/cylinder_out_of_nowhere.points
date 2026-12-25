@@ -1567,9 +1567,7 @@ point log_f2_18_keep_nurbs
   param surface tangent
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_kept_edge","node":4,"outcome":"blend_kept_edge","rank":0,"volume":null}
-  twin scx PF8174 verdict right=analytic
+  expect truth 79394.165285 tol 0.00001 bug pin-round-end-follows-nose-cylinder
   equivalence required the exact NURBS inputs are the same solid as the analytic ones, so Fillet2 must give the same body on both
 
 point log_f2_27_roll
