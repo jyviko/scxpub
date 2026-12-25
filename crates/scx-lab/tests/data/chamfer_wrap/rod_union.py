@@ -1,5 +1,22 @@
-# F = C_a u C_b on a rod R about x: over each (y,z) of the disc the part keeps x<=c_a and x>=c_b,
-# c_b(y,z) = -c_a(-y,z) (half turn about z). Bevel = chord between the D59 feet of each station.
+#!/usr/bin/env python3
+# Written for solidcorex. Apache-2.0.
+"""PF7999. The slit rod (radius 10 along x, 80 long) with both rims chamfered, at any tilt and
+past s*, each wall at its own lean: F = C_a u C_b, C_w the rod cut by wall w alone with its whole
+rim chamfered by the D59 section.
+
+Over each point (y, z) of the rod's section the part keeps x <= c_a and x >= c_b, so it loses
+max(0, c_b - c_a). c_a is the wall's own x inside the wall feet's loop and the bevel's outside it:
+the chord between a station's two feet, s along the wall and s along the rod, both square to the
+rim. Wall b is wall a turned half round z: c_b(y, z) = -c_a(-y, z) at b's lean. Polar midpoint sums,
+the rays split at both feet's loops.
+
+usage: rod_union.py zA half[,half_b] s tilt NTHETA NR
+At 1024 1600 against wrap_truth.py (untilted) and union_truth.py (turned):
+  6.15 5 1.2 0  25082.417399 (25082.417393)    6.15 5 1.41 0  25064.625580 (25064.625573)
+  6.15 5 1.42 0 25063.664827 (25063.664820)    6.15 5 1.5 0   25055.554362 (25055.554355)
+  6 5 1.5 0     25053.634737 (25053.634730)    8 45 0.3 0     25105.411038 (25105.411001)
+  6 5 1.5 20    25053.643497 (25053.643489)
+"""
 import sys, numpy as np
 R=10.; L=80.
 zA,s,tilt=float(sys.argv[1]),float(sys.argv[3]),float(sys.argv[4]); ha,hb=(map(float,sys.argv[2].split(',')) if ',' in sys.argv[2] else [float(sys.argv[2])]*2); NT=int(sys.argv[5]); NR=int(sys.argv[6])
