@@ -83,6 +83,7 @@ mod thick_section;
 mod thicken;
 mod thin;
 mod thread_separator;
+mod tip;
 pub mod under;
 mod unsplit;
 mod used_up;

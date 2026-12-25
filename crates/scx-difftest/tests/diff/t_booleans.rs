@@ -1403,6 +1403,90 @@ fn a_flange_flush_on_a_loft_end_is_one_face_with_its_walls() {
     }
 }
 
+/// Unions of the corpus with a touch between two faces that the union makes one face (`PF7500`):
+/// nothing touches there in the result. Read as a touch of the merged face, it put lone points into
+/// that face, and the build broke off or refused. Each builds, by the pin's volume and past the
+/// check, under both proof modes.
+#[test]
+fn unions_that_make_one_face_of_two_touching_ones_build() {
+    let names = [
+        "18828-slanted-foot-flush-with-joined-rounded-plate",
+        "4092-loft-ribs-rounded-pad-union-panics",
+        "012-loft-ribs-joined-to-a-rounded-pad",
+        "pt-2acc3b65b8a9a9fc",
+    ];
+    let wanted = |n: &str| names.contains(&n);
+    let (mut pt, mut corpus) = (Vec::new(), calls_of(wanted));
+    walk(&crate::pin_cases::pin_tests().join("booleans"), &mut pt);
+    let pt = calls_in(pt, wanted);
+    corpus.retain(|c| c.key.ends_with("#6"));
+    assert_eq!((corpus.len(), pt.len()), (3, 1), "a named case is missing");
+    let pins = [
+        ("booleans", PIN_RECORD, &corpus),
+        ("booleans_pin_tests", PT_PIN_RECORD, &pt),
+    ];
+    let look = |proofs: Proofs| -> Vec<String> {
+        let mut fails = Vec::new();
+        for (name, file, calls) in pins {
+            let pins = Pins::open(name, file, &PIN_DRIVERS);
+            for c in calls {
+                let Land::Built(Shape {
+                    volume: Ok(want), ..
+                }) = pins.answer(&c.key, pin_inputs(c), dec_land)
+                else {
+                    panic!("{}: no pin volume", c.key);
+                };
+                let src = Src::Op(
+                    c.key.clone(),
+                    c.op.clone(),
+                    c.kind,
+                    c.operands.clone().unwrap(),
+                );
+                let body = match scx_build(&src, &Document::default()) {
+                    Ok(b) => b,
+                    Err(l) => {
+                        fails.push(format!(
+                            "{} {proofs:?}: {} {}",
+                            c.key,
+                            l.category(),
+                            l.why()
+                        ));
+                        continue;
+                    }
+                };
+                let got = scx_volume(&body);
+                if !got.as_ref().is_ok_and(|v| rel(*v, want) <= SAME) {
+                    fails.push(format!(
+                        "{} {proofs:?}: volume {got:?}, the pin's {want}",
+                        c.key
+                    ));
+                }
+                if let scx_rig::check::Verdict::Fails(kinds) =
+                    super::checks::checked(&body, &Document::default())
+                {
+                    fails.push(format!("{} {proofs:?}: fails the check {kinds:?}", c.key));
+                }
+            }
+        }
+        fails
+    };
+    let fails: Vec<String> = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn_scoped(s, || {
+                let modes = [Proofs::Prove, Proofs::Sample];
+                modes
+                    .into_iter()
+                    .flat_map(|p| crate::proofs::under(p, || look(p)))
+                    .collect()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 /// A box cut by a swept G2 corner-removal tool along a projected edge chain (PF1516): the
 /// tool face meets the wall plane x = 0 and the rear plane y = 20 only at the vertices where
 /// its rim leaves them, a small corner patch of it touching each plane within the

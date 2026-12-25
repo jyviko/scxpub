@@ -723,6 +723,19 @@ fn construct(
         let picked: BTreeSet<_> = faces.iter().copied().collect();
         gone.extend(used.filter(|f| !picked.contains(f)));
         let mut budget = cx.budget();
+        // With another part of the body in its tip, the tip is joined to the body as the face
+        // offset joins it (`crate::tip`).
+        if let Some(asks) = levels(body, faces, request)
+            && let Some(mut made) =
+                cx.metered(&mut budget, |cx| crate::tip::joined(body, &asks, cx))?
+        {
+            cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+            made.report = scx_brep::op::Report {
+                work: budget.used(),
+                ..made.report
+            };
+            return Ok(made.kind());
+        }
         let mut made = stage(
             cx,
             &mut budget,
