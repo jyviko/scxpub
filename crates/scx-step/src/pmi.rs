@@ -2137,6 +2137,10 @@ impl<'a> Reader<'a> {
     fn unit_scale(&self, unit: u64, depth: u8) -> Option<f64> {
         let e = self.find(unit)?;
         if let Some(si) = e.record("SI_UNIT") {
+            // A simple instance has the dimensions of every named unit before its prefix, and no
+            // record that says it is a length.
+            let si = if e.is_complex() { si } else { si.get(1..)? };
+            let metre = si.get(1).and_then(Param::as_enum) == Some("METRE");
             let prefix = match si.first() {
                 None | Some(Param::Unset) => 1.0,
                 Some(p) => match p.as_enum()? {
@@ -2148,7 +2152,7 @@ impl<'a> Reader<'a> {
                     _ => return None,
                 },
             };
-            return Some(if e.has("LENGTH_UNIT") {
+            return Some(if metre || e.has("LENGTH_UNIT") {
                 prefix * 1e3
             } else {
                 prefix
@@ -2224,5 +2228,22 @@ mod tests {
         .exchange;
         let scales = [1, 2, 3, 5, 7].map(|id| Reader::new(&ex).unit_scale(id, 0));
         assert_eq!(scales, [Some(1000.0), None, None, None, None]);
+    }
+
+    /// A simple `SI_UNIT` has its dimensions before the prefix, and has the size of the complex one.
+    #[test]
+    fn a_simple_unit_has_the_scale_of_the_complex_one() {
+        let ex = scx_p21::parse(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+             #1=SI_UNIT(*,.MILLI.,.METRE.);#2=SI_UNIT(*,.CENTI.,.METRE.);\
+             #3=SI_UNIT(*,$,.METRE.);#4=SI_UNIT(*,$,.RADIAN.);\
+             #5=SI_UNIT(*,.BOGUS.,.METRE.);\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+        )
+        .expect("a file")
+        .exchange;
+        let scales = [1, 2, 3, 4, 5].map(|id| Reader::new(&ex).unit_scale(id, 0));
+        let mm = |prefix: f64| Some(prefix * 1e3);
+        assert_eq!(scales, [mm(1e-3), mm(1e-2), mm(1.0), Some(1.0), None]);
     }
 }

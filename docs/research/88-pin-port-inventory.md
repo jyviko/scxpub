@@ -161645,7 +161645,7 @@ Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx 
 - An uncertainty in the very unit the model is read in is in the same size as the model; one in another such unit is left out and named, as PF8526 has it, which can change the gap a body is allowed.
 - `units::resolve` says which unit is such a guess (`Resolved::guessed`).
 - A placed datum target is read at the guessed size only in the context its part's bodies are certainly in (`pmi/body_contexts.rs`): every representation the part's definition is given, and those one relationship away, are in it, and so is each listing of their bodies. A mapped item or a representation further away leaves it uncertain; maps are not followed. Otherwise the target is skipped, `pmi::Skip::TargetUnit`: with the body in millimetres a target at 1 `.BOGUS.` metre came in 1000 mm away, silently.
-- The PMI reader's own `unit_scale`: a prefix that is no enumeration was taken for none; it has no size either.
+- The PMI reader's own `unit_scale`: a prefix that is no enumeration was taken for none; it has no size either. A simple `SI_UNIT` has its dimensions first, which were taken for the prefix: a value in simple centimetres came in as millimetres.
 - A cycle of conversions ends with no size: `scx_p21` follows four, the PMI reader five.
 - Not covered: tessellated items look up their unit themselves and name none.
 - docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
