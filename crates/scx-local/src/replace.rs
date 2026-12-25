@@ -121,7 +121,8 @@ impl scx_brep::Located for ReplaceRefusal {
             | Self::LoopsCross { face }
             | Self::LoopCrossesItself { face }
             | Self::LoopsUnchecked { face } => face.loci(),
-            Self::ClosesBand { faces } | Self::GapDoesNotClose { faces, .. } => faces.loci(),
+            Self::ClosesBand { faces } => faces.loci(),
+            Self::GapDoesNotClose { faces, cause } => [faces.loci(), cause.loci()].concat(),
             Self::SeamPassed { vertex } => vertex.loci(),
             Self::EndsPassed { edge } => edge.loci(),
         }

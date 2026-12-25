@@ -1035,6 +1035,24 @@ pub(crate) fn something_left<K>(made: Done<K>) -> Result<Done<K>, OffsetError> {
     Ok(made)
 }
 
+/// Writes the entities and points of `loci` after a sentence, in their order; nothing for none.
+fn places(f: &mut fmt::Formatter<'_>, loci: &[scx_brep::Locus]) -> fmt::Result {
+    for (i, at) in loci.iter().enumerate() {
+        f.write_str(if i == 0 { " (at " } else { ", " })?;
+        match at {
+            scx_brep::Locus::Entity(e) => write!(f, "{e}")?,
+            scx_brep::Locus::Point(p) => write!(f, "[{}, {}, {}]", p.x, p.y, p.z)?,
+            // a kind of place with no words here yet
+            _ => f.write_str("a place")?,
+        }
+    }
+    if loci.is_empty() {
+        Ok(())
+    } else {
+        f.write_str(")")
+    }
+}
+
 impl fmt::Display for OffsetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1062,7 +1080,10 @@ impl fmt::Display for OffsetError {
                     _ => "the search could not settle it",
                 }
             ),
-            Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
+            Self::Local(e) => {
+                write!(f, "the faces could not be put on their offsets: {e}")?;
+                places(f, &scx_brep::Located::loci(e))
+            }
             Self::Stopped => f.write_str("stopped"),
             Self::WallTooThin {
                 room, asked, limit, ..
