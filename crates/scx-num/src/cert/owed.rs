@@ -236,4 +236,5 @@ owed_kinds! {
     LineBesideTouch = 53, "line_beside_touch", "none", pending;
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
     OtherWallGap = 113, "other_wall_gap", "none", pending;
+    RimParting = 119, "rim_parting", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
 }

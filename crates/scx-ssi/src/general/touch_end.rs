@@ -67,10 +67,12 @@ use super::march::PIN_ON_CURVE;
 use super::sampled::{Turn, turn};
 
 mod corner;
+mod parting;
 mod sides;
 mod strip;
 
 pub(crate) use corner::{Arm, Clear, Corner, Hairpin};
+pub(crate) use parting::{both_part, parting};
 pub(crate) use strip::Strip;
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
@@ -120,6 +122,8 @@ pub(crate) struct TouchEnd {
     /// How a curve of the crossing goes by the point; `None` where the gap there is within the
     /// rounding of the points (the curves meet at it) and at a corner pair of both nets.
     pub(crate) bend: Option<Bend>,
+    /// The one line the curves leave along, into the extents, at a [`parting`]; `None` elsewhere.
+    pub(crate) along: Option<Vec3>,
 }
 
 impl TouchEnd {
@@ -727,6 +731,7 @@ fn contact_at(
             let height = gap.copysign((pa - pb).dot(n));
             bend(height, m)
         }),
+        along: None,
     };
     Some((end, form.map_or(Contact::Undecided, |(m, _)| judged(m))))
 }
@@ -778,6 +783,7 @@ fn corner_at(
         crossed: 0,
         owes: false,
         bend: None,
+        along: None,
     };
     Some((end, k.contact(reach)))
 }
@@ -1626,6 +1632,7 @@ mod tests {
             crossed: 0,
             owes: false,
             bend: None,
+            along: None,
         };
         let arm = |x: f64, y: f64| {
             let at = |t: f64| {
@@ -1706,6 +1713,7 @@ mod tests {
             crossed: 0,
             owes: false,
             bend: None,
+            along: None,
         };
         let judged = |speed: f64, then: f64| {
             let s = two_speeds(speed, -0.007_875, then);

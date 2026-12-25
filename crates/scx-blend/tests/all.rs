@@ -396,6 +396,7 @@ mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
 mod rim_split_points;
 mod rim_tangent_chamfer;
+mod rim_touch_drum;
 mod ring_and_boss_foot;
 mod ring_end;
 mod ring_join_seam;

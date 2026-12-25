@@ -165102,3 +165102,34 @@ Both from the fillet map (PF8591), case lab `disc_rim_overflow`: a disc whose to
   and is refused `blend_corner_solve` there: `law_corner::side` finds the first band's own rail ends 5.940 and 6.458 mm from the vertex where its section there has radius 3.000, off by 3.458 mm. That is a mismatch within one band, no gap between two. Its six Sample lines say so (ruled 12-25): refused before and after, but as a defect now, until row PF8797 builds it.
 - pin-shape: none. The pin builds the case at one station's offsets, 9.73 mm3 over (docs/12 `equal-chamfer-distance-held-at-one-station`); its way past the edge's end was not traced and nothing of it was ported.
 - sampled: no new site (the run past the end owes `ChamferAlong` already). retries: none. slow-downs: none measurable: op and lab report, instructions, +0.1 % at 11 / 1 and -0.7 % at 10.6 / 1.4.
+## PF8568 as built (2026-12-25)
+
+**A touch on a rim where two curves leave along one line.** A drum r 20 with a curvature-continuous
+rim round 6 and a hole r 3 at `(0, 17)`: the hole touches the wall along a ruling, and the round
+leaves the wall as `20 - r = c h^4`, so beside the ruling's end `P` the gap is `17/120 x^2 - c h^4`:
+two curves leave `P`, both along the ruling. The relative second form is semi-definite there, and
+the pair was refused in both modes.
+
+- `scx_ssi` `general::touch_end::parting` gives the march an end at `P` under the sampled rule: after one
+  step along the side to where the form is level across the line, the surfaces meet at the side to their rounding, the form is flat along one direction, the line runs into
+  the extents one way only, and the gap has the other sign on the line than beside it. Its reach is
+  where the two curves stand half the coincidence off the line. The march then runs from the sides'
+  start points, as the pin's does, and `both_part` wants one crossing node at `P`,
+  within the march's own merge distance, and two ends that are that node's; any other end within the
+  reach keeps the refusal. Owed `RimParting` (119; its proof is PF8929). Prove refuses as before.
+- A near miss is not the touch: at `16.999999999` and `16.99999999999` both modes still refuse.
+- `scx_check` `cross`, "Loose records": at `y = 17.000001` the two rim points `5.3e-3` apart are one
+  vertex, recorded `2.66e-3` as its two edges are, and the pair's allowance took that. Round and
+  drill read as one surface at it and the check found two crossings that are not there. Where records
+  loosen the pair past four times what the surfaces need and a net side shares a piece at it, the ask
+  is made again without the records, proved; only an `Ok` with no coincident piece replaces the first.
+  Holding the allowance to the vertex's reach was not built: the edges carry the same record as one
+  number for their whole length.
+- Truth: discs of the round's section less circle lenses, summed over the height. Countersunk:
+  `23642.272337074` at 17. scx Sample `23642.270698`, pin `23642.272337099`; scx is under by the
+  sampled round's own `1.7e-3` (PF8822).
+- Not here: `16.99999999` (invalid) and `16.99999` (refused), PF8814; `17.00002`, refused by the pin
+  too, PF8815.
+- Control: the body at `y = 17.000001` with the hole's wall moved `1.2e-3` and the loose record on its
+  edges, ends and uses. The wall then meets the round along two curves that cross the rim at
+  `x = +-0.092`, and the check still finds them on both faces of the round.

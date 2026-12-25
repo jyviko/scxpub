@@ -107,6 +107,7 @@ fn node() -> TouchEnd {
         crossed: 0,
         chart: None,
         bend: None,
+        along: None,
     }
 }
 
