@@ -242,7 +242,7 @@ fn whole(
             Definition::Blend(b) => {
                 let blend = b.base().blend();
                 Ok(matches!(blend.section(), Section::Circle)
-                    && round_radius(blend, along.mm()).is_some_and(|r| r <= 0.0))
+                    && round_radius(surface, b, along.mm()).is_some_and(|r| r <= 0.0))
             }
             Definition::Revolution(_) => everywhere(surface, along, tol, budget, stop),
             _ => Ok(false),

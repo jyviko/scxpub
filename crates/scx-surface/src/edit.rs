@@ -146,6 +146,17 @@ pub(crate) fn scale_of(a: &Affine, stretches: &[f64]) -> f64 {
     }
 }
 
+/// How much the map `a` scales every length: `None` where it is not finite or not a
+/// similarity.
+pub(crate) fn length_scale(a: &Affine) -> Option<f64> {
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| a.apply_vec(v));
+    if !a.is_finite() || !similar(&axes) {
+        return None;
+    }
+    let k = scale_of(a, &axes.map(Vec3::length_any_order));
+    (k.is_finite() && k > 0.0).then_some(k)
+}
+
 /// The image frame, its sense and scale under a similarity: the frame through
 /// [`Frame::transformed`], the scale the mean stretch of the axes ([`scale_of`]).
 fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {

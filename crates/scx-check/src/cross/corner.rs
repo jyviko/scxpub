@@ -5919,7 +5919,7 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
     if !vanishes_at(f, vertex) {
         return None;
     }
-    let r = (2.0 * rho.mm() * allowed).sqrt();
+    let r = (2.0 * bs.scale()? * rho.mm() * allowed).sqrt();
     (r.is_finite() && r > 0.0).then_some(r)
 }
 
