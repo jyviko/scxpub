@@ -13,6 +13,7 @@ mod arc_side_turn;
 mod arc_upright_turn;
 mod arcs_used_up;
 mod arm_foot_corner;
+mod ball_filled;
 mod ball_regular;
 mod ball_rim_conic;
 mod ball_wider;

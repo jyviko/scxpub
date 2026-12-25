@@ -249,6 +249,8 @@ pub(crate) fn taken_whole(
     // the edges round faces met at their bound, with it, and whether one is passed
     let (mut limit, mut past): (BTreeMap<EdgeId, f64>, bool) = (BTreeMap::new(), false);
     let mut least: Option<(f64, EdgeId)> = None;
+    // that size before its margin
+    let mut bound = 0.0;
     for f in faces {
         budget.charge(1)?;
         let Some(face) = body.face(f) else { continue };
@@ -429,7 +431,17 @@ pub(crate) fn taken_whole(
         let named = (j.best * own - FIT_MARGIN * j.accuracy).max(0.0);
         if least.is_none_or(|(l, _)| named < l) {
             least = Some((named, first));
+            bound = j.best * own;
         }
+    }
+    // where the ball fills the part across at the bound the rounds build there: it is the size
+    // named (row `PF8765`)
+    if past
+        && mitres
+        && let Some((named, _)) = &mut least
+        && crate::ball_filled::at_limit(body, asks, bound, &mut budget, cx.stop)?
+    {
+        *named = bound;
     }
     if ruled
         && mitres

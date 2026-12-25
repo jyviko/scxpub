@@ -318,21 +318,22 @@ fn retried(b: &Brep) -> bool {
         .any(|w| w.kind == kind)
 }
 
-/// The two turns are for a plate's full round only: past it, on a cube or bar whose faces
-/// would become a point or a line (a corner of two short edges), as a chamfer, with the
-/// uprights at another radius, and on an L plate (a concave corner), the request stays refused.
+/// The two turns are for a plate's full round only: past it, as a chamfer, with the uprights at
+/// another radius, and on an L plate (a concave corner), the request stays refused. A cube or bar,
+/// whose faces would become a point or a line, is the ball or the capsule (row `PF8765`).
 #[test]
 fn what_is_not_a_plate_s_full_round_stays_refused() {
     let plate = [40.0, 30.0, 6.0];
-    for (case, size, r) in [
-        ("plate r 3.01", plate, 3.01),
-        ("cube 6 r 3", [6.0, 6.0, 6.0], 3.0),
-        ("bar 6 x 6 x 40 r 3", [6.0, 6.0, 40.0], 3.0),
-    ] {
-        let b = block([0.0; 3], size);
-        assert!(round(&b, box_edges(&b, size), r).is_err(), "{case}");
-    }
     let b = block([0.0; 3], plate);
+    assert!(
+        round(&b, box_edges(&b, plate), 3.01).is_err(),
+        "plate r 3.01"
+    );
+    for (size, faces) in [([6.0, 6.0, 6.0], 1), ([6.0, 6.0, 40.0], 3)] {
+        let b = block([0.0; 3], size);
+        let out = round(&b, box_edges(&b, size), 3.0).unwrap();
+        assert_eq!(out.faces().count(), faces, "{size:?}");
+    }
     let edges = box_edges(&b, plate);
     let chamfer = BlendAsk {
         edges: edges.clone(),

@@ -1468,6 +1468,12 @@ pub enum InsertError {
         /// Its two side faces, `A` and `B`.
         sides: [FaceId; 2],
     },
+    /// The ball or the capsule that the rounds of every edge leave where their ball fills the part
+    /// across (row `PF8765`, [`crate::ball_filled`]) was not made.
+    BallFilled {
+        /// The maker's cause; `None` where the frame it stands in is none.
+        cause: Option<Box<scx_make::MakeError>>,
+    },
     /// The draft does not finish; and the ball's face it fails on, where that is one, with the
     /// pole there if the draft shows it (row `PF7287`, [`crate::DraftFault`]).
     Finish(Box<FinishCause>, Option<Box<DraftFault>>),
@@ -1709,6 +1715,7 @@ impl InsertError {
             | Self::Finish(..)
             | Self::SeamAcross { .. }
             | Self::Full
+            | Self::BallFilled { .. }
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -1738,6 +1745,7 @@ impl InsertError {
             Self::FlatCorner { .. } => "blend_flat_corner",
             Self::CornerFace { .. } => "blend_corner_face",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
+            Self::BallFilled { .. } => "blend_ball_filled",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
@@ -2137,6 +2145,13 @@ impl fmt::Display for InsertError {
                 f,
                 "the narrow flat whose two asked edges are one corner was deleted, but its two side faces do not meet in one edge (row PF3962)"
             ),
+            Self::BallFilled { cause } => {
+                write!(
+                    f,
+                    "the ball or capsule the rounds of every edge leave was not made"
+                )?;
+                cause.as_ref().map_or(Ok(()), |c| write!(f, ": {c}"))
+            }
             Self::SeamAcross { cause, .. } => write!(
                 f,
                 "the seam the blend ran across was not cut across its hole: {cause}"
@@ -4763,6 +4778,17 @@ fn blend_asked(
         crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
     {
         return Err(refused);
+    }
+    // every edge of a convex part of planes rounded where the ball fills it across: the ball or
+    // the capsule left (row `PF8765`, the pin's `ball_filled`), decided from the planes.
+    // It answers for the whole pick, so it is asked before a face used up at one corner of it: a part
+    // with a small corner cut off, every edge rounded, may be both, and is the ball either way
+    // perf: PF8765: a read of the asked edges against each solid's; where every edge of one is
+    // rounded alike, its planes, area and volume, and only near the size that fills it `E`'s corners
+    if mitres_free(opts)
+        && let Some(made) = crate::ball_filled::blend(body, asks, cx)?
+    {
+        return Ok(made);
     }
     // corner faces their rounds use up whole: taken off, the corner rounded as the sharp one it
     // closes to (row `PF8547`), decided from closed forms before a face taken whole is refused
@@ -36014,6 +36040,7 @@ impl scx_brep::Located for InsertError {
             Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
             Self::OtherDocument
             | Self::Full
+            | Self::BallFilled { .. }
             | Self::Exhausted(..)
             | Self::Stopped
             | Self::Foot(..)
@@ -36058,6 +36085,7 @@ impl InsertError {
             | Self::Lineage(..)
             | Self::OtherDocument
             | Self::Full
+            | Self::BallFilled { .. }
             | Self::Exhausted(..)
             | Self::Stopped
             | Self::Foot(..)

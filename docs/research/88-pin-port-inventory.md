@@ -163433,3 +163433,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   section is cut at the floor the foot stands on, here an arc by a line. Boss 8 x 0.5 on a plate at 0.6,
   0.8904 and 1: 16096.726695, 16092.766736, 16091.130149. Where the arc comes to the floor within the resolution of
   the foot there is no floor between, and it ends at the foot. `EdgeOverflow::KeepEdges` is PF7858's and unchanged.
+
+## PF8765 as built (2026-12-25)
+
+- **Every edge rounded where the ball fills the part (PF8765).** Port of the pin's `ball_filled` (#34989).
+  What the rounds of all edges leave is the union of the balls of that radius inside the part. Where their
+  centres are one point it is the ball (cube 20 at 10: 4188.790205), where they are a segment the capsule (bar
+  40 x 20 x 20 at 10: 10471.975512; a triangular bar at its inscribed circle). Read from the planes of a
+  convex solid, before any round is made. Not on the pin's order: it tries the usual rounds first and
+  comes here on a refusal; here it is decided up front.
+  The corners where three planes meet only propose the ball or capsule: it is taken where a bound on all the
+  centres shows them at it. A bar 200 m long whose sides widen by 4e-10 a length has a corner that no
+  determinant tells, and without the bound this step would take its far end alone (`blend_with`
+  refuses that bar sooner, at its narrow end, PF3962).
+- **Before a corner face used up (PF8547).** A cube or bar with a small corner cut off, every edge rounded at half
+  its width, is both. The ball answers for the whole pick and is asked first; a pick of fewer edges is never it, and
+  goes on to the corner face. The body is the same either way.
+- **Neither.** A plate at half its thickness keeps its flats and is built by the usual rounds (40 x 30 x 20 at 10:
+  17613.568166). With an edge left out nothing is filled, and the usual rounds answer.
+- **Past the limit** the refusal names the limit itself, 10, not a step under it, since 10 now builds.
+- **Open.** Eight edges of the cube at 10, the four uprights and the top's: refused (`TooLarge`, 9.99); the
+  shape is a cylinder under a half ball, 5235.987756. Three edges at one corner of a cube at its whole side: refused; an
+  eighth of the ball, 4188.790205.
