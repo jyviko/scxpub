@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Rounds and chamfers that came out silently wrong in solidcore until its 12-25 state (row
-//! `PF8951`), each held to a closed form, or to the same blend made without what stands in its
+//! `PF8951`, and `PF9074` for what scx then refused), each held to a closed form, or to the same blend made without what stands in its
 //! way, in both proof modes. Where solidcore's cure is a refusal, scx may build the body asked
 //! for, and is held to its measure.
 #![allow(
@@ -371,7 +371,7 @@ fn stepped_block_with_flush_boss(foot: f64, square: bool, proofs: Proofs) -> Bre
 /// takes `16 - 4 pi` off it, and the second fills `2.5 sqrt(55) - 4` less two sectors of `4 pi`
 /// together: `480 + 2.5 sqrt(55)`, and the boss above the top. A boss whose foot ends short of the
 /// round is not in its way; one a little inside it lies in the flush wall the round leaves, and
-/// changes nothing either: scx refuses those still.
+/// changes nothing either (row `PF9074`).
 #[test]
 fn a_round_past_a_flush_boss_runs_onto_the_next_round() {
     let mut wrong = Wrong::default();
@@ -385,11 +385,7 @@ fn a_round_past_a_flush_boss_runs_onto_the_next_round() {
                 let b = stepped_block_with_flush_boss(foot, square, proofs);
                 let r = round(&b, &[edge_at(&b, [20.0, 10.0, 3.5])], 4.0, proofs);
                 let what = format!("square {square}, foot at {foot}, {proofs:?}");
-                if foot < 24.0 - 55.0_f64.sqrt() {
-                    wrong.volume(&what, &r, want, 1e-6);
-                } else {
-                    wrong.volume_or_refused(&what, &r, want, 1e-6);
-                }
+                wrong.volume(&what, &r, want, 1e-6);
             }
         }
     }
@@ -1089,6 +1085,64 @@ fn a_round_of_a_ribs_root_beside_the_seam_keeps_the_boss() {
             let r = round(&part, &[e], 1.5, proofs);
             let what = format!("seam {off} on, {proofs:?}");
             wrong.volume(&what, &r, vol(&part) + 12.0 * boss, 1e-3);
+        }
+    }
+    wrong.done();
+}
+
+/// solidcore's #38653, a size table (row `PF9074`): the foot of the flush boss anywhere under the
+/// second round, for four radii. With both rounds `r` the second's foot is at
+/// `20 + r - sqrt(4 r^2 - (2 r - 5)^2)`: the balls' centres stand `2 r` apart, `2 r - 5` of it
+/// across the step. On nets the round past the boss is refused by name.
+#[test]
+fn a_round_onto_a_round_passes_a_flush_boss_at_every_foot() {
+    let mut wrong = Wrong::default();
+    for r in [3.0_f64, 3.5, 4.0, 4.5] {
+        let up = 2.0 * r - 5.0;
+        let along = (4.0 * r * r - up * up).sqrt();
+        let foot = 20.0 + r - along;
+        // the section over y = 10 between the two centres: the foot's circle, then the top's
+        let mid = foot + along / 2.0;
+        let height = |x: f64| {
+            if x < mid {
+                r - (r * r - (x - foot) * (x - foot)).sqrt()
+            } else if x < 20.0 + r {
+                5.0 - r + (r * r - (20.0 + r - x) * (20.0 + r - x)).max(0.0).sqrt()
+            } else {
+                5.0
+            }
+        };
+        let section = 400.0 + summed(foot, 40.0, height);
+        for inside in [-1.0, 0.0101, 0.016, 0.116, 0.5, 1.5, 3.0] {
+            let end = foot + inside;
+            let l = extrude_xy(
+                polygon(&[
+                    [0.0, 0.0],
+                    [40.0, 0.0],
+                    [40.0, 15.0],
+                    [20.0, 15.0],
+                    [20.0, 10.0],
+                    [0.0, 10.0],
+                ]),
+                Vec::new(),
+                0.0,
+                7.0,
+            );
+            let b = union(&l, &block([end - 6.0, 3.0, 5.0], [6.0, 7.0, 4.0]));
+            let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            for (form, b) in [("as made", &b), ("net", &net)] {
+                for proofs in MODES {
+                    let what = format!("{r}, {inside} inside, {form}, {proofs:?}");
+                    let first = round(b, &[edge_at(b, [20.0, 15.0, 3.5])], r, proofs).unwrap();
+                    let got = round(&first, &[edge_at(&first, [20.0, 10.0, 3.5])], r, proofs);
+                    let want = 7.0 * section + 6.0 * 7.0 * 2.0;
+                    if form == "net" {
+                        wrong.volume_or_refused(&what, &got, want, 1e-4);
+                    } else {
+                        wrong.volume(&what, &got, want, 1e-4);
+                    }
+                }
+            }
         }
     }
     wrong.done();
