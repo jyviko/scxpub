@@ -161590,3 +161590,25 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open.** A body with a round or a net in it is not this reading's: Offset Face refuses the rib there, and
   `direct::move_faces` past a rib beside a round still cuts it off, as it did before PF8476.
   A rib over a void can be left loose, as a pin can (PF8788).
+## PF8784 as built (2026-12-25)
+
+A ruled sheet between two 50 mm lines a quarter turn apart, made solid on one side and joined to its own
+quarter turn, was refused ("edge on surface") from the landing of PF2812 and PF7063 on; the pin builds it.
+
+- **Cause.** The end line of one solid lies in the end wall of the other and runs out over the wall's side,
+  exactly along the middle knot line of the wall's net. Just past the side, within the coincidence, the
+  box of a foot lies across that knot line, so it meets the clip of neither patch, and
+  `nurbs_hits::Search::feet` left it to "the other patch" from both. The run stopped short of the piece at the
+  tolerance itself, and since PF2812 an unsure piece that no run reaches leaves the call undecided. The
+  gap is older; that check made it a refusal.
+- **Cure.** A foot within the coincidence past a side is left to the patch beside it only where its box misses
+  this patch's own part of the side too. The check of PF2812 stands as it was.
+- **Across a crease** (a knot line where the net is only C0) the patch goes on past its own part of the side while
+  the face turns away, so such a piece is kept only where all of it is within the tolerance of that part
+  itself (`near_inside` on the patch's clip). Else it is cut there until each part lies on one side of the
+  crease, and what is still open below the floor is unsure (t2's review, 1280N).
+- **Tests.** `scx-surface` `nurbs_hits`: a line along the knot line of a saddle and along a ridge is one
+  overlap to the sides, both ways round; a line across the knot line is hit once, in the patch, on its side
+  and half a tolerance past it; a line past the side of a face that falls away at a crease ends there.
+  `scx-offset` `twisted_joins`: the joins, cuts and commons at 100, 60 and
+  200 high, 5 and 2 thick, on either side of the sheet, under Sample and Prove, one body held to its closed form.
