@@ -114,7 +114,9 @@ fn a_block_in_readable_units_is_its_size() {
 }
 
 /// A length unit that states its size in a record scx does not know, in none, in a unit that
-/// has no size of its own, or as a conversion of such a unit.
+/// has no size of its own, or as a conversion of such a unit. A prefix STEP does not define is
+/// such a record for the unit that is converted; on the context's own length unit it is read as
+/// none and named in the warnings (`synthetic.rs`).
 #[test]
 fn a_length_unit_that_cannot_be_read_is_refused() {
     for unit in [
@@ -128,6 +130,9 @@ fn a_length_unit_that_cannot_be_read_is_refused() {
         "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
          #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
          #9002=( NAMED_UNIT(*) WIBBLE_UNIT(.MILLI.,.METRE.) )",
+        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
+         #9002=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.WIBBLE.,.METRE.) )",
     ] {
         assert_eq!(missing(&block_with(MM, unit)), LENGTH, "{unit}");
     }
@@ -298,10 +303,17 @@ fn an_unreadable_unit_beside_a_readable_one_is_ignored_and_named() {
 /// The plane angle unit is read by the same rule.
 #[test]
 fn a_plane_angle_unit_that_cannot_be_read_is_refused() {
-    let unit = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )";
     let angle = MissingUnits {
         length: false,
         angle: true,
     };
-    assert_eq!(missing(&block_with(RAD, unit)), angle);
+    for unit in [
+        "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )",
+        "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )",
+        "( CONVERSION_BASED_UNIT('DEGREE',#9001) NAMED_UNIT(*) PLANE_ANGLE_UNIT() );\n\
+         #9001=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#9002);\n\
+         #9002=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )",
+    ] {
+        assert_eq!(missing(&block_with(RAD, unit)), angle, "{unit}");
+    }
 }

@@ -103,7 +103,9 @@ pub enum ImportWarning {
         representation: Option<u64>,
     },
     /// A context's length unit names an SI prefix STEP does not define; it is read as no
-    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings).
+    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings). Any
+    /// other unit with such a prefix, a conversion of one included, has no stated size: a context
+    /// in it is refused ([`StepError::NoUnits`](crate::StepError::NoUnits)).
     UnknownPrefix {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
         /// topology.

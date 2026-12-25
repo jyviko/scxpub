@@ -6284,8 +6284,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: `#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLY.,.METRE.) );` as a context's length unit (or as the mass or length unit of a density's `DERIVED_UNIT`).
 - Truth: `.MILLY.` is not a value of ISO 10303-41 `si_prefix`; the file is invalid there and the unit's size is unknown. Only `$` (no prefix) is factor 1.
 - solidcore (bbb1e5b47b, `solidcore-record` `step/units.rs::si_prefix` and `solidcore-step` `units.rs::si_prefix`): factor 1 ("`$` or an unknown prefix: 1"): the unit is read as a metre (and a density in it as if unprefixed).
-- scx: the same, `scx-p21` `units.rs::si_prefix`, ported as written. Suggested follow-up (tier X unless a case needs it): an unrecognised prefix is a unit of unknown size: refused for geometry as an unknown length unit is, and a density in it not read (as `a_density_per_a_length_of_unknown_size_is_not_read`).
-- Evidence: the two pin functions and scx's, side by side; no file in the corpora is known to carry such a prefix.
+- scx: the same as ported; since scx#292 a unit with an unrecognised prefix has no stated size. A plane angle unit and a conversion of any such unit are missing to geometry, as an unknown length unit is, and a density, a validation value or a PMI length in one is not read. The length unit a context itself names is still read as unprefixed, with `ImportWarning::UnknownPrefix` (pin #34933, ruled 12-20 in 04).
+- Evidence: the two pin functions and scx's, side by side; no file in the corpora is known to carry such a prefix. scx: `scx-p21` `units.rs::an_undefined_si_prefix_states_no_size`, `scx-step` `tests/unknown_prefix.rs` and `tests/unreadable_units.rs`.
 - Seen: pin bbb1e5b47b.
 
 ### `curve-cusp-split-at-sampled-least`
