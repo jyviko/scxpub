@@ -2455,12 +2455,14 @@ mod tests {
         let at = Point3::new(3.0, -2.0, 1.0);
         let axis = Vec3::new(0.36, 0.48, 0.8);
         let frame = Frame::new(at, axis, Vec3::X).unwrap();
-        let turn = Extent1d::new(0.0, 1.0).unwrap();
         let long = Extent1d::new(-40.0, 40.0).unwrap();
         let over = |round| Extent2d::from_intervals(round, long);
         let on = |net: NurbsSurface<3>| Surface::Nurbs(std::sync::Arc::new(net));
         let rod = Cylinder::new(frame, mm(10.0), Sense::Forward).unwrap();
-        let net = rod.to_nurbs(&over(turn)).unwrap();
+        // a rod's parameter round is a length, a torus's counts turns
+        let round = 2.0 * core::f64::consts::PI * 10.0;
+        let net = rod.to_nurbs(&over(Extent1d::new(0.0, round).unwrap()));
+        let net = net.unwrap();
         let read = Straight::read(&on(net.clone()), 1e-5).unwrap();
         assert!(read.z.cross(axis).length() < 1e-12, "{:?}", read.z);
         assert!((read.at - at).cross(axis).length() < 1e-9, "{:?}", read.at);
@@ -2468,9 +2470,10 @@ mod tests {
         assert!((read.r - 200.0_f64.sqrt()).abs() < 2e-5, "{}", read.r);
         assert!(!rings(&on(net.clone())));
 
-        let half = Extent1d::new(0.0, 0.5).unwrap();
+        let half = Extent1d::new(0.0, round / 2.0).unwrap();
         let part = rod.to_nurbs(&over(half)).unwrap();
         assert!(Straight::read(&on(part), 1e-5).is_none());
+        let turn = Extent1d::new(0.0, 1.0).unwrap();
         let ring = Torus::new(frame, mm(35.0), mm(10.0), Sense::Forward).unwrap();
         let ring = ring.to_nurbs(&Extent2d::from_intervals(turn, turn));
         assert!(Straight::read(&on(ring.unwrap()), 1e-5).is_none());
