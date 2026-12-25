@@ -146,6 +146,7 @@ mod equal_area_volume;
 mod equal_rounds_far;
 mod error_kinds;
 mod extrusion_round;
+mod face_used_up;
 mod far_box;
 mod far_crown;
 mod far_notch_volume;

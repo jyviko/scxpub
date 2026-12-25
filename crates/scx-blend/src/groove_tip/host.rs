@@ -946,7 +946,7 @@ fn held(made: &MadeFace) -> bool {
 /// union's operand 0 (`None`), or the operand given, `out` its result. One on a face, an edge or a
 /// vertex that did not reach the result is dropped with it; one on a region or a shell the
 /// result does not have under that id is the whole body's, on the outside region.
-pub(super) fn carried(
+pub(crate) fn carried(
     warnings: &[Warning],
     from: Option<Operand>,
     changes: &Changes,
