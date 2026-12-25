@@ -65,33 +65,30 @@ pub(crate) fn prepare_turn(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
-    let (outer, _) = stop::layers(body, &carried);
-    let mut gone = swept_ends(body, outer);
-    stop::include(body, outer, faces, &mut gone)?;
-    let mut remove = |b: &Brep, ids: &[FaceId]| {
+    stop::collect_ends(body, faces, &mut carried);
+    let (outer, inner) = stop::layers(body, &carried)?;
+    let mut gone = swept_ends(body, &outer);
+    stop::include(body, &outer, faces, &mut gone)?;
+    // The upright round of two that meet runs up to the cap and the rim round ends on it: the
+    // flat's own move would swap which of them passes the other, and is not built (row PF7933).
+    let swaps = |b: &Brep, rounds: &[Carried], gone: &[FaceId]| {
+        meeting_rounds(b, rounds, gone)
+            .filter(|&(_, _, flat, over)| !over && faces.contains(&flat))
+            .map_or(Ok(()), |(_, side, ..)| {
+                Err(unsupported(side, BlendWhy::Chain))
+            })
+    };
+    swaps(body, &outer, &gone)?;
+    let mut sharp = peel(body, &outer, &gone, |b, ids| {
         crate::direct::stage(
             cx,
             &mut budget,
             |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
             |d| Some(&d.report),
         )
-    };
-    let mut sharp = if let Some((rim, side, flat, over)) = meeting_rounds(body, outer, &gone) {
-        // The upright round runs up to the cap and the rim round ends on it: the flat's own
-        // move would swap which of them passes the other, and is not built (row PF7933).
-        if !over && faces.contains(&flat) {
-            return Err(unsupported(side, BlendWhy::Chain));
-        }
-        let first = remove(body, &[rim])?;
-        let kept = first.changes.faces.kept(side);
-        let [next] = kept.as_slice() else {
-            return Err(unsupported(side, BlendWhy::Supports));
-        };
-        let second = remove(&first.body, &[*next])?;
-        first.then(second)
-    } else {
-        remove(body, &gone)?
-    };
+    })?;
+    // Under a chamfer they are the inner layer, and read once it is off.
+    swaps(&sharp.body, &inner, &faces_of(&inner))?;
     if gone.len() > 1 {
         cx.metered(&mut budget, |cx| {
             stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
@@ -103,6 +100,29 @@ pub(crate) fn prepare_turn(
         sharp,
         corner: None,
     }))
+}
+
+fn faces_of(carried: &[Carried]) -> Vec<FaceId> {
+    carried.iter().map(|c| c.face).collect()
+}
+
+// One layer of rounds taken off: `gone` together, or two that meet one after the other.
+fn peel(
+    body: &Brep,
+    layer: &[Carried],
+    gone: &[FaceId],
+    mut remove: impl FnMut(&Brep, &[FaceId]) -> Result<Done<scx_local::Deleted>, OffsetError>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    let Some((rim, side, ..)) = meeting_rounds(body, layer, gone) else {
+        return remove(body, gone);
+    };
+    let first = remove(body, &[rim])?;
+    let kept = first.changes.faces.kept(side);
+    let [next] = kept.as_slice() else {
+        return Err(unsupported(side, BlendWhy::Supports));
+    };
+    let second = remove(&first.body, &[*next])?;
+    Ok(first.then(second))
 }
 
 // A rim round running into a round along the flat of a cylinder.
@@ -331,20 +351,20 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let (outer, inner) = stop::layers(body, carried);
-    let mut out = rebuild(
-        body,
-        outer,
-        sharp,
-        (bridges, Offsetting::Faces),
-        cx,
-        |stock, cx| {
-            if inner.is_empty() {
-                return step(stock, cx);
-            }
-            super::follow(stock, inner, Offsetting::Faces, cx, step).map(Some)
-        },
-    )?;
+    let (outer, inner) = stop::layers(body, carried)?;
+    let as_faces = |bridges| (bridges, Offsetting::Faces);
+    let mut out = rebuild(body, &outer, sharp, as_faces(bridges), cx, |stock, cx| {
+        if inner.is_empty() {
+            return step(stock, cx);
+        }
+        let mark = cx.scratch.owed_mark();
+        let off = peel(stock, &inner, &faces_of(&inner), |b, ids| {
+            scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
+        })?;
+        let mut done = rebuild(stock, &inner, off.kind(), as_faces(&[]), cx, step)?;
+        done.settle(cx.scratch, mark);
+        Ok(Some(done))
+    })?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;
@@ -509,6 +529,11 @@ pub(crate) fn heal(
     let mut turn = cx
         .metered(&mut budget, |cx| prepare_turn(body, &caps, &[], cx))?
         .ok_or_else(lost)?;
+    // The rims must be off already. Where a blend stands on one of them
+    // only that blend is, and the heal below would meet the round itself.
+    if !stop::layers(body, &turn.carried)?.1.is_empty() {
+        return Err(unsupported(wall, BlendWhy::Chain));
+    }
     let mut patches = Vec::new();
     for &cap in &caps {
         let mut ends = turn
