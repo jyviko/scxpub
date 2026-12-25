@@ -163516,7 +163516,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   | with a finding | 9 | 0 |
   | refused | 248 | 9 |
   None lost.
-- **Refused still, by the Boolean's name**, before too: zA 6, leans 10, turned 20, s 1.6, both modes; zA 6.15, leans 5: s 1.4129 straight,
+- **Refused still, by the Boolean's name** (PF9023), before too: zA 6, leans 10, turned 20, s 1.6, both modes; zA 6.15, leans 5: s 1.4129 straight,
   both modes (4e-5 short of s*); turned 5 at 1.4, turned 15 at 1.39, 1.4, 1.405 and 1.41, Prove only.
 - zA 6.15, leans 5, turned 5, s 1.41 under Prove: one pair is left undecided, no finding.
 - sampled: `Owed::EditPairs` on the bevels, as every union (PF7435). Bodies the blend built before on such nets did not owe it.
