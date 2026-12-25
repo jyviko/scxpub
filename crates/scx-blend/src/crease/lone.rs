@@ -7,6 +7,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Budget;
 use scx_num::fmath;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Blend;
 
@@ -23,8 +24,40 @@ pub(crate) struct Lone(Round);
 pub(crate) struct Place {
     /// Along the edge.
     pub(crate) along: f64,
-    /// In from the edge toward the foot, in mm.
-    pub(crate) in_mm: f64,
+    /// In from the edge toward the foot, in mm, enclosed. A point `d` away stands within `d` of it.
+    pub(crate) in_mm: Ivl,
+}
+
+/// A blend's section under its flat top, in the plane square to the edge: how far in from the
+/// edge a point stands, and how far below the top. Enclosed from the feet as they are stored.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Under {
+    /// How far in the foot on the top stands.
+    pub(crate) foot: Ivl,
+    /// How far below the top the foot on the wall stands.
+    pub(crate) low: Ivl,
+    /// The unit normal of the line through both feet, away from the edge.
+    pub(crate) normal: [Ivl; 2],
+    /// The most either distance [`Under::clear`] reads changes for each mm a point moves: 1 but for
+    /// rounding, the way in and the way down being stored vectors.
+    pub(crate) stretch: f64,
+}
+
+impl Under {
+    /// The least a point `in_mm` in and `below` the top stands clear of the blend's solid;
+    /// negative where it is not known to. The solid lies between the edge and the line
+    /// through the feet, a round's arc bending toward the edge, and no deeper than the wall's
+    /// foot. A point `d` away is clear by [`Under::stretch`] times `d` less at most.
+    pub(crate) fn clear(&self, in_mm: Ivl, below: Ivl) -> f64 {
+        let [x, y] = self.normal;
+        let line = (in_mm - self.foot) * x + below * y;
+        line.lo.max((below - self.low).lo)
+    }
+}
+
+/// `v` as the numbers it is.
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
 }
 
 impl Lone {
@@ -63,8 +96,37 @@ impl Lone {
     }
 
     /// How far the foot on `face` stands from the edge.
-    pub(crate) fn foot(&self, face: FaceId) -> Option<f64> {
-        Some(self.toward(face)?.length())
+    pub(crate) fn foot(&self, face: FaceId) -> Option<Ivl> {
+        Some(exact(self.toward(face)?).norm())
+    }
+
+    /// The blend's section between the plane face `top`, whose unit direction into the part is
+    /// `down`, and its other face.
+    pub(crate) fn section_under(&self, top: FaceId, down: Vec3) -> Option<Under> {
+        let k = self.0.faces.iter().position(|f| *f == top)?;
+        let on_top = *self.0.feet.get(k)?;
+        let on_wall = *self.0.feet.get(1 - k)?;
+        let (into, on_wall) = (exact(on_top).unit()?, exact(on_wall));
+        let (foot, low) = (exact(on_top).norm(), on_wall.dot(exact(down)));
+        let (x, y) = (low, foot - on_wall.dot(into));
+        let long = (x.square() + y.square()).sqrt();
+        // the way in is square to the way down, about an arc at each of its places, but for rounding
+        let slant = match &self.0.turned {
+            None => into.dot(exact(down)).mag(),
+            Some(t) => {
+                let axis = exact(t.axis);
+                let w = exact(down) - axis * axis.dot(exact(down));
+                norm3_upper([w.x.mag(), w.y.mag(), w.z.mag()])
+            }
+        };
+        let most = exact(down).dot(exact(down)).hi.max(1.0);
+        let stretch = (Ivl::from(most) + Ivl::from(slant)).sqrt().hi;
+        (low.is_positive() && long.is_positive()).then_some(Under {
+            foot,
+            low,
+            normal: [x / long, y / long],
+            stretch,
+        })
     }
 
     fn toward(&self, face: FaceId) -> Option<Vec3> {
@@ -81,17 +143,22 @@ impl Lone {
         Some((e.end().point() - e.start().point()).length())
     }
 
-    /// Where `p`, a point of the plane face `face`, stands. `None` on the axis.
+    /// Where `p`, a point of the plane face `face` or one under it, stands. `None` with no direction
+    /// in from the edge.
     pub(crate) fn place(&self, face: FaceId, p: Point3) -> Option<Place> {
         let r = &self.0;
-        let into = unit(self.toward(face)?)?;
+        let into = exact(self.toward(face)?).unit()?;
+        let from = |o: Point3| p.map(Ivl::from) - o.map(Ivl::from);
         let Some(t) = &r.turned else {
-            let w = p - r.start;
             return Some(Place {
-                along: w.dot(r.dir),
-                in_mm: w.dot(into),
+                along: (p - r.start).dot(r.dir),
+                in_mm: from(r.start).dot(into),
             });
         };
+        let axis = exact(t.axis);
+        let away = from(t.centre);
+        let away = (away - axis * away.dot(axis)).norm();
+        let in_mm = (away - Ivl::from(t.radius)) * exact(r.start - t.centre).unit()?.dot(into);
         let out = unit(r.start - t.centre)?;
         let w = p - t.centre;
         let w = w - t.axis * w.dot(t.axis);
@@ -100,7 +167,7 @@ impl Lone {
         let angle = fmath::atan2(t.axis.cross(mid).dot(w), mid.dot(w));
         Some(Place {
             along: 0.5 * t.sweep + angle,
-            in_mm: (unit(w)?.dot(w) - t.radius) * out.dot(into),
+            in_mm,
         })
     }
 
