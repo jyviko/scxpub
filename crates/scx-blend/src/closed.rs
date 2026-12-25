@@ -125,6 +125,11 @@ pub(crate) const SHARE: f64 = 1e-3;
 /// ends beside closed-form runs at any distance from the origin.
 pub(crate) const REACH_SHARE: f64 = 0.5 * SHARE;
 
+/// The share of the tolerance a closed-form run's bound may reach with a net's own distance
+/// from the still ball in it ([`Closed::fit`]). It is asked of the rails' bound, before a
+/// mitre's closing piece adds its own fit ([`mitre::close`]).
+const NET_SHARE: f64 = 0.5;
+
 /// How far off the radius (relative to it) the middle's foot may be.
 const ON_RADIUS: f64 = 1e-9;
 
@@ -135,7 +140,7 @@ const LEAST_SINE: f64 = 1e-6;
 const ROUNDING: f64 = 1e-12;
 
 /// The rounding term of a bound at `scale`, the largest distance of its points from the origin.
-fn rounding(scale: f64) -> f64 {
+pub(crate) fn rounding(scale: f64) -> f64 {
     ROUNDING * (1.0 + scale)
 }
 
@@ -157,8 +162,9 @@ pub(crate) fn most_bound(tol: f64, scale: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Closed {
     pub(crate) bound: f64,
-    /// What of `bound` a closing piece's fit to the rails is ([`mitre::close`]), added after
-    /// [`most_bound`] was asked: geometry, not rounding. Naught without such a piece.
+    /// What of `bound` is geometry, not rounding, and not held to [`most_bound`]: a closing
+    /// piece's fit to the rails ([`mitre::close`]), or how far a net read as wide as a still
+    /// ball stands off it ([`still::Turned::fit`]). Naught without either.
     pub(crate) fit: f64,
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
@@ -765,6 +771,7 @@ pub(crate) fn run(
     }
     let mut centre = None;
     let mut sampled = None;
+    let mut fit = 0.0;
     let own;
     let ask = match still {
         Some(Turned {
@@ -774,7 +781,9 @@ pub(crate) fn run(
             tm,
             shape: turned,
             sampled: owed,
+            fit: apart,
         }) => {
+            fit = apart;
             shape = Some(turned);
             centre = c;
             sampled = owed;
@@ -818,7 +827,10 @@ pub(crate) fn run(
     {
         return Ok(None);
     }
-    if !(bound <= most_bound(ask.tol, scale)) {
+    // a net read as wide as the ball stands off it by its own fit, which the bound counts: under
+    // Prove a side's round is a net to 6e-8 of the canal it stands for (row PF7913)
+    let held = fit == 0.0 || bound <= NET_SHARE * ask.tol;
+    if !(held && bound - fit <= most_bound(ask.tol, scale)) {
         return Ok(None);
     }
 
@@ -1067,7 +1079,6 @@ pub(crate) fn run(
     let revolves = matches!(out.section(), Section::Conic(_))
         && Extent1d::new(ask.lims[0], ask.lims[1]).is_some_and(|reach| out.revolves(reach));
     let mut bound = bound;
-    let mut fit = 0.0;
     let mut close = None;
     if exact.is_none() && !revolves {
         // a mitre seam's net closes on its tip by the pin's tangent piece, from a knot
@@ -1083,7 +1094,7 @@ pub(crate) fn run(
             return Ok(None);
         };
         bound = up(bound + gap);
-        fit = gap;
+        fit = up(fit + gap);
         close = Some((end, piece));
     }
     Ok(Some(Made {
@@ -2333,7 +2344,8 @@ fn crossings(
         .collect();
     for (k, c) in cands.iter().enumerate() {
         if !c.across.is_analytic() {
-            if clears_boundary(rail, reach, c, ask.tol, bound, budget, stop)? {
+            let joined = accounts_for(ask.body, ask.joins, ask.beside, c);
+            if clear_but_at_joins(rail, reach, joined, c, ask.tol, bound, budget, stop)? {
                 continue;
             }
             return Ok(None);
@@ -2555,6 +2567,188 @@ fn away(h: &CurveSurfaceHit, t: f64) -> f64 {
     }
 }
 
+/// At which ends of the run the boundary edge of `c` is the one the rail ends on at the join:
+/// it leaves the join's vertex, and the chain's next link (`beside`) bounds the face across it,
+/// so the rail runs on there over this edge. Any other edge near a join is no part of it.
+fn accounts_for(
+    body: &Brep,
+    joins: [Option<VertexId>; 2],
+    beside: [Option<EdgeId>; 2],
+    c: &Candidate<'_>,
+) -> [bool; 2] {
+    let at = |k: usize| {
+        let (Some(&Some(v)), Some(&Some(next))) = (joins.get(k), beside.get(k)) else {
+            return false;
+        };
+        c.edge != next
+            && c.ends.iter().any(|(x, _)| *x == v)
+            && (body.edge(next)).is_some_and(|e| e.fins().any(|fin| fin.face == c.onto))
+    };
+    [at(0), at(1)]
+}
+
+/// How far from a join, in rooms ([`clears_boundary`]'s), the rail is read against its own
+/// edge there by [`leaves_once`] and not by boxes: at [`LEAST_LEAN`] it stands two rooms off
+/// the edge there, and boxes hold apart what is `sqrt 3` rooms apart.
+const JOIN_ROOMS: f64 = 4.0;
+
+/// How far along the edge, in rooms, [`leaves_once`] reads it: past that it is held off by
+/// boxes, two rooms off the rail's piece at [`LEAST_LEAN`] and more.
+const EDGE_ROOMS: f64 = 8.0;
+
+/// The least angle between every tangent of a rail and every tangent of the edge it ends on, by
+/// which [`leaves_once`] takes it to leave that edge: 30 degrees.
+const LEAST_LEAN: f64 = core::f64::consts::FRAC_PI_6;
+
+/// Whether the rail over `reach`, limit to limit, is proved clear of the boundary edge of `c`
+/// ([`clears_boundary`]), but for where it ends on that edge at a join (`joined`,
+/// [`accounts_for`]; row `PF7913`).
+///
+/// A still ball's great circle ends on its face's own edge at a join, where the chain runs on
+/// ([`at_join`] passes over its touch with an analytic face across). There the rail's last
+/// [`JOIN_ROOMS`] are proved to meet that edge once at most, and by the limit ([`leaves_once`]), and the
+/// rest is held off the whole edge. At any other end, and off any other edge, all of it is.
+#[allow(clippy::too_many_arguments)]
+fn clear_but_at_joins(
+    rail: &Curve,
+    reach: &Extent1d,
+    joined: [bool; 2],
+    c: &Candidate<'_>,
+    tol: f64,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let room = up(up(tol + bound) + c.accuracy);
+    let mut rest = [reach.min(), reach.max()];
+    for (at, (slot, dir)) in joined.into_iter().zip(rest.iter_mut().zip([1.0, -1.0])) {
+        if at {
+            let speed = rail.jet::<1>(*slot, Approach::Above).d[0].length();
+            *slot += dir * up(JOIN_ROOMS * room / speed);
+        }
+    }
+    let [lo, hi] = rest;
+    let Some(over) = Extent1d::new(lo, hi).filter(|e| e.min() < e.max()) else {
+        return Ok(false);
+    };
+    if !clears_boundary(rail, &over, c, tol, bound, budget, stop)? {
+        return Ok(false);
+    }
+    let pieces = [(reach.min(), lo), (hi, reach.max())];
+    for (end, (at, (a, b))) in joined.into_iter().zip(pieces).enumerate() {
+        if at {
+            let (Some(piece), lim) = (Extent1d::new(a, b), if end == 0 { a } else { b }) else {
+                return Ok(false);
+            };
+            if !leaves_once(rail, &piece, lim, c, tol, bound, budget, stop)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the rail's `piece` out of its limit `lim` is proved to meet the boundary edge of `c`
+/// once at most, and that by the limit, so that the run does not cross the edge farther in nor
+/// come back to it: within the tolerance along the rail (what [`near_join`] takes for the
+/// join's own) where both curves are exact, and more only by what they are off, `bound` and the
+/// edge's accuracy, which are also counted into where they meet: the curves as given then meet
+/// within the tolerance.
+///
+/// Every tangent of the piece and every tangent of the edge within [`EDGE_ROOMS`] of the
+/// limit's foot on it are at least [`LEAST_LEAN`] apart ([`Curve::tangent_cone`]). A chord of a
+/// curve lies in the cone of its tangents, so the two meet once at most. That does not say where:
+/// the edge may pass ahead of the limit, though its foot is near (review 1262K). [`meets_within`]
+/// bounds how far along the rail they can. The rest of the edge, and its other vertex, are
+/// held off the piece by boxes. `false` where any of it is not proved.
+#[allow(clippy::too_many_arguments)]
+fn leaves_once(
+    rail: &Curve,
+    piece: &Extent1d,
+    lim: f64,
+    c: &Candidate<'_>,
+    tol: f64,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let slack = up(bound + c.accuracy);
+    let room = up(up(tol + bound) + c.accuracy);
+    let [lo, hi] = c.interval;
+    let Some(domain) = Extent1d::new(lo, hi) else {
+        return Ok(false);
+    };
+    let p = rail.point(lim);
+    budget.charge(1)?;
+    let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
+    let foot = c.curve.foot_within(&domain, p, inv);
+    if !(foot.distance <= room) {
+        return Ok(false);
+    }
+    let speed = c.curve.jet::<1>(foot.at, Approach::Above).d[0].length();
+    let half = up(EDGE_ROOMS * room / speed);
+    let [from, to] = [(foot.at - half).max(lo), (foot.at + half).min(hi)];
+    let cones = [
+        rail.tangent_cone(piece.min(), piece.max()),
+        c.curve.tangent_cone(from, to),
+    ];
+    let [Some(r), Some(e)] = cones else {
+        return Ok(false);
+    };
+    let inward = if lim == piece.min() { r.axis } else { -r.axis };
+    let gap = p - c.curve.point(foot.at);
+    let rounding = 2.0 * rounding(p.to_vec().length());
+    let within = meets_within(
+        (inward, r.half_angle),
+        (e.axis, e.half_angle),
+        gap,
+        up(slack + rounding),
+    );
+    if !within.is_some_and(|x| x <= room) {
+        return Ok(false);
+    }
+    // the edge past the stretch read, and a vertex the stretch does not reach
+    let rest = [(lo, from), (to, hi)].map(|(a, b)| Extent1d::new(a, b).filter(|e| a < e.max()));
+    let [(_, start), (_, end)] = c.ends;
+    let far = [(from > lo, start), (to < hi, end)];
+    let vertices = far.iter().filter(|x| x.0).map(|x| x.1);
+    let edges = rest.into_iter().flatten();
+    clears_pieces(rail, piece, c.curve, edges, vertices, room, budget, stop)
+}
+
+/// How far along itself a rail can meet an edge, at most (negative where only behind its limit):
+/// the rail leaves its limit within the half angle of the axis `rail`, the edge runs within its own
+/// of the line `edge`, and `gap` is from a point of the edge to the limit, each read to `slack`.
+/// `None` where a tangent of one is under [`LEAST_LEAN`] from one of the other.
+///
+/// Where they meet, `s u = w - gap` for the rail's chord `s u` from the limit and the edge's `w`
+/// from its point, `u` and `w` in their cones. The three make a triangle whose angle there is at
+/// least the cones' separation, so `|w|` is at most the gap over that angle's sine. Along `n`, the
+/// part of the rail's axis square to the edge's, `u` has at least the sine of the axes' angle less
+/// the rail's half angle and `w` at most `|w|` by the sine of the edge's. The chord is at least
+/// the travel by the cosine of the rail's half angle.
+fn meets_within(
+    (rail, rail_half): (Vec3, f64),
+    (edge, edge_half): (Vec3, f64),
+    gap: Vec3,
+    slack: f64,
+) -> Option<f64> {
+    let between = fmath::atan2(rail.cross(edge).length(), rail.dot(edge).abs());
+    if !(between > up(up(rail_half + edge_half) + LEAST_LEAN)) {
+        return None;
+    }
+    let along = edge.normalized()?.as_vec();
+    let n = (rail - along * rail.dot(along)).normalized()?.as_vec();
+    // the sines and the two directions are rounded: a millionth of a part is over all of it
+    let more = 1.0 + 1e-6;
+    let apart = fmath::sin(between - rail_half - edge_half);
+    let edge_chord = more * (gap.length() + slack) / apart;
+    let ahead = edge_chord * fmath::sin(edge_half) + slack - gap.dot(n) + 1e-6 * gap.length();
+    let chord = ahead / fmath::sin(between - rail_half);
+    let travel = chord / fmath::cos(rail_half);
+    Some(if ahead > 0.0 { more * travel } else { ahead })
+}
+
 /// Whether the rail over `reach` is proved clear of the boundary edge of `c`.
 ///
 /// With a pole the opposite end of the cylinder may already have a
@@ -2583,6 +2777,27 @@ fn clears_boundary(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     let room = up(up(tol + bound) + c.accuracy);
+    let [lo, hi] = c.interval;
+    let Some(over) = Extent1d::new(lo, hi) else {
+        return Ok(false);
+    };
+    let vertices = c.ends.iter().map(|x| x.1);
+    clears_pieces(rail, reach, c.curve, [over], vertices, room, budget, stop)
+}
+
+/// [`clears_boundary`]'s test: whether the rail over `reach` is proved farther than `room` from
+/// every one of `pieces` of `edge` and of `vertices`.
+#[allow(clippy::too_many_arguments)]
+fn clears_pieces(
+    rail: &Curve,
+    reach: &Extent1d,
+    edge: &Curve,
+    pieces: impl IntoIterator<Item = Extent1d>,
+    vertices: impl IntoIterator<Item = Point3>,
+    room: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
     let apart = |p: &Extent3d, q: &Extent3d| {
         let below = |p: &Extent3d, q: &Extent3d| {
             up(p.x_max() + room) < q.x_min()
@@ -2592,18 +2807,23 @@ fn clears_boundary(
         below(p, q) || below(q, p)
     };
     let boxed = |curve: &Curve, over: Extent1d| rail_box(curve, &over).map(|b| (Some(over), b));
-    let [lo, hi] = c.interval;
-    let [(_, start), (_, end)] = c.ends;
-    let (Some(a), Some(b), Some(start), Some(end)) = (
-        boxed(rail, *reach),
-        Extent1d::new(lo, hi).and_then(|over| boxed(c.curve, over)),
-        Extent3d::spanning(start, start),
-        Extent3d::spanning(end, end),
-    ) else {
+    let Some(a) = boxed(rail, *reach) else {
         return Ok(false);
     };
+    let mut pairs = Vec::new();
+    for over in pieces {
+        let Some(b) = boxed(edge, over) else {
+            return Ok(false);
+        };
+        pairs.push((a, b));
+    }
     // a piece with no interval is a vertex, which is not halved
-    let mut pairs = vec![(a, b), (a, (None, start)), (a, (None, end))];
+    for v in vertices {
+        let Some(b) = Extent3d::spanning(v, v) else {
+            return Ok(false);
+        };
+        pairs.push((a, (None, b)));
+    }
     let mut read = 0;
     while let Some((a, b)) = pairs.pop() {
         if read == CLEAR_PAIRS {
@@ -2628,7 +2848,7 @@ fn clears_boundary(
         let split = if long(&a) >= long(&b) {
             halves(rail, &a).map(|h| h.map(|a| (a, b)))
         } else {
-            halves(c.curve, &b).map(|h| h.map(|b| (a, b)))
+            halves(edge, &b).map(|h| h.map(|b| (a, b)))
         };
         let Some(split) = split else {
             return Ok(false);
@@ -3100,6 +3320,178 @@ mod tests {
         stop.set();
         let stopped = read(0.5, &mut Budget::unlimited(), &stop);
         assert!(matches!(stopped, Err(TraceError::Stopped)), "{stopped:?}");
+    }
+
+    /// An edge of `body` read as a candidate over the whole of `curve` instead of its own.
+    fn read_as<'a>(body: &'a Brep, curve: &'a Curve) -> Candidate<'a> {
+        let edge = body.edges().next().unwrap();
+        let face = body.faces().next().unwrap();
+        let [a, b] = edge.ends();
+        Candidate {
+            edge: edge.id(),
+            onto: face.id(),
+            across: leave::Across::Nurbs(face.surface()),
+            curve,
+            interval: [0.0, 1.0],
+            accuracy: 0.0,
+            ends: [(a, curve.point(0.0)), (b, curve.point(1.0))],
+        }
+    }
+
+    /// The Bezier curve of `poles`.
+    fn bezier(poles: &[[f64; 3]]) -> Curve {
+        let n = poles.len();
+        let knots = [vec![0.0; n], vec![1.0; n]].concat();
+        let kv = KnotVector::new(n - 1, knots).unwrap();
+        let curve = NurbsCurve::<3>::new(kv, poles.to_vec(), None).unwrap();
+        Curve::Nurbs(Arc::new(curve))
+    }
+
+    /// Row PF7913: a rail that ends square on the edge it joins at is clear of it but there; where
+    /// the edge is not the join's own, it is held off all of the rail. So the join's own edge is
+    /// near where it bends back over the rail, close to the join or far in, and where the rail
+    /// leaves it at under [`LEAST_LEAN`].
+    #[test]
+    fn a_rail_leaves_its_join_s_edge_once() {
+        let doc = Document::default();
+        let body = made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let tol = 1e-6;
+        let rail = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let reach = Extent1d::new(0.0, 5.0).unwrap();
+        let read = |edge: &Curve, joined: [bool; 2]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let c = read_as(&body, edge);
+            clear_but_at_joins(&rail, &reach, joined, &c, tol, 0.0, &mut budget, &stop).unwrap()
+        };
+        let (start, none) = ([true, false], [false; 2]);
+        // the join's edge, through the rail's start and from it
+        let through = bezier(&[[0.0, -4.0, 0.0], [0.0, 4.0, 0.0]]);
+        let from = bezier(&[[0.0, 0.0, 0.0], [0.5, 4.0, 0.0]]);
+        for edge in [&through, &from] {
+            assert!(read(edge, start));
+            assert!(!read(edge, none), "no join's edge");
+            assert!(!read(edge, [false, true]), "the other join's edge");
+        }
+        // it comes back over the rail: 2.7 in, and within the stretch at the join
+        for x in [3.0, 2.0 * tol] {
+            let back = bezier(&[
+                [0.0, 0.0, 0.0],
+                [0.0, 2.0 * x, 0.0],
+                [2.0 * x, -2.0 * x, 0.0],
+            ]);
+            assert!(!read(&back, start), "back at {x}");
+        }
+        for (degrees, clear) in [
+            (25.0_f64, false),
+            (35.0, true),
+            (145.0, true),
+            (155.0, false),
+        ] {
+            let a = degrees.to_radians();
+            let edge = bezier(&[[0.0; 3], [4.0 * fmath::cos(a), 4.0 * fmath::sin(a), 0.0]]);
+            assert_eq!(read(&edge, start), clear, "{degrees} degrees");
+        }
+    }
+
+    /// Row PF7913 (review 1262K): the join's edge leans 45 degrees and lies off the limit, its foot
+    /// within the tolerance. Ahead of the rail the two cross 1.25 tolerances into the run, and it
+    /// is near; behind it, or 0.9 in, it is clear. On a line and on a circle of radius 2, at either
+    /// end of the run.
+    #[test]
+    fn a_rail_crosses_its_join_s_edge_no_farther_in_than_the_tolerance() {
+        let doc = Document::default();
+        let body = made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let (r, tol) = (2.0, 1e-6);
+        let turning = circle(Point3::new(0.0, r, 0.0), Vec3::Z, r);
+        let [x, y] = [turning.frame().x(), turning.frame().y()].map(|d| -d.as_vec().y);
+        let at = fmath::atan2(y, x);
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let back = Curve::Line(Line::new(Point3::ORIGIN, -Vec3::X).unwrap());
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for (rail, reach, joined) in [
+            (line, ext(0.0, 1.0), [true, false]),
+            (back, ext(-1.0, 0.0), [false, true]),
+            (Curve::Circle(turning), ext(at, at + 0.5), [true, false]),
+        ] {
+            for (ahead, clear) in [(1.25, false), (0.9, true), (-1.25, true)] {
+                let x = ahead * tol;
+                let edge = bezier(&[[x - 4.0, -4.0, 0.0], [x + 4.0, 4.0, 0.0]]);
+                let c = read_as(&body, &edge);
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let got =
+                    clear_but_at_joins(&rail, &reach, joined, &c, tol, 0.0, &mut budget, &stop);
+                assert_eq!(got.unwrap(), clear, "{ahead} ahead of {rail:?}");
+            }
+        }
+    }
+
+    /// Row PF7913 (review 1259Y): a second trim 0.8 rooms along a great circle from its join,
+    /// square to it, crosses it there. It is 1.2 rooms clear of the circle two rooms in, so what
+    /// is left past those says nothing of it: the whole rail is read against it, and it is near.
+    #[test]
+    fn a_second_trim_near_a_join_is_read_over_the_whole_rail() {
+        let doc = Document::default();
+        let body = made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let (r, tol) = (2.0, 1e-6);
+        // from the origin along x
+        let turning = circle(Point3::new(0.0, r, 0.0), Vec3::Z, r);
+        let [x, y] = [turning.frame().x(), turning.frame().y()].map(|d| -d.as_vec().y);
+        let at = fmath::atan2(y, x);
+        let rail = Curve::Circle(turning);
+        assert!((rail.point(at) - Point3::ORIGIN).length() < 1e-12);
+        let trim = bezier(&[[0.8 * tol, -4.0, 0.0], [0.8 * tol, 4.0, 0.0]]);
+        let c = read_as(&body, &trim);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let two_in = Extent1d::new(at + 2.0 * tol / r, at + 1.0).unwrap();
+        assert!(clears_boundary(&rail, &two_in, &c, tol, 0.0, &mut budget, &stop).unwrap());
+        let whole = Extent1d::new(at, at + 1.0).unwrap();
+        let near = clear_but_at_joins(&rail, &whole, [false; 2], &c, tol, 0.0, &mut budget, &stop);
+        assert!(!near.unwrap());
+    }
+
+    /// Row PF7913: only the edge a join is made over is read as ending the rail there: out of the
+    /// join's vertex, the chain's next link beside the face across it.
+    #[test]
+    fn a_join_is_its_own_edge_s() {
+        let doc = Document::default();
+        let body = made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap();
+        let cands = Rim::of(&body, face.id()).cands.unwrap();
+        let own = cands.first().unwrap();
+        let v = own.ends[0].0;
+        // the link on from `v`, off this face: it bounds the face across `own`
+        let next = body
+            .vertex(v)
+            .unwrap()
+            .edges()
+            .find(|e| e.fins().all(|f| f.face != face.id()))
+            .unwrap()
+            .id();
+        let (joins, beside) = ([Some(v), None], [Some(next), None]);
+        for c in &cands {
+            // `own`, and the face's other edge out of `v`, whose face across has `next` too
+            let at = c.ends.iter().any(|x| x.0 == v);
+            assert_eq!(accounts_for(&body, joins, beside, c), [at, false]);
+            let alone = accounts_for(&body, joins, [None; 2], c);
+            assert_eq!(alone, [false; 2], "no link beside");
+        }
+        // a link that runs on along the face's own edge ends no rail there
+        let along = cands
+            .iter()
+            .find(|c| c.edge != own.edge && c.ends.iter().any(|x| x.0 == v))
+            .unwrap();
+        for c in &cands {
+            let got = accounts_for(&body, joins, [Some(along.edge), None], c);
+            assert_eq!(got, [false; 2], "{:?}", c.edge);
+        }
     }
 
     /// Row PF1631: a rational quadratic quarter circle of radius 28.5 about the x axis at

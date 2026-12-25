@@ -52,12 +52,14 @@ use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
     Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, mirrored,
-    pole_sphere, rounding, surface_err, up,
+    most_bound, pole_sphere, rounding, surface_err, up,
 };
 use crate::chain::curve_of;
 use crate::{Run, TraceError};
 
 mod focal;
+#[cfg(test)]
+mod net_reach;
 #[cfg(test)]
 mod shared;
 
@@ -72,6 +74,9 @@ pub(super) struct Turned {
     pub(super) shape: Shape,
     /// The proof owed where the ball was read by the face's curvature ([`focal`]).
     pub(super) sampled: Option<Owed>,
+    /// What of the shape's bound is how far the net read by its curvature stands off the ball:
+    /// geometry, not rounding ([`super::Closed::fit`]).
+    pub(super) fit: f64,
 }
 
 /// The still ball's run (module docs), or `None` where the edge has none.
@@ -157,6 +162,7 @@ pub(super) fn turned(
 
     // the rail on the collapsed face is the circle, met at both ends by the face's own edges
     let mut bound = short;
+    let mut apart = off;
     let mut scale = c.to_vec().length() + r;
     for (i, t) in [lims[0], half, lims[1]].into_iter().enumerate() {
         let p = spine.point(t);
@@ -167,9 +173,14 @@ pub(super) fn turned(
         if i == 1 && side(k, foot.0)? != UvSide::Inside {
             return Ok(None);
         }
-        bound = bound.max((p - foot.1).length());
+        apart = apart.max((p - foot.1).length());
         scale = scale.max(p.to_vec().length());
     }
+    // the pole's own error is rounding, whatever the net's distance: `fit` does not hide it
+    if !(up(2.0 * short + rounding(scale)) <= most_bound(ask.tol, scale)) {
+        return Ok(None);
+    }
+    bound = up(2.0 * bound.max(apart) + rounding(scale));
     for (v, t) in [edge.start(), edge.end()].into_iter().zip(lims) {
         if !on_rim(ask, k, v.id(), spine.point(t), budget, stop)? {
             return Ok(None);
@@ -193,7 +204,7 @@ pub(super) fn turned(
         tm: half,
         shape: Shape {
             rails,
-            bound: up(2.0 * bound.max(off) + rounding(scale)),
+            bound,
             scale,
             round: Some(round),
             pole: Some(Pole {
@@ -204,6 +215,7 @@ pub(super) fn turned(
             rim: Vec::new(),
         },
         sampled: focal.then_some(focal::OWED),
+        fit: if focal { (2.0 * apart).min(bound) } else { 0.0 },
     }))
 }
 
@@ -389,6 +401,7 @@ pub(super) fn lune(
                 rim: Vec::new(),
             },
             sampled: None,
+            fit: 0.0,
         },
         tip,
     )))
@@ -773,6 +786,7 @@ fn read(
         }
         (true, false) if quadric(s1) => 0,
         (false, true) if quadric(s0) => 1,
+        (true, true) => return between_nets(ask, held, contacts, budget, stop),
         _ => return Ok(None),
     };
     // the pole's face must carry the chain on at both ends, or the round is not built; a face
@@ -821,6 +835,30 @@ fn read(
         .still(Length::from_mm(SHARE * ask.tol))
         .filter(|s| s.collapsed() == k)
         .map(|s| Reading::of(s, deviation + s.gap(), ask)))
+}
+
+/// [`read`] between two NURBS faces (row `PF7913`: a side's round and an end wall both stored as
+/// nets): the still ball where one of them is as wide as the ball all along the edge. A face as
+/// wide along part of it only is the trace's to judge, as before.
+///
+/// perf: one reading of each face's bending at the edge's middle, for every such pair.
+fn between_nets(
+    ask: &Ask<'_, '_>,
+    held: bool,
+    contacts: &[Option<[Point2; 2]>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reading>, TraceError> {
+    for k in 0..2 {
+        if (held && !held_on(ask, 1 - k)) || !focal::wide_at_middle(ask, k, budget, stop)? {
+            continue;
+        }
+        let read = by_curvature(ask, k, contacts, budget, stop)?;
+        if let Some(Reading::Still { .. }) = read {
+            return Ok(read);
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the asked blend's ball stands still ([`read`]), the chain's links beside it not

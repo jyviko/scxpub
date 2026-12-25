@@ -66,6 +66,7 @@ pt-b1fb511519270cf2#0 built sampled pin=built owed=BandCutSections differs=1e-4
 pt-b35beecd3c55ed55#0 built sampled pin=built owed=BandCutSections differs=1e-6
 pt-b407e343ca9b8224#0 built - pin=built -
 pt-b527babfa5f81020#0 built - pin=built -
+pt-b66d1ca16293d90b#0 built sampled pin=built owed=PinRetry
 pt-bac8e6ead49a6121#0 built sampled pin=built owed=BandCutSections differs=1e-3
 pt-bbaead607e2269fa#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-bbc25eaba702c7e2#0 refused - pin=refused blend_into_material

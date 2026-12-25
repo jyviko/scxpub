@@ -164429,3 +164429,63 @@ A post cut across by a cylinder, both cut edges chamfered (the case lab's `post_
 - **The pin** builds 4055.154258 at 3 (seam 213) and 4033.831971 at 2.76 with slots (seam 68.87), 25.6 and 21.0 under the truth
   (docs/12 `equal-chamfer-distance-held-at-one-station`). solidcore 0.68 refuses the slotted wall
   (seam 220.87) from 2.
+## PF7913 as built (12-24): the end wall straight across a curved side, rounded beside the side's round
+
+- The case: a plate whose cubic side starts at the end wall's own corner, the side's top edge rounded by 2, then the end's top edge
+  alone, or with its tangent chain (the end arc and the upright). The chain was refused from 1.8 up and the top edge at 2. solidcore
+  builds them. What each needs:
+- **The chain at 2.** The ball stands still, and its great circle ends on the side round's own long edges at the two joins. Beside a wall
+  that is a net or a swept curve, `closed::crossings` holds the rail off the whole edge by boxes, which no rail that ends on
+  it can pass. At a join its own edge (out of the join's vertex, the chain's next link beside the face
+  across: `accounts_for`) is let end the rail: over four rooms from the limit every tangent of the rail and every tangent of the edge near it are proved
+  30 degrees or more apart, so they meet once at most (`leaves_once`), and the limit's gap to the edge over the sine of their
+  lean bounds how far in: no farther than the tolerance and what the two curves are off (`meets_within`,
+  review 1262K). The rest of the edge is held off by boxes. At any other end, and off any other edge, the whole rail is held off as before (review 1259Y).
+- **The chain at 2 under Prove.** The side's round is there a net to 6e-8 of the canal it stands for, and the whole of a closed form's
+  bound was held to a thousandth of the tolerance, a limit for rounding. That distance now counts as `Closed::fit`, geometry, as a
+  mitre's closing piece does: it is in the run's bound, up to half the tolerance (asked before a mitre adds its own piece's fit). The
+  pole's own error, twice over with the rounding, is held to the thousandth by itself.
+- **The chain a little narrower than 2** (from 1.8 on the plate; 1.7 and 1.9 on a fitted side). The centre runs a quarter turn of a
+  tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre
+  (`trace_station`). The run there goes between the balls on the side round's two long seams (`seam_ball::net_ends`), as it did
+  beside exact rounds only; its rail's crossing of the seam goes with it, so that the next link ends at the ball and not at the
+  old corner's plane. The ball is proved, its
+  foot on the wall with it, by Krawczyk's test on the seam's parameter and the wall's two (`proved_ball`), and the box of its foot on the
+  net bounds the crossing.
+  Only at a joined end whose plane misses both balls. The pin (`point_on_plane_solve`) lets the plane move as it converges.
+- **The chain at 2 beside a fitted side, under Sample** (`blend_rib`; Prove built it). The still ball's face is a sphere, and the joint's
+  edge is its neighbour's section: under Sample the neighbour's fitted spine puts it 3.3e-6 mm off the sphere, past the resolution
+  that makes a curve one of the sphere's. The use then takes the sphere's own section, its middle at the edge's
+  (`insert::section_along`), where every sample is within the intersection tolerance, and the gap is recorded with it as any
+  joint's is. One route in both modes; under Prove the two sections are one.
+- **The chain with every face stored as a net**, at 2 (`trace_station`). The still ball was read between a net and an exact face only.
+  Between two nets it stands where one of them is as wide as the ball (`still::between_nets`): the wall is taken as its
+  tangent plane under the centre, again at each step until the ball touches the net itself.
+- **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
+  `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
+  is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius. Where it shares more
+  than one edge with the wall the leave stays as it was. A ball's round only:
+  a curvature round of 3 beside another of 3, picked without its tangent chain, stays refused as in solidcore.
+- Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 2 for the chain, at 1, 1.9 and 2 for the top
+  edge. For the outline of the row the integrals give solidcore's figures to 1e-6: 9357.0173491, 9358.4437931 and 9360.0871973.
+- Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
+  radius, as before. With nets it leaves one `FaceFolds` undecided, at every radius, as before.
+- **Close to the side's radius under Prove** the wall's rail is some hundredths of a millimetre long, and the certified march's box test
+  holds it to thousands of steps, 87 s at 1.99 on the fitted side; there 4,942 of the rail's spans lay within the check's pole zone
+  (`InnerPoles`). A march whose first step moves a rail by less than two such zones is the pin's sampled trace, as the other
+  contracted ones are (`Tracer::steps_on_the_spot`, `Owed::TraceContraction`, BB1b). A round of a closed form is none of them: its
+  rails are whole curves. The pin's `pt-b66d1ca16293d90b`, whose certified net fails `InnerPoles` (PF2287), is one: its first step
+  moves a rail by 6.3e-7. The sampled round reads clean in the Full check, in 0.8 s where the net took 73, so it is off the checks' known
+  and slow lists; its proof under Prove is owed (`TraceContraction`).
+  Between 1.95 and 1.98 the march can still be certified and slow, 13 to 52 s.
+- A net's seam ball is proved only where the proof's box lies in the seam's range and both supports' own domains, and meets no knot of
+  full multiplicity, where the normal may jump (`whole`, review 1274L). A rational seam is declined
+  where one of its stored products is rounded: the jet reads its control points, and a coordinate they share moves along the stored curve
+  (review 1281L). Elsewhere the link has no seam ball and keeps the edge's planes.
+- Two seam balls no further apart than an intersection's tolerance give the centres no direction (a ball 2.6e-9 wider than a net's
+  round of 2): the edge's planes stay (`net_ends`).
+- sampled: `FocalSampled` (as before) on the still ball, `TraceContraction` near the side's radius; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
+  at the edge's middle.
+- Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_crosses_its_join_s_edge_no_farther_in_than_the_tolerance`, `a_rail_leaves_its_join_s_edge_once` (an edge that
+  comes back, the least lean), `a_second_trim_near_a_join_is_read_over_the_whole_rail`, `a_join_is_its_own_edge_s`; `still/net_reach.rs`;
+  `plan.rs` `an_edge_between_two_faces_is_taken_only_where_there_is_one`; the lab case `spline_plate`, its option `end`.

@@ -1227,7 +1227,7 @@ pt-b603116ecb5f2b3e#0 built - pin=built -
 pt-b6360cc1008a2868#0 built sampled pin=built owed=RailBand
 pt-b64dbae2ea148c72#0 built sampled pin=built owed=RailMeetings
 pt-b64f1088c62516f3#0 built - pin=built -
-pt-b66d1ca16293d90b#0 built sampled pin=built owed=PinRetry
+pt-b66d1ca16293d90b#0 built sampled pin=built owed=TraceContraction
 pt-b68232f59e7fce5d#0 built - pin=built -
 pt-b6dbe384fadc2b72#0 built sampled pin=built owed=ChamferAlong differs=1e-2
 pt-b6e72e9e6b9c182c#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000

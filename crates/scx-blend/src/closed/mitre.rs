@@ -203,6 +203,7 @@ pub(super) fn seam(
             tm,
             shape,
             sampled: None,
+            fit: 0.0,
         },
         tip,
     )))
