@@ -78,6 +78,22 @@
 //! corner's leaves: its axis too lies `r` behind the flat, in front of the corner's. That pick
 //! goes with the flat, answered by the corner as the flat's other picks are.
 //!
+//! **A flat of an earlier chamfer between two picks** (row `PF8950`, the pin's
+//! `blend::fill_past_flat`, #38369). At a step's foot one inside edge and two outside ones meet.
+//! With one outside edge chamfered before, its flat `F` stands between the other two, which then
+//! share no vertex: chamfered now, each ended on `F`'s plane, and the fill stopped there with a
+//! small tetrahedron of the floor left open beside it, unsaid. [`earlier`] reads such a corner,
+//! where the three chamfers' flats meet on the fill's own flat, strictly between its two edges
+//! (an earlier flat wider than that ends both picks, as before). `F` then goes as a flat corner's
+//! does, and its edge is chamfered again at the setbacks `F` stood at, beside the picks: the
+//! mitre the three make in one call. `F` keeps its name in the changes and is not reported made.
+//! The pin joins the tetrahedron on after its chamfers instead; the bodies are the same, but
+//! where an equal pick's rail runs through `F`'s own corner the picks alone do not trim here.
+//! Read from planes and lines, so a flat drawn in a sketch is read as a chamfer's. Where a pick is
+//! an edge of `F` itself, on the side or at its top, it would go with `F`, and without the cure the
+//! notch stays open: refused by name ([`InsertError::FlatPicked`]), as is any other pick the
+//! deletion does not leave the edge it was. A pick on `F`'s floor or wall edge is answered as before.
+//!
 //! **Not taken** (the blend answers as before): a round on one edge and a chamfer on the other,
 //! unequal chamfers, conic chamfers, concave flats, curved faces, a flat with an end
 //! edge asked but as above, turn rules or setbacks on the picks, or a corner whose sliver
@@ -115,8 +131,9 @@ use scx_surface::blend::Section;
 
 use crate::corner::BlendOptions;
 use crate::flat::line_of;
+use crate::plan::Character;
 use crate::runout::outward;
-use crate::{BlendAsk, Chamfer, InsertError, Size};
+use crate::{Bend, BlendAsk, Chamfer, InsertError, Size};
 
 /// A narrow flat whose two asked edges are one corner ([`find`]).
 #[derive(Debug, Clone)]
@@ -225,6 +242,258 @@ pub(crate) fn find(
         }
     }
     None
+}
+
+/// A flat between a picked inside edge and a picked outside one (module docs).
+#[derive(Debug, Clone)]
+pub(crate) struct EarlierFlat {
+    /// The flat.
+    pub(crate) flat: FaceId,
+    /// The faces it was cut from: the inside edge's wall, then the outside edge's side.
+    pub(crate) sides: [FaceId; 2],
+    /// The chamfer it is of their corner, its first distance along the wall.
+    pub(crate) size: Size,
+    /// A picked edge of the flat itself, on the side or at its top, that would go with it.
+    pub(crate) picked: Option<EdgeId>,
+}
+
+/// A plane by a point on it and its normal.
+type At = (Point3, Vec3);
+
+/// The point three planes meet in, solved about `near`; `None` where they meet in none.
+fn meet([p, q, r]: [At; 3], near: Point3) -> Option<Point3> {
+    let (qr, rp, pq) = (q.1.cross(r.1), r.1.cross(p.1), p.1.cross(q.1));
+    let det = p.1.dot(qr);
+    // unit normals: a corner flatter than this holds no point worth the name (the pin's CORNER)
+    if det.is_nan() || det.abs() <= 1e-9 {
+        return None;
+    }
+    let off = |s: At| (s.0 - near).dot(s.1);
+    Some(near + (qr * off(p) + rp * off(q) + pq * off(r)) / det)
+}
+
+/// The part of `to` square to the unit `n`, of length 1.
+fn square(to: Vec3, n: Vec3) -> Option<Vec3> {
+    (to - n * to.dot(n)).normalized().map(Vec3::from)
+}
+
+/// The first flat of an earlier chamfer that stands between two picks whose chamfers meet past it
+/// (module docs), or `None`.
+pub(crate) fn earlier(
+    body: &Brep,
+    asks: &[BlendAsk],
+    resolution: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EarlierFlat>, crate::PlanError> {
+    let mut bend = |e: EdgeId, d: f64| match crate::plan::character(body, e, d, budget, stop) {
+        Ok(Character::Sharp(b)) => Ok(Some(b)),
+        Err(x @ (crate::PlanError::Exhausted(_) | crate::PlanError::Stopped)) => Err(x),
+        Ok(_) | Err(_) => Ok(None),
+    };
+    let mut chamfers: Vec<(EdgeId, f64)> = Vec::new();
+    // (any other pick is blended beside them)
+    let picks: Vec<EdgeId> = asks.iter().flat_map(|a| &a.edges).copied().collect();
+    for &e in &picks {
+        if let Some(Pick::Chamfer(d)) = pick_of(asks, e) {
+            chamfers.push((e, d));
+        }
+    }
+    if chamfers.len() < 2 {
+        return Ok(None);
+    }
+    for &(e, d) in &chamfers {
+        for at_end in [false, true] {
+            for swapped in [false, true] {
+                // the shape first, from planes and lines alone; how its edges bend after
+                let read = earlier_at(
+                    body,
+                    (&picks, &chamfers),
+                    (e, d),
+                    [at_end, swapped],
+                    resolution,
+                );
+                let Some((found, [low, wall_side, flat_side, convex])) = read else {
+                    continue;
+                };
+                let (inside, outside) = (Some(Bend::Concave), Some(Bend::Convex));
+                if bend(e, d)? == inside
+                    && bend(low, d)? == inside
+                    && bend(wall_side, d)? == outside
+                    && bend(flat_side, d)? == outside
+                    && bend(convex, d)? == outside
+                {
+                    return Ok(Some(found));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// [`earlier`] past one end of the pick `e` chamfered `d`, its first face the floor or, `swapped`,
+/// its second; with the flat's edges on the floor, on the wall and on the side, and the other
+/// pick.
+fn earlier_at(
+    body: &Brep,
+    (picks, chamfers): (&[EdgeId], &[(EdgeId, f64)]),
+    (e, d): (EdgeId, f64),
+    [at_end, swapped]: [bool; 2],
+    resolution: Resolution,
+) -> Option<(EarlierFlat, [EdgeId; 4])> {
+    let tol = resolution.approx().mm();
+    let asked = |e: EdgeId| chamfers.iter().find(|c| c.0 == e).map(|c| c.1);
+    let ([f0, f1], edge) = (two_faces(body, e)?, body.edge(e)?);
+    let (floor, wall) = if swapped { (f1, f0) } else { (f0, f1) };
+    let (v, back) = if at_end {
+        (edge.end(), edge.start())
+    } else {
+        (edge.start(), edge.end())
+    };
+    // the two edges beside `x` at `v`, the one on `f` first
+    let others = |v: scx_brep::Vertex<'_>, x: EdgeId, f: FaceId| -> Option<[EdgeId; 2]> {
+        let all: Vec<EdgeId> = v
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&o| o != x)
+            .collect();
+        let [a, b] = *all.as_slice() else {
+            return None;
+        };
+        let on = |o| two_faces(body, o).map(|fs| fs.contains(&f));
+        match (on(a)?, on(b)?) {
+            (true, false) => Some([a, b]),
+            (false, true) => Some([b, a]),
+            _ => None,
+        }
+    };
+    let [low, wall_side] = others(v, e, floor)?;
+    let flat = side(body, floor, low)?;
+    if flat == wall
+        || !two_faces(body, wall_side)?.contains(&wall)
+        || side(body, wall, wall_side)? != flat
+    {
+        return None;
+    }
+    let along_low = body.edge(low)?;
+    let far = if along_low.start().id() == v.id() {
+        along_low.end()
+    } else {
+        along_low.start()
+    };
+    let [convex, flat_side] = others(far, low, floor)?;
+    let beside = side(body, floor, convex)?;
+    if [floor, wall, flat].contains(&beside)
+        || !two_faces(body, flat_side)?.contains(&flat)
+        || side(body, flat, flat_side)? != beside
+        // a pick on the flat's floor or wall edge has the flat between two picks of its own: as before
+        || picks.contains(&low)
+        || picks.contains(&wall_side)
+    {
+        return None;
+    }
+    let dc = asked(convex)?;
+    // the flat is one loop of four lines
+    let ring: Vec<EdgeId> = match body.face(flat)?.loops().collect::<Vec<_>>().as_slice() {
+        [l] => l.uses().map(|u| u.edge().id()).collect(),
+        _ => return None,
+    };
+    let [high] = *(ring.iter().copied())
+        .filter(|x| ![low, wall_side, flat_side].contains(x))
+        .collect::<Vec<_>>()
+        .as_slice()
+    else {
+        return None;
+    };
+    if ring.len() != 4 {
+        return None;
+    }
+    for x in [e, low, wall_side, flat_side, convex, high] {
+        line(body, x, tol)?;
+    }
+    let normal = |f: FaceId| outward(body, f);
+    let (up, n_w, n_f, n_s) = (
+        normal(floor)?,
+        normal(wall)?,
+        normal(flat)?,
+        normal(beside)?,
+    );
+    let (at, far_at) = (v.point(), far.point());
+    let out: Vec3 = (at - back.point()).normalized()?.into();
+    // the fill's flat (its floor runs out before the wall, its wall up from the floor) and the
+    // cut's (each face runs back from the edge)
+    let plane = |p: Point3, a: Vec3, b: Vec3, t: Vec3, d: f64| -> Option<At> {
+        Some((p + a * d, t.cross(b - a).normalized()?.into()))
+    };
+    let along_cut = line(body, convex, tol)?.1;
+    let fill = plane(at, square(n_w, up)?, square(up, n_w)?, out, d)?;
+    let cut = plane(far_at, -square(n_s, up)?, -square(up, n_s)?, along_cut, dc)?;
+    let (ground, level) = ((at, up), (at, n_f));
+    let on_flat = meet([fill, level, ground], at)?;
+    let on_cut = meet([fill, cut, ground], at)?;
+    let meets = meet([cut, level, ground], at)?;
+    let top = meet([fill, cut, level], at)?;
+    // the three flats meet above the floor and before the wall, inside the side; the fill's rail
+    // runs from the flat's plane to the other pick's rail, both within their edges; and that rail
+    // leaves the floor short of the flat's far end. The pin also asks that it leave the floor no
+    // further back than the inside edge's end (picks no larger than the earlier chamfer), which
+    // its tetrahedron needs and the mitre does not
+    let low_line = (far_at - at).normalized().map(Vec3::from)?;
+    let on_low = |p: Point3| (p - at).dot(low_line);
+    let length = |a: Point3, b: Point3| (a - b).length();
+    let cut_edge = body.edge(convex)?;
+    let holds = (top - at).dot(up) > tol
+        && (top - at).dot(n_w) > tol
+        && (top - far_at).dot(n_s) < -tol
+        && (on_cut - on_flat).dot(out) > tol
+        && (on_cut - at).dot(n_f) > tol
+        && (at - on_flat).dot(out) < length(at, back.point()) - tol
+        && length(on_cut, far_at) < length(cut_edge.start().point(), cut_edge.end().point()) - tol
+        && on_low(on_flat) < -tol
+        && on_low(meets) < length(far_at, at) - tol;
+    if !holds {
+        return None;
+    }
+    // the corner the flat was cut from, and how far each of its edges stands from it
+    let k = meet([(at, n_w), (far_at, n_s), ground], at)?;
+    let t: Vec3 = n_w.cross(n_s).normalized()?.into();
+    let legs = [at, far_at].map(|p| {
+        let off = p - k;
+        (off - t * off.dot(t)).length()
+    });
+    // the sliver the flat's deletion fills is clear of the rest of the body
+    let cap = side(body, flat, high)?;
+    let sliver = Sliver::new(
+        body,
+        (flat, n_f),
+        [(at, n_w), (far_at, n_s)],
+        (k, t),
+        [low, high],
+        (tol, resolution.zone().mm(), resolution.xsect().mm()),
+    )?;
+    if sliver.met(body, &[flat, wall, beside, floor, cap])? {
+        return None;
+    }
+    let [first, second] = legs.map(Length::from_mm);
+    let size = Size::Chamfer(if (legs[0] - legs[1]).abs() <= tol {
+        Chamfer::Equal(first)
+    } else {
+        Chamfer::Distances {
+            first,
+            second,
+            along: wall,
+        }
+    });
+    let sides = [wall, beside];
+    Some((
+        EarlierFlat {
+            flat,
+            sides,
+            size,
+            picked: [flat_side, high].into_iter().find(|x| picks.contains(x)),
+        },
+        [low, wall_side, flat_side, convex],
+    ))
 }
 
 /// The side face across `e` from `flat`.
