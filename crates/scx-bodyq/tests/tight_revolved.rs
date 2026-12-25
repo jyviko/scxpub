@@ -9,9 +9,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_bodyq::{
-    BodyqDefect, BodyqError, TightBox, tight_body_boxes, tight_box_charged, tight_boxes,
-};
+use scx_bodyq::{TightBox, tight_body_boxes, tight_box_charged, tight_boxes};
 use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity};
@@ -22,10 +20,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::frames::{Path, Piece};
 use scx_surface::{
     DraftWall, Extrusion, NetProof, Offset, PathMotion, Procedural, Revolution, Screw, Surface,
@@ -342,9 +342,13 @@ fn ruled_sheet(def: impl Into<scx_surface::Definition>) -> Brep {
 
 /// One face on the surface `def` over `[0, u] x [0, v]`.
 fn sheet(def: impl Into<scx_surface::Definition>, (u, v): (f64, f64)) -> Brep {
-    let doc = Document::default();
-    let p = Procedural::new(def).unwrap();
     let over = Extent2d::from_bounds(0.0, 0.0, u, v).unwrap();
+    sheet_over(Procedural::new(def).unwrap(), over)
+}
+
+/// One face on `p` over `over`.
+fn sheet_over(p: Procedural, over: Extent2d) -> Brep {
+    let doc = Document::default();
     let net = p.net_over(&over).unwrap().0.clone();
     let s = Surface::Procedural(Arc::new(p));
     iso_sheet(
@@ -542,7 +546,7 @@ fn lines_revolved_screwed_or_carried_are_boxed_by_their_boundary() {
     let arc = Path::new(
         &[Piece::Arc {
             centre: pt([0.0, 30.0, 0.0]),
-            axis: scx_num::vector3d::UnitVec3::Z,
+            axis: UnitVec3::Z,
             start: pt([0.0; 3]),
             angle: quarter,
         }],
@@ -586,30 +590,33 @@ fn lines_revolved_screwed_or_carried_are_boxed_by_their_boundary() {
     }
 }
 
-/// PF8904: a quarter arc of radius 5 held as a rational curve, whose stored numerators are a
-/// rounding off its control points, carried 10 mm along z and grown to 8 times its size, and
-/// drafted, keeps a box that holds its boundary to the zone. An offset of its extrusion reads the
-/// arc's tangent too, and how far that is off is not bounded: it gets no box, by name.
-#[test]
-fn walls_of_a_rational_arc_are_boxed_where_their_size_is_known() {
-    let res = Document::default().resolution();
-    let range = Extent1d::new(0.0, 1.0).unwrap();
-    let up = Extent1d::new(0.0, 10.0).unwrap();
-    let z = v3([0.0, 0.0, 1.0]);
-    let arc = Curve::Nurbs(Arc::new(
+/// A quarter arc of radius 5 held as a rational curve, whose stored numerators are a rounding off
+/// its control points.
+fn rational_arc() -> Curve {
+    Curve::Nurbs(Arc::new(
         NurbsCurve::<3>::new(
             KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
             vec![[5.1, 0.3, 0.0], [5.1, 5.3, 0.0], [0.1, 5.3, 0.0]],
             Some(vec![1.0, 0.5f64.sqrt(), 1.0]),
         )
         .unwrap(),
-    ));
+    ))
+}
+
+/// PF8904: a rational arc carried 10 mm along z and grown to 8 times its size, and drafted, keeps a
+/// box that holds its boundary to the zone.
+#[test]
+fn walls_of_a_rational_arc_are_boxed_where_their_size_is_known() {
+    let res = Document::default().resolution();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let up = Extent1d::new(0.0, 10.0).unwrap();
+    let z = v3([0.0, 0.0, 1.0]);
+    let arc = rational_arc();
     let line = Piece::Line {
         from: pt([0.0; 3]),
         to: pt([0.0, 0.0, 10.0]),
     };
     let grown = PathMotion::new(Path::new(&[line], res).unwrap(), 0.0, 8.0, res).unwrap();
-    let extrusion = Extrusion::new(&arc, range, z, up).unwrap();
     let draft = DraftWall::new(&arc, range, z, 0.05, up, res.approx()).unwrap();
     for (what, body) in [
         (
@@ -629,29 +636,75 @@ fn walls_of_a_rational_arc_are_boxed_where_their_size_is_known() {
             );
         }
     }
-    let base = Surface::Procedural(Arc::new(Procedural::new(extrusion).unwrap()));
+}
+
+/// PF8904: an offset wall over a rational arc, or over its drafted wall, is read along the arc's
+/// normal, and has a box from its base alone. It holds the wall, turned in space or run the other
+/// way too, and is past it by no more than twice the distance (and the base's draft).
+#[test]
+fn an_offset_of_a_rational_arc_s_wall_is_boxed_by_its_base() {
+    let aim = Document::default().resolution().approx();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let up = Extent1d::new(0.0, 10.0).unwrap();
+    let z = v3([0.0, 0.0, 1.0]);
     let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
-    let offset = Offset::new(
-        base,
-        Length::from_mm(0.5),
-        over,
-        res.approx().mm(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
-    let body = sheet(offset, (1.0, 10.0));
-    let mut scratch = Scratch::new();
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let face = body.faces().next().unwrap().id();
-    for got in [
-        tight_boxes(&body, Entity::Face(face), &mut cx),
-        tight_body_boxes(&body, &mut cx),
+    let arc = rational_arc();
+    let solid = |p: Procedural| Surface::Procedural(Arc::new(p));
+    let extruded = solid(Procedural::new(Extrusion::new(&arc, range, z, up).unwrap()).unwrap());
+    let drafted = DraftWall::new(&arc, range, z, 0.05, up, aim).unwrap();
+    let drafted = solid(Procedural::new(drafted).unwrap());
+    let offset = |base: &Surface, d: f64| {
+        let (d, budget) = (Length::from_mm(d), &mut Budget::unlimited());
+        let o = Offset::new(base.clone(), d, over, aim.mm(), budget, &Stop::new()).unwrap();
+        Procedural::new(o).unwrap()
+    };
+    let tilt = Affine::rotation(pt([1.0, 2.0, 3.0]), v3([0.3, -0.5, 0.8]), 0.7).unwrap();
+    let (back, _) = offset(&extruded, -1.0).reversed(ParamAxis::U);
+    let run_back = Extent2d::from_bounds(-1.0, 0.0, 0.0, 10.0).unwrap();
+    let (turned, _) = offset(&drafted, 1.0).transformed(&tilt).unwrap();
+    for (what, made, over, most) in [
+        ("out by 1", offset(&extruded, 1.0), over, 2.0),
+        ("in by 1, reversed", back, run_back, 2.0),
+        ("drafted, out by 1, turned", turned, over, 10.0),
     ] {
-        assert!(
-            matches!(got, Err(BodyqError::Defect(BodyqDefect::NoFaceBox { face: f })) if f == face),
-            "{got:?}"
-        );
+        let body = sheet_over(made, over);
+        let face = body.faces().next().unwrap();
+        let (lo, size) = (over.min(), over.size());
+        let mut truth: Option<Extent3d> = None;
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let (a, b) = (f64::from(i) / 40.0, f64::from(j) / 40.0);
+                let q = Point2::new(lo.x + a * size.x, lo.y + b * size.y);
+                let q = Extent3d::from_point(face.surface().point(q)).unwrap();
+                truth = Some(truth.map_or(q, |t| t.union(q)));
+            }
+        }
+        let truth = corners(&truth.unwrap());
+        let mut scratch = Scratch::new();
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for got in [
+            tight_boxes(&body, Entity::Face(face.id()), &mut cx).unwrap(),
+            tight_body_boxes(&body, &mut cx).unwrap(),
+        ] {
+            let (out, inn) = (corners(&got.outer), corners(&got.inner));
+            for k in 0..6 {
+                let sign = if k < 3 { -1.0 } else { 1.0 };
+                let past = sign * (out[k] - truth[k]);
+                assert!(
+                    (0.0..=most + 0.01).contains(&past) && sign * (out[k] - inn[k]) >= 0.0,
+                    "{what} side {k}: {} for {}",
+                    out[k],
+                    truth[k]
+                );
+                // what is reached is as near the wall as before
+                assert!(
+                    (inn[k] - truth[k]).abs() < 1e-2,
+                    "{what} side {k}: reached {} for {}",
+                    inn[k],
+                    truth[k]
+                );
+            }
+        }
     }
 }

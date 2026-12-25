@@ -76,6 +76,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::hash::mix;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -279,6 +280,114 @@ fn carried_off(surface: &Surface) -> Option<f64> {
     }
     // A turn's own rounding, and a placement's within [`RIGID`].
     scale.map(|k| round_up(off * k * (1.0 + 8.0 * RIGID)))
+}
+
+/// A box that holds `surface` over `uv` where the distance to its generator's control points'
+/// surface is not bounded ([`carried_off`]), from its base or generator alone, grown by its own
+/// distance: whichever way a normal points, it is a unit long. So an offset is within its distance of
+/// its base, a drafted wall within `|v t|` of its generator raised along `up`, and a meridian
+/// section no further from the axis than its profile. An image under a volume map is in the map's
+/// box of the base's. Far wider than a searched box. `None` where one of these is not finite.
+fn plain_box(surface: &Surface, uv: Extent2d) -> Option<Extent3d> {
+    if let Some(off) = carried_off(surface) {
+        return grown_by_off(surface.box_over(uv)?, off);
+    }
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    // The base's uv, a direction run against it negated.
+    let through = |[fu, fv]: [bool; 2]| {
+        let (lo, hi) = (uv.min(), uv.max());
+        let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
+        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    };
+    // Past a unit vector's own rounding.
+    let unit = |d: f64| round_up(d.abs() * (1.0 + 8.0 * RIGID));
+    match p.definition() {
+        Definition::Offset(o) => {
+            let base = plain_box(o.base(), through(o.flip())?)?;
+            placed_box(
+                o.place(),
+                sides_of(grown(Some(base), unit(o.distance().mm()))?),
+            )
+        }
+        Definition::InVolume(i) => {
+            let base = plain_box(i.base(), through(i.flip())?)?;
+            placed_box(i.place(), sides_of(i.map().bound(&base)?))
+        }
+        Definition::DraftWall(d) => {
+            let g = profile_box(&d.generator(), uv.x_interval())?;
+            let v = Ivl::new(uv.min().y, uv.max().y);
+            let lean = unit(d.slope() * v.mag());
+            let up = d.up().as_vec().map(Ivl::from);
+            let raised = sides_of(grown(Some(g), lean)?) + up * v;
+            placed_box(d.place(), raised)
+        }
+        Definition::Sweep(s) => {
+            let Motion::Screw(m) = s.motion() else {
+                return None;
+            };
+            let g = sides_of(profile_box(&s.generator(), uv.y_interval())?);
+            let (o, k) = (m.origin(), m.axis().as_vec());
+            let (c, k) = (g - o.map(Ivl::from), k.map(Ivl::from));
+            // The profile's largest distance from the axis, and its heights less what the turn
+            // about the axis that carries it into the section (at most half a turn) lifts it.
+            let across = c.cross(k);
+            let long = across.x.square() + across.y.square() + across.z.square();
+            let far = Ivl::from(unit(long.sqrt().hi));
+            let (t0, t1) = (m.turn_at(uv.min().x), m.turn_at(uv.max().x));
+            let half = 0.5 * TAU * (1.0 + 8.0 * RIGID);
+            let turned = Ivl::new(round_down(t0 - half), round_up(t1 + half));
+            let rise = Ivl::from(m.pitch()) / Ivl::from(TAU) * turned;
+            let s = c.dot(k) + rise;
+            // A radius square to the axis reaches as far along x as the axis leans from it.
+            let part =
+                |a: Ivl, b: Ivl| far * (a.square() + b.square()).sqrt() * Ivl::new(-1.0, 1.0);
+            let ring = Vec3::new(part(k.y, k.z), part(k.z, k.x), part(k.x, k.y));
+            let b = o.map(Ivl::from) + k * s + ring;
+            Extent3d::from_bounds(b.x.lo, b.y.lo, b.z.lo, b.x.hi, b.y.hi, b.z.hi)
+        }
+        _ => None,
+    }
+}
+
+/// The box of a rational generator over `iv`, holding its stored curve ([`stored_off`]).
+fn profile_box(generator: &Generator, iv: Extent1d) -> Option<Extent3d> {
+    let (Generator::Nurbs(n) | Generator::Meridian { source: n, .. }) = generator else {
+        return None;
+    };
+    let curve = Curve::Nurbs(Arc::clone(n));
+    let b = curve.enclose_over(iv.min(), iv.max());
+    let b = Extent3d::from_bounds(b.x.lo, b.y.lo, b.z.lo, b.x.hi, b.y.hi, b.z.hi)?;
+    grown_by_off(b, stored_off(&curve, iv))
+}
+
+/// `b` as a point of intervals.
+fn sides_of(b: Extent3d) -> Point3<Ivl> {
+    let (lo, hi) = (b.min(), b.max());
+    Point3::new(
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    )
+}
+
+/// The box of the image of `p` under `place`; `None` where it is not finite.
+fn placed_box(place: &Affine, p: Point3<Ivl>) -> Option<Extent3d> {
+    let q = if *place == Affine::IDENTITY {
+        p
+    } else {
+        let [x, y, z, t] = [
+            place.x_axis(),
+            place.y_axis(),
+            place.z_axis(),
+            place.translation_part(),
+        ]
+        .map(|a| a.map(Ivl::from));
+        (t + x * p.x + y * p.y + z * p.z).to_point()
+    };
+    Extent3d::from_bounds(q.x.lo, q.y.lo, q.z.lo, q.x.hi, q.y.hi, q.z.hi)
 }
 
 /// The most a path sweep scales its profile by over its range `u` (its law, 1 at the path's start
@@ -1205,11 +1314,14 @@ impl Run<'_> {
         } else {
             self.revolved(face, uv, tol)?
         };
-        // Past the boundary the sides are read off the surface of the generator's control points: no
-        // box where the face's own is not proved near it.
-        if !affine && face_off(face).is_none() {
-            return Err(fail);
-        }
+        // Past the boundary the sides are read off the surface of the generator's control points.
+        // Where the face's own is not proved near it the search only finds what is reached, and
+        // the sides are the plain box's.
+        let plain = if affine || face_off(face).is_some() {
+            None
+        } else {
+            Some(plain_box(face.surface(), uv).ok_or(fail)?)
+        };
         let mut sides = Sides::default();
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -1285,6 +1397,7 @@ impl Run<'_> {
                         (None, Interior::Peak { top, .. }) => Some(top),
                         (c, _) => c,
                     };
+                    let cap = plain.map_or(cap, |b| Some(side_of(b)));
                     match cap {
                         Some(c) if c <= seen + tol => seen.max(c),
                         _ => {
@@ -1294,7 +1407,7 @@ impl Run<'_> {
                             let side = self.interior_max(face, uv, axis, sign, seen, lower, tol)?;
                             reached = reached.max(side.inner);
                             held = held.max(side.held);
-                            side.outer
+                            plain.map_or(side.outer, |b| seen.max(side_of(b)))
                         }
                     }
                 };
@@ -2517,12 +2630,14 @@ mod tests {
     //! How far a face's surface is off that of its generator's control points.
 
     use scx_num::eft::two_prod;
-    use scx_num::math::Affine;
+    use scx_num::frame::Frame;
     use scx_num::units::{Length, Resolution};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::ParamAxis;
     use scx_surface::frames::{Path, Piece};
-    use scx_surface::{DraftWall, Extrusion, Procedural, Sweep, extend};
+    use scx_surface::{
+        DraftWall, Extrusion, InVolume, Offset, Procedural, Sweep, Twist, VolumeMap, extend,
+    };
 
     use super::*;
 
@@ -2609,6 +2724,105 @@ mod tests {
             };
             assert_eq!(carried_off(&draft(&bend(Some(vec![1.0, 0.7, 1.0])))), None);
             assert_eq!(carried_off(&draft(&bend(None))), Some(0.0));
+        }
+    }
+
+    /// PF8904: over a rational profile the plain box holds an offset wall, an image under a volume
+    /// map and a meridian section, turned in space or run the other way too.
+    #[test]
+    fn a_plain_box_holds_an_offset_a_twisted_wall_and_a_section() {
+        let aim = Resolution::DEFAULT.approx();
+        let (range, heights) = (
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Extent1d::new(0.0, 10.0).unwrap(),
+        );
+        let (o, x, z) = (
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let g = bend(Some(vec![1.0, 0.7, 1.0]));
+        let base = Procedural::new(Extrusion::new(&g, range, z, heights).unwrap()).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+        let base = Surface::Procedural(Arc::new(base));
+        let offset = Offset::new(
+            base.clone(),
+            Length::from_mm(1.0),
+            over,
+            aim.mm(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let twist = Twist::new(Frame::new(o, z, x).unwrap(), Length::from_mm(40.0)).unwrap();
+        let twisted = InVolume::new(
+            base,
+            VolumeMap::Twist(twist),
+            over,
+            aim.mm(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let turn = Extent1d::new(0.0, 5.0).unwrap();
+        let tilted = Vec3::new(0.2, -0.1, 1.0);
+        let screw = |k: Vec3| Screw::new(o, k, 12.0, turn, None, Resolution::DEFAULT).unwrap();
+        let arc = {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[5.1, -1.3, 0.2], [6.3, 0.1, 0.0], [5.1, 1.7, 0.1]];
+            NurbsCurve::new(knots, points, Some(vec![1.0, 0.7, 1.0])).unwrap()
+        };
+        let section = |k: Vec3| {
+            let s = screw(k);
+            let radial = (x - k * (x.dot(k) / k.dot(k))).normalized().unwrap();
+            let made = Sweep::meridian(&arc, range, radial, aim.mm(), 0.01, s).unwrap();
+            Procedural::new(made).unwrap()
+        };
+        let sides = Extent2d::from_bounds(0.0, 0.0, 5.0, 1.0).unwrap();
+        let tilt = Affine::rotation(Point3::new(1.0, 2.0, 3.0), tilted, 0.7).unwrap();
+        for (what, made, uv, most) in [
+            (
+                "offset by 1",
+                Procedural::new(offset.unwrap()).unwrap(),
+                over,
+                6.0,
+            ),
+            (
+                "twisted",
+                Procedural::new(twisted.unwrap()).unwrap(),
+                over,
+                6.0,
+            ),
+            ("section", section(z), sides, 14.0),
+            ("section, its axis tilted", section(tilted), sides, 16.0),
+        ] {
+            let (turned, _) = made.transformed(&tilt).unwrap();
+            let (back, _) = made.reversed(ParamAxis::U);
+            let (lo, hi) = (uv.min(), uv.max());
+            let run_back = Extent2d::from_bounds(-hi.x, lo.y, -lo.x, hi.y).unwrap();
+            for (how, made, uv, most) in [
+                ("", made, uv, most),
+                (", turned", turned, uv, 2.0 * most),
+                (", reversed", back, run_back, most),
+            ] {
+                let s = Surface::Procedural(Arc::new(made));
+                assert_eq!(carried_off(&s), None, "{what}{how}");
+                let got = signed_sides(plain_box(&s, uv).unwrap());
+                let (lo, size) = (uv.min(), uv.size());
+                let mut truth = UNSEEDED;
+                for i in 0..=12 {
+                    for j in 0..=12 {
+                        let (a, b) = (f64::from(i) / 12.0, f64::from(j) / 12.0);
+                        let q = Point2::new(lo.x + a * size.x, lo.y + b * size.y);
+                        let q = Extent3d::from_point(s.point(q)).unwrap();
+                        raise(&mut truth, signed_sides(q));
+                    }
+                }
+                for (k, (g, t)) in got.iter().zip(truth).enumerate() {
+                    assert!(
+                        (0.0..=most).contains(&(g - t)),
+                        "{what}{how} side {k}: {g} for {t}"
+                    );
+                }
+            }
         }
     }
 
