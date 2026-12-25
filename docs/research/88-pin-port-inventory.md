@@ -161568,5 +161568,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Checked, Sample: the design and 10.3 to 10.7 at 1.2 to 1.6, one rim and both, are within 1e-4 mm3 of the integral (`crates/scx-lab/tests/data/chamfer_wrap/groove_mitre_truth.py`), the NURBS twins to 1.5 too; of 160 neighbours, rounds included,
   136 built before and all do now, no round changed. Prove builds the design at 5339.460780 (truth 5339.460781).
 - Open: joints are marked before the corners are mitred and not read again after, so a real turn beside a corner's mitre could still be refused this way. No case of it is known.
+- A changed refusal: `t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1`, Sample, was refused `geom_joint_past_rail` at the same false turn (its edge 23, t 0, the vertex shared with edge 24). It gets on to that vertex's plain join now
+  and is refused `blend_corner_solve` there: `law_corner::side` finds the first band's own rail ends 5.940 and 6.458 mm from the vertex where its section there has radius 3.000, off by 3.458 mm. That is a mismatch within one band, no gap between two. Row PF8797.
 - pin-shape: none. The pin builds the case at one station's offsets, 9.73 mm3 over (docs/12 `equal-chamfer-distance-held-at-one-station`); its way past the edge's end was not traced and nothing of it was ported.
 - sampled: no new site (the run past the end owes `ChamferAlong` already). retries: none. slow-downs: none measurable: op and lab report, instructions, +0.1 % at 11 / 1 and -0.7 % at 10.6 / 1.4.
