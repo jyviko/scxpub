@@ -55,6 +55,16 @@ const MAX_SEATS: usize = 12;
 /// The `v` of a sphere's equator, midway between its poles at 0 and 1.
 const EQUATOR: f64 = 0.5;
 
+/// What the faces beside a face say of its one rim ([`Assembler::rim_contradicted`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rim {
+    Right,
+    /// Written the wrong way round.
+    Wrong,
+    /// It and a wall beside it contradict each other, and nothing says which of them is wrong.
+    Open,
+}
+
 /// How a sphere face that is the outside of its loops gets its seam.
 pub(super) enum Outside {
     /// On its sphere turned about its centre, one loop then winding round the upper pole.
@@ -348,14 +358,14 @@ impl Assembler<'_> {
     }
 
     /// Whether a face beside face `fi` says that its one rim is written the wrong way round, or
-    /// `Some(false)` that it is right: that face is on a plane, a cylinder or a cone, or is a
+    /// that it is right: that face is on a plane, a cylinder or a cone, or is a
     /// wall between two rims, its own loops are proved right ([`Self::runs_right`]), and it runs the rim the same way as this
     /// face, where two faces of a closed shell run it against each other. Not in a sheet, whose
     /// faces may face either way. `None` where nothing tells, or they say both.
     ///
     /// A wall on any other surface says that the rim is right, but not alone that it is wrong: the
     /// wall may be the one written wrong. The faces beside the wall say which
-    /// ([`Self::wall_confirmed`]).
+    /// ([`Self::wall_confirmed`]); where they do not, nothing does ([`Rim::Open`]).
     ///
     /// On a sphere every rim is asked so, whichever way it runs and wherever the poles are: a rim
     /// round a pole has one on each side, and which of its sides holds none depends on the frame.
@@ -370,7 +380,7 @@ impl Assembler<'_> {
     ///
     /// Not a lune the flats beside it left open ([`Self::settle_lunes`]): a void's shell may face
     /// either way, so there a flat that is right in itself still names no side.
-    pub(super) fn rim_contradicted(&self, fi: usize) -> Option<bool> {
+    pub(super) fn rim_contradicted(&self, fi: usize) -> Option<Rim> {
         let f = self.faces.get(fi)?;
         let [mine] = f.loops.as_slice() else {
             return None;
@@ -401,7 +411,7 @@ impl Assembler<'_> {
             }
         }
         let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
-        let (mut right, mut wrong, mut flat) = (false, false, false);
+        let (mut right, mut wrong, mut flat, mut open) = (false, false, false, false);
         for (gi, against) in beside {
             let Some(g) = self.neighbours.face(gi).filter(|g| g.shell == f.shell) else {
                 continue;
@@ -414,7 +424,7 @@ impl Assembler<'_> {
                 Some(true) => match self.wall_confirmed(gi) {
                     Some(true) => wrong = true,
                     Some(false) => right = true,
-                    None => {}
+                    None => open = true,
                 },
                 Some(false) => {
                     flat |= matches!(g.surface, Surface::Plane(_)) && g.loops.len() == 1;
@@ -423,11 +433,12 @@ impl Assembler<'_> {
             }
         }
         match (right, wrong) {
-            (false, true) => Some(true),
-            (true, false) => Some(false),
+            (false, true) => Some(Rim::Wrong),
+            (true, false) => Some(Rim::Right),
             // On a sphere they may say both; a revolution's rim that one says is right stays.
-            (true, true) => (!sphere).then_some(false),
-            (false, false) => flat.then_some(false),
+            (true, true) => (!sphere).then_some(Rim::Right),
+            (false, false) if flat => Some(Rim::Right),
+            (false, false) => open.then_some(Rim::Open),
         }
     }
 
