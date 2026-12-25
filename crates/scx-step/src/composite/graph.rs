@@ -151,8 +151,8 @@ pub(super) struct Graph<'a> {
     pub below: BTreeMap<u64, Vec<Usage<'a>>>,
     /// Each definition's `MAKE_FROM_USAGE_OPTION`s: (ranking, what it is made from).
     pub made_from: BTreeMap<u64, Vec<(i64, u64)>>,
-    /// The same relationships (entity ids), each with what is made and what from.
-    pub makes: Vec<(u64, u64, u64)>,
+    /// The same relationships: (what is made, what from, entity id).
+    makes: BTreeSet<(u64, u64, u64)>,
     /// The definitions made from each.
     pub made_into: BTreeMap<u64, Vec<u64>>,
     /// The plain definitions of each formation.
@@ -165,10 +165,9 @@ pub(super) struct Graph<'a> {
     pub aspects: BTreeMap<u64, Vec<u64>>,
     /// The categories of each product.
     pub categories: BTreeMap<u64, Categories<'a>>,
-    /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation.
-    pub bases: BTreeMap<u64, Vec<u64>>,
-    /// The relationships that say so (entity ids), each with the angle and the basis.
-    pub oriented: Vec<(u64, u64, u64)>,
+    /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation, each with
+    /// the relationship that says so (entity ids).
+    pub bases: BTreeMap<u64, Vec<(u64, u64)>>,
     /// The representations that list each `CURVE_11`.
     pub curve_11: BTreeMap<u64, Vec<u64>>,
     /// The relationships by a transformation, flat patterns apart, each with its two
@@ -405,7 +404,7 @@ impl<'a> Graph<'a> {
                     .or_default()
                     .push((ranking, from));
                 self.made_into.entry(from).or_default().push(made);
-                self.makes.push((id, made, from));
+                self.makes.insert((made, from, id));
             }
         } else if let Some(p) = record(e, "PRODUCT_RELATED_PRODUCT_CATEGORY", "PRODUCT_CATEGORY") {
             let products = if e.is_complex() {
@@ -427,8 +426,7 @@ impl<'a> Graph<'a> {
             .find_map(|n| record(e, n, "REPRESENTATION_RELATIONSHIP"))
         {
             if let (Some(basis), Some(angle)) = (reference(p, 2), reference(p, 3)) {
-                self.bases.entry(angle).or_default().push(basis);
-                self.oriented.push((id, angle, basis));
+                self.bases.entry(angle).or_default().push((basis, id));
             }
         } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {
@@ -519,6 +517,12 @@ impl<'a> Graph<'a> {
                     of.map(move |p| (Some(*a), p.representation))
                 }))
         })
+    }
+
+    /// The relationships (entity ids) that say `made` is made from `from`.
+    pub fn makes(&self, made: u64, from: u64) -> impl Iterator<Item = u64> + '_ {
+        let all = self.makes.range((made, from, 0)..=(made, from, u64::MAX));
+        all.map(|m| m.2)
     }
 
     /// What `d` is made from, first in rank first.

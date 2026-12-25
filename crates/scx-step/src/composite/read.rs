@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The read of the tables: first every table's chain, then what its entries are.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -48,29 +51,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
 /// follows, their sequences and layers, what gives each its thickness, share, angle, basis and
 /// shape, and the relationships between them. It is the same walk with no geometry read. What
 /// stands beside these in a representation and is of no use to it is not among them, nor is a
-/// table it only lists, and of one that is a fault only the table is.
+/// table it only lists, nor what a limit leaves out, and of a table that is a fault only the
+/// table is.
 pub(super) fn taken(ex: &Exchange, graph: &Graph<'_>, border: Border) -> BTreeSet<u64> {
     let (normal, opts) = (Exchange::default(), ReadOptions::default());
     let mut r = Reading::new(ex, graph, &normal, border, &opts, true);
     r.walk();
-    let mut taken = r.unread.taken.take().unwrap_or_default();
-    for rep in &r.border.bodies {
-        taken.insert(*rep);
-    }
-    // A table is made from by the part; a layer from its material or its own table.
-    let followed: BTreeSet<u64> = graph.followed().collect();
-    let plain = |d: u64| ex.get(d).and_then(role) == Some(Role::Plain);
-    let made = |&&(_, made, from): &&(u64, u64, u64)| {
-        (followed.contains(&from) && plain(made))
-            || (r.plies.contains_key(&made) && (followed.contains(&from) || plain(from)))
-    };
-    taken.extend(graph.makes.iter().filter(made).map(|m| m.0));
-    let oriented = |&&(_, angle, basis): &&(u64, u64, u64)| {
-        r.angles.contains(&angle) && matches!(r.rosettes.get(&basis), Some(Some(_)))
-    };
-    taken.extend(graph.oriented.iter().filter(oriented).map(|o| o.0));
-    taken.extend(followed);
-    taken
+    r.taken()
 }
 
 /// The parts table `#id` may describe, once each: the definitions made from it, else the other
@@ -164,8 +151,6 @@ struct Reading<'a> {
     border: Border,
     /// The representations a property gives.
     attached: BTreeSet<u64>,
-    /// The angle representations whose bases are read.
-    angles: BTreeSet<u64>,
 }
 
 impl<'a> Reading<'a> {
@@ -204,7 +189,6 @@ impl<'a> Reading<'a> {
                 .flatten()
                 .map(|p| p.representation)
                 .collect(),
-            angles: BTreeSet::new(),
         }
     }
 
@@ -232,6 +216,21 @@ impl<'a> Reading<'a> {
             self.table(id, kind, chain);
         }
         self.pieces(&chained);
+    }
+
+    /// What the walk took or said, with the tables and the shapes [`finish`](Self::finish) says.
+    fn taken(self) -> BTreeSet<u64> {
+        let mut taken = self.unread.taken.unwrap_or_default();
+        taken.extend(self.border.bodies);
+        taken.extend(self.graph.followed());
+        taken
+    }
+
+    /// Takes the relationships that say `made` is made from `from`.
+    fn takes_make(&mut self, made: u64, from: u64) {
+        for id in self.graph.makes(made, from) {
+            self.unread.takes(id);
+        }
     }
 
     fn role(&self, id: u64) -> Option<Role> {
@@ -394,7 +393,11 @@ impl<'a> Reading<'a> {
         let mut shapes = self.shapes(id);
         let base_surface = self.base_surface(id, &mut shapes);
         let own = self.ex.get(id).map_or_default(definition);
-        let part = match parts_of(self.ex, graph, id)[..] {
+        let parts = parts_of(self.ex, graph, id);
+        for &part in &parts {
+            self.takes_make(part, id);
+        }
+        let part = match parts[..] {
             [only] => Some(only),
             [] => None,
             _ => {
@@ -635,7 +638,11 @@ impl<'a> Reading<'a> {
         let mut tables = BTreeSet::new();
         let mut material = None;
         for source in graph.sources(d) {
-            match self.role(source) {
+            let of = self.role(source);
+            if matches!(of, Some(Role::Table(_) | Role::Plain)) {
+                self.takes_make(d, source);
+            }
+            match of {
                 Some(Role::Table(_)) => {
                     tables.insert(source);
                 }
@@ -792,15 +799,17 @@ impl<'a> Reading<'a> {
             } else {
                 name
             };
-            self.angles.insert(id);
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
             let mut own = Vec::new();
-            for &basis in bases {
+            for &(basis, link) in bases {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
                     break;
                 }
-                own.extend(self.rosette(basis).map(Some));
+                if let Some(rosette) = self.rosette(basis) {
+                    self.unread.takes(link);
+                    own.push(Some(rosette));
+                }
             }
             if own.is_empty() {
                 own.push(None);
