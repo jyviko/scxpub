@@ -2058,7 +2058,8 @@ fn trace_links(
         if let Some(t) = first {
             restarted.push((link.sole(), t));
         }
-        if n == 1 {
+        // a closed edge has no end whose faces cut it (row PF8638)
+        if n == 1 && !ring(ask.joins) {
             lone_off = middle_off.map(|f| (link.sole(), f));
         }
         if let Some(k) = kept.get_mut(k) {
@@ -3512,6 +3513,10 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             (ask.cornered || off_past_an_end(ask, *face, budget)?)
                 && !middle_on_boundary(ask, *face, budget)?
         }
+        // row PF8638: so too a closed edge alone, its middle's foot off over a smooth edge
+        Err(TraceError::StartsOutside { face, .. }) if n == 1 && ring(ask.joins) => {
+            off_over_smooth(ask, *face, budget)?
+        }
         _ => false,
     };
     match middle {
@@ -4349,17 +4354,7 @@ fn off_past_an_end(
     face: FaceId,
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
-    let contact = match ask.run::<AtFirst>(None, [None; 2], budget) {
-        Ok(Some(c)) => c,
-        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-        Ok(None) | Err(_) => return Ok(false),
-    };
-    let Some(foot) = contact
-        .faces
-        .iter()
-        .position(|f| *f == face)
-        .and_then(|k| contact.station.feet().get(k).copied())
-    else {
+    let Some(foot) = middle_foot(ask, face, budget)? else {
         return Ok(false);
     };
     let Some(edge) = ask.body.edge(ask.e) else {
@@ -4452,20 +4447,59 @@ fn middle_on_boundary(
     face: FaceId,
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
-    let contact = match ask.run::<AtFirst>(None, [None; 2], budget) {
-        Ok(Some(c)) => c,
-        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-        Ok(None) | Err(_) => return Ok(false),
-    };
-    let Some(foot) = contact
-        .faces
-        .iter()
-        .position(|f| *f == face)
-        .and_then(|k| contact.station.feet().get(k).copied())
-    else {
+    let Some(foot) = middle_foot(ask, face, budget)? else {
         return Ok(false);
     };
     foot_on_boundary(ask.body, face, foot, ask.tol, budget, ask.stop)
+}
+
+/// The foot on `face` of `ask`'s first station at its middle; `None` where that station does
+/// not solve.
+fn middle_foot(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<Option<Point3>, TraceError> {
+    let contact = match ask.run::<AtFirst>(None, [None; 2], budget) {
+        Ok(Some(c)) => c,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    Ok(contact
+        .faces
+        .iter()
+        .position(|f| *f == face)
+        .and_then(|k| contact.station.feet().get(k).copied()))
+}
+
+/// Whether a link joins itself: a chain of one closed edge, its two joins one vertex.
+fn ring(joins: [Option<VertexId>; 2]) -> bool {
+    matches!(joins, [Some(a), Some(b)] if a == b)
+}
+
+/// Row `PF8638`: whether the foot on `face` of the first station at the middle of `ask`'s edge,
+/// told outside the face ([`TraceError::StartsOutside`]), is off it past a smooth edge, the
+/// face's edge nearest the foot. The ball rolls over that edge part way round a closed edge (a
+/// bore's rim whose blend reaches over an earlier round of the block's edge on one side), so the
+/// run starts where its feet are on their faces ([`lone_starts`]) and its rails' crossings of
+/// that edge are rolled over, wherever the closed edge's own vertex lies (the pin traces the
+/// whole ring and splits it at those crossings, `Recovery::segments`).
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`], and an edge of the face not read.
+fn off_over_smooth(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    let Some(foot) = middle_foot(ask, face, budget)? else {
+        return Ok(false);
+    };
+    match edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)? {
+        Some(x) if x != ask.e => crate::chain::smooth_seam(ask.body, x, budget, ask.stop),
+        _ => Ok(false),
+    }
 }
 
 /// Whether a link is a chain of one open edge (row `PF2602`): no join at either end.
@@ -4917,6 +4951,11 @@ struct Tracer<'a> {
     /// on over to the crossing the trace is sized for there (row PF1992,
     /// [`room::flat_past`]), in place of the pin's half domain; `None` keeps the pin's.
     flat_past: [[Option<[[f64; 2]; 2]>; 2]; 2],
+    /// Row `PF8638`: the rail rolled on of a piece round a closed edge, where the piece is one.
+    /// Its limit is the edge's own start, a whole turn on, so where that rail leaves its face
+    /// the piece ends ([`Self::ends_off`]): a rolled-on rail carried on round the turn stands on
+    /// the bare surface, and turns back on it (a cylinder at the height of its axis).
+    ring_rail: Option<usize>,
     /// The planned end of a run on past a net's open end (row PF1992, [`room::EndCut`]): the
     /// march ends at its first knot whose section lies wholly past the end faces' planes
     /// (scx's own design, [`room::EndCut`]: the pin plans such an end only with one transfer).
@@ -6849,6 +6888,7 @@ fn run<R: Reach>(
         proofs: rims.proofs(),
         grown: None,
         flat_past: [[None; 2]; 2],
+        ring_rail: None,
         planned: None,
         creased: None,
     };
@@ -13844,6 +13884,13 @@ impl<'a> Tracer<'a> {
                 .is_some_and(scx_surface::blend::RolledOff::throughout)
     }
 
+    /// Whether a piece ends where its rail `j` leaves its face, the roll-on past that exit
+    /// carrying the other rail on: a rail measured over the face it rolled off
+    /// ([`Self::led_off`]), or one rolled on round a closed edge (row `PF8638`).
+    fn ends_off(&self, j: usize) -> bool {
+        self.led_off(j) || self.ring_rail == Some(j)
+    }
+
     /// The blend a march reads its chords on ([`Tracer::chords_clear`]): the whole supports.
     /// `None` where it reads none: no chord can meet its faces ([`Blend::held_along`]), or this
     /// is a roll-on piece, whose chords its caller reads, which knows the face rolled off.
@@ -14712,8 +14759,9 @@ impl<'a> Tracer<'a> {
                 // row PF5212: a rail measured over the face it rolled off (a roll-on piece of a
                 // chamfer held from the edge) has no section past its exit: the leg ends there,
                 // as the pin splits its trace at each tangent crossing and retraces the part
-                // past it (`ProcessRollOver`), but at a free end, which has no such part
-                if here.led_off(j) && !here.free_end {
+                // past it (`ProcessRollOver`), but at a free end, which has no such part. So does a
+                // piece round a closed edge (row PF8638)
+                if here.ends_off(j) && !here.free_end {
                     open = [false, false];
                 }
                 leg.spans.push(cut);
@@ -17286,6 +17334,7 @@ mod tests {
                 proofs: Proofs::Sample,
                 grown: None,
                 flat_past: [[None; 2]; 2],
+                ring_rail: None,
                 planned: None,
                 far_edge: [None; 2],
                 free_end: false,
@@ -18678,6 +18727,7 @@ mod tests {
             proofs: Proofs::Prove,
             grown: None,
             flat_past: [[None; 2]; 2],
+            ring_rail: None,
             planned: None,
             far_edge: [None; 2],
             free_end: false,
@@ -20340,6 +20390,7 @@ mod tests {
             proofs: Proofs::Prove,
             grown: None,
             flat_past: [[None; 2]; 2],
+            ring_rail: None,
             planned: None,
             far_edge: [None; 2],
             free_end: false,
