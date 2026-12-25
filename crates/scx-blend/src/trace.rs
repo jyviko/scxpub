@@ -6688,10 +6688,16 @@ fn run<R: Reach>(
     // half of a wall's U-shaped edge, split at a seam, stopped a hair past its open end)
     let low = spine.jet::<1>(ta, Approach::Above);
     let high = spine.jet::<1>(tb, Approach::Below);
+    let gap = crate::runout::open_turn(body, e, joins, [ta, tb]);
     let closing = if joins.iter().any(Option::is_some) {
         None
     } else {
+        // On a short arc the departing tangents diverge. Without a meeting
+        // to bound the trace it can find the side edge on another turn.
+        // Only then split the remaining turn between the ends. Where the
+        // tangents meet, keep the reach up to their crossing.
         closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * d_hi)
+            .or_else(|| gap.map(|angle| 0.5 * angle))
     };
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
@@ -6787,11 +6793,7 @@ fn run<R: Reach>(
     // run on past an open end (row `PT10b`), no further than an arc's closing extension,
     // or than the turn an open arc leaves where the runs at its two ends share it (row
     // `PF2593`, [`crate::runout::share_turn`])
-    let shared = crate::runout::turn_shared(
-        crate::runout::open_turn(body, e, joins, [ta, tb]),
-        [ta, tb],
-        on,
-    );
+    let shared = crate::runout::turn_shared(gap, [ta, tb], on);
     for (((l, c), o), (t, dir)) in lims
         .iter_mut()
         .zip(&mut caps)
