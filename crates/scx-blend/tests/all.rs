@@ -488,6 +488,7 @@ mod sharp_lip_chamfer;
 mod sharp_spiral_chamfer;
 mod sheet_l_fit;
 mod sheet_tube;
+mod shelf_smooth;
 mod short_edge_mitre;
 mod short_end;
 mod shoulder_onto_torus;

@@ -161557,3 +161557,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8876 as built (2026-12-25)
+
+A round or a chamfer as wide as a column's side, beside a shelf that slopes and runs on into a tangent
+arc, stopped on the slope's plane carried on, with a clean check and nothing said. Slope 0.5, arc r 18
+from y 9: round 10 took 560.4721765 for 565.469856, chamfer 10 1333.3333333 for 1361.036219. Round 42
+did the same. The pin refuses every size asked there (8 to 10).
+
+- **Cause.** Not the end, but the reading before the march whether the blend takes the side whole
+  (`trace/rest.rs`, `used_up`, row PF6353). It holds each curved edge of the side to the strip between the
+  edge and the rail by a box of the curve. An arc's box is made of a cosine and a sine over one angle, each at
+  its worst: exact where the arc's own frame stands square to the side, too wide where it leans, as an arc's
+  does that starts on a slope. The box reached past the rail, the side was read as not taken whole, and the
+  blend rolled over onto the front as one wider than the side does, ending on the first shelf face's plane.
+- **Fix.** `lies_within`: a circle's and an ellipse's extent in closed form, enclosed
+  (`scx_curve::circle_gap::conic_range`): the centre's and the axes' terms are exact, so nothing is lost
+  where a radius and a centre cancel, and the roundings left are in the interval. The strip's own slack is not
+  spent on them, but for the few roundings of a stored place it already had: a chamfer that leaves exactly
+  the resolution of its face is still told by those (`sc_d4_blend`). A turning
+  point beside an end is held where the slope there is not told from zero. Any other curve is halved
+  until each piece, by its box and by its middle and slope, lies within or a point is proved outside. Where
+  neither is proved the size is refused by name (`Undecided`), no longer read as past the side. A conic with a term or its
+  square past the doubles (a radius of 1e155) has no closed form and is halved as well.
+- **Not changed.** Past the side's width the blend ends on the shelf's plane carried on (PF6353's ruling), and
+  so it does where the shelf ends in a crease.
+- Tests: `tests/shelf_smooth.rs`, volumes by quadrature; `rest::tests` (the leaning arc, an arc of
+  radius 2^36 whose middle rounds into the strip, a curve along the strip's end), `circle_gap`'s enclosed range.
