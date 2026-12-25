@@ -713,6 +713,12 @@ fn search(
     };
     let span = reached - tv;
     let back = tv - span;
+    let branch = match branch {
+        Some(Meets::At(b)) => Some(b),
+        // no crossing of that end's is there to find, whatever else a scan met
+        Some(Meets::Misses { .. }) => return Err(Missed::NoCrossing),
+        None => None,
+    };
     if let Some(b) = branch {
         // as far out as the scan below looks, of a trace that stopped short of the vertex too
         let out = if (reached - inner).abs() >= (back - inner).abs() {
@@ -887,7 +893,8 @@ fn crossing_owing(
             exit.at()
         } else {
             let fs = continued(body, f, net.written, budget, stop)?;
-            on_surface(s, &fs, [start, reached], budget, stop)?
+            let deep = body.resolution().approx().mm();
+            dips_through(s, &fs, [start, reached], deep, budget, stop)?
         };
         let q = s.surface().point(s.rail().point(t));
         // within the round's section there of the vertex: the rails' chord at the vertex
@@ -1637,6 +1644,50 @@ fn on_surface(
     Err(Missed::NoCrossing)
 }
 
+/// [`on_surface`], and where it finds no crossing, the first of two within one step of its scan
+/// (row `PF7884`: a chamfer past a split support that all but grazes the end). The side is read where
+/// the rail comes nearest to `fs` beside the scan's least sample ([`least`]); a dip through `fs` by
+/// more than `deep` is a crossing, one within it a graze, which ends nothing.
+///
+/// For the leaves and the ends of [`crate::plan`]'s split support alone: the other searches take a
+/// rail that starts on `fs` and stays by it for no crossing, and choose their end by that.
+fn dips_through(
+    s: &Support,
+    fs: &Surface,
+    [a, b]: [f64; 2],
+    deep: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Missed> {
+    match on_surface(s, fs, [a, b], budget, stop) {
+        Err(Missed::NoCrossing) => {}
+        found => return found,
+    }
+    let side = |t: f64, budget: &mut Budget| side_of_surface(s, fs, t, budget, stop);
+    let at = |i: usize| a + (b - a) * (i as f64 / SCAN as f64);
+    let first = side(a, budget)?.ok_or(Missed::NoCrossing)?;
+    let mut nearest = (0, first.abs());
+    for i in 1..=SCAN {
+        let g = side(at(i), budget)?.ok_or(Missed::NoCrossing)?.abs();
+        if g < nearest.1 {
+            nearest = (i, g);
+        }
+    }
+    let positive = first > 0.0;
+    let from = at(nearest.0.saturating_sub(1));
+    let t = least(
+        [from, at((nearest.0 + 1).min(SCAN))],
+        positive,
+        side,
+        budget,
+    )?;
+    let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+    if (g > 0.0) == positive || g.abs() <= deep {
+        return Err(Missed::NoCrossing);
+    }
+    bisect(positive, [from, t], side, budget)
+}
+
 /// Whether rail `k` of `run` crosses end face `f`'s surface, continued past the face, over
 /// `[a, b]` of its trace: the pin's search for the rail's end on that surface
 /// (`rail_crossing_nearest`), whose failure is the corner's vertices failing.
@@ -1679,6 +1730,34 @@ pub(crate) fn end_surface_crossing(
     }
 }
 
+/// [`end_surface_crossing`] by [`dips_through`]: a dip through the surface within one step of the
+/// scan is a crossing too.
+pub(crate) fn end_surface_dip(
+    run: &Run,
+    k: usize,
+    body: &Brep,
+    f: FaceId,
+    span: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(None);
+    };
+    let written = run.end_sheet(usize::from(span[0] < span[1]));
+    let fs = match continued(body, f, written, budget, stop) {
+        Ok(fs) => fs,
+        Err(m @ (Missed::Exhausted(_) | Missed::Stopped)) => return Err(m),
+        Err(_) => return Ok(None),
+    };
+    let deep = body.resolution().approx().mm();
+    match dips_through(s, &fs, span, deep, budget, stop) {
+        Ok(t) => Ok(Some(t)),
+        Err(Missed::NoCrossing) => Ok(None),
+        Err(m) => Err(m),
+    }
+}
+
 /// Where rail `k` of `run` crosses end face `f`'s surface, continued past the face, nearest
 /// `vertex` over the span of its trace (row `PF6777`; the pin's `rail_crossing_nearest`); `None`
 /// where it does not.
@@ -1704,8 +1783,8 @@ pub(crate) fn end_surface_nearest(
 
 /// Row `PF7421` (the pin's #34329): where leave `l` of `run`, at its end vertex `v`, crosses the
 /// far side of a cylinder whose arc turned back ([`near_branch`]), the run-out the rail has
-/// instead, as the side edge that turned back, whose end is carried on past the vertex; `None` for
-/// any other leave.
+/// instead, as the end face and the side edge that turned back, whose end is carried on past the
+/// vertex; `None` for any other leave.
 ///
 /// The end face's edge on the rail's support leaves `v` away from the rail (the plate whose left
 /// side is an arc of more than half a turn, its bottom edge blended), so the rail met on that edge
@@ -1717,6 +1796,10 @@ pub(crate) fn end_surface_nearest(
 /// shorter than the cylinder is wide), the end is refused by name ([`crate::GeomError::RunOut`]),
 /// not cut behind the lobe.
 ///
+/// A leave past the chord's middle onto any other face is the same (row `PF7728`): a rail that
+/// passes the lobe without meeting the arc leaves the support over whatever lies beyond it (the
+/// tilted nose's, over the block's bottom), and is behind the end all the same.
+///
 /// # Errors
 ///
 /// The budget's and the stop's: nothing else leaves the question open.
@@ -1727,8 +1810,11 @@ pub(crate) fn turned_away(
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<EdgeId>, Halt> {
-    let (f, k) = (l.onto(), l.rail());
+) -> Result<Option<(FaceId, EdgeId)>, Halt> {
+    let k = l.rail();
+    let Some(f) = runs_out_onto(body, v, run.sole(), &run.faces()) else {
+        return Ok(None);
+    };
     let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.sole()).map(scx_brep::Edge::shape)
     else {
         return Ok(None);
@@ -1750,12 +1836,36 @@ pub(crate) fn turned_away(
     let Some((side, _)) = support_edge(body, v, run.sole(), support) else {
         return Ok(None);
     };
-    let Some(branch) = near_branch(body, run, (k, f), (side, v), t_v, budget, stop)? else {
-        return Ok(None);
-    };
+    let at = s.surface().point(s.rail().point(inside));
     // a leave on the near side itself: the trimmed face is there, and is the end as it stands
-    let near = branch.is_near(s.surface().point(s.rail().point(inside)));
-    Ok((!near).then_some(side))
+    let near = match near_branch(body, run, (k, f), (side, v), t_v, budget, stop)? {
+        Some(Meets::At(branch)) => branch.is_near(at),
+        Some(Meets::Misses {
+            vertex,
+            way,
+            middle,
+        }) => {
+            let at = (at - vertex).dot(way);
+            at.abs() < middle.abs() || at * middle < 0.0
+        }
+        None => return Ok(None),
+    };
+    Ok((!near).then_some((f, side)))
+}
+
+/// How the rail of [`near_branch`]'s family meets the end's cylinder.
+#[derive(Debug, Clone, Copy)]
+enum Meets {
+    /// It passes through it.
+    At(Branch),
+    /// It does not, or the body's accuracy does not tell: the blend is wider there than the
+    /// cylinder reaches, and nothing carried on from the vertex ends it (row `PF7728`). Where the
+    /// rail passes nearest the cylinder's axis, along `way` from `vertex`.
+    Misses {
+        vertex: Point3,
+        way: Vec3,
+        middle: f64,
+    },
 }
 
 /// The two points where a straight rail meets the cylinder an end face carries on
@@ -1827,8 +1937,10 @@ impl Branch {
 /// convex, so if the first and the last of these lines pass through it, all between do, and none
 /// touches the cylinder: each meets it once going in and once coming out, and the two
 /// never change places. The vertex is one of the two on the first line, so the end is the same one
-/// on the last. Both lines are held to pass through the cylinder thinner by the body's accuracy, so
-/// neither the net's deviation nor the vertex's place can change which one it is. For another
+/// on the last. The first line is held to pass through the cylinder thinner by the body's accuracy,
+/// and for a net the last too, so neither the net's deviation nor the vertex's place can change which
+/// one it is. Where the first
+/// does and the last does not, the end is refused by name ([`Meets::Misses`]). For another
 /// surface, a spline that bends back say, no such order holds.
 ///
 /// perf: closed form on analytic faces; a net costs a recognition for each of the three faces.
@@ -1840,7 +1952,7 @@ fn near_branch(
     t_v: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Branch>, Halt> {
+) -> Result<Option<Meets>, Halt> {
     let sole = run.sole();
     // topology and the kinds first
     if end_at(body, sole, v).is_none()
@@ -1913,25 +2025,36 @@ fn near_branch(
     };
     let r = c.radius().mm();
     let off = across(vertex.point() - o).length() - r;
-    let (Some((mid, _)), Some(_), Some((m, half))) = (
-        chord(vertex.point(), r - slack),
-        chord(beside, r - slack),
-        chord(beside, r),
-    ) else {
+    let Some((mid, _)) = chord(vertex.point(), r - slack) else {
         return Ok(None);
     };
     if off.is_nan() || off.abs() > slack || mid == 0.0 {
         return Ok(None);
     }
+    // the rail's own line meets the end face's own cylinder or does not; a net is told from it only
+    // as near as it is proved (a chamfer 1e-5 short of the limit builds on the cylinder itself)
+    let own = body
+        .face(f)
+        .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)));
+    let thinner = if own { 0.0 } else { slack };
+    let (Some(_), Some((m, half))) = (chord(beside, r - thinner), chord(beside, r)) else {
+        // `a > 0`: the vertex's own line, along the same way, passes through
+        let middle = (beside - vertex.point()).dot(way) - across(beside - o).dot(u) / a;
+        return Ok(Some(Meets::Misses {
+            vertex: vertex.point(),
+            way,
+            middle,
+        }));
+    };
     // the vertex is where its line comes out (its middle behind it) or goes in
     let out = if mid < 0.0 { half } else { -half };
     let from = (beside - vertex.point()).dot(way);
-    Ok(Some(Branch {
+    Ok(Some(Meets::At(Branch {
         vertex: vertex.point(),
         way,
         near: from + m + out,
         far: from + m - out,
-    }))
+    })))
 }
 
 /// The end of a rail `s` (on face `support`) that runs past the vertex `v` along its edge on

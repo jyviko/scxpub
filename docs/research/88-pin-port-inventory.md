@@ -154578,8 +154578,14 @@ shared side any more (no span lies in a strip), so none of the above applies. Un
   (PF3343 names a size only where it builds). 0.5, whose rail touches the top line, is refused.
   The pin (bce254529d) builds 0.49 too, 5.297487839 added in both, and names the same 0.49000000000062294 for a round of 2.
 - Open, as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square,
-  as the pin's does below 10 degrees (PF7778, a choice of shape);
-  a chamfer of 9 on the nose tilted 5 degrees is wrong: its rail passes the nose and leaves over the block's bottom (PF7728).
+  as the pin's does below 10 degrees (PF7778, a choice of shape).
+- PF7728 (2026-12-24): a chamfer of 9 above the nose tilted 5 degrees took 3430.192 for 828.114, with a clean check: its rail passes the nose without
+  meeting the arc and leaves the support over the block's bottom, and that leave was taken as the end. `turned_away` now asks the corner's own end
+  face (`runs_out_onto`), not the face the leave goes onto: in `near_branch`'s family a leave past the chord's middle is behind the end whatever lies
+  there, and the rail ends at its near crossing. Sizes 3, 5, 6, 7, 9 and 9.9 are held to the integral, Prove and Sample.
+  A blend wider than the cylinder reaches behind the side (past 10.91 there) has no end carried on from the corner: refused, with the size
+  that fits (`Meets::Misses`), as the pin refuses 11 and 12 ("no room"); it was cut through to the bottom, 4511.67 taken at 11. Swept: tilts -10 to 10
+  by 1, sizes 1 to 12, chamfers and followed rounds, both modes: none that main builds right is lost.
 - Open, refused as on main: a net whose end is run past its first arc where the trace does not reach the far side (`past_last_arc` is not asked).
 - Open: the NURBS twin from 7 up is refused as on main (BL7n); two blends of 5 each on this plate, which touch in a line, are refused (the
   pin refuses too, "no room").
@@ -163969,7 +163975,22 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
 - Where the split support stands on a log that sticks out under it, so the log is there under the whole round, the round lands on the log
   under either choice (`a_split_support_on_a_log_that_sticks_out_ends_on_the_log`).
 - `Follow` on the first body at 9 and 16 was a wrong body on main (394.231910 and 1245.967519 removed: a flat end through the vertex). It is
-  refused by name now (`free_cap::follows_past_split`); solidcore builds both (378.161019, 1171.188883). Building it is row PF7673.
+  refused by name in that landing (`free_cap::follows_past_split`); rows PF7673 and PF7884 below build it.
+- PF7673, PF7884 (2026-12-25): on that body (nets, then joined) a chamfer of 9 took 848.371365, a flat end on the log's tangent plane, and a round
+  that follows was refused from 6 up; both were right to 5. The rail on the block's end runs on beside the log's end face, and from 6 up its
+  trace got as far as the block's lower edge and left there onto the log's disc; that leave made the end a crowded one. The end is the log's
+  surface, which the rail crosses first: `plan::past_split` lets such a leave go wherever the support is split at the vertex
+  (`free_cap::ledge_sides`), the end face is curved and falls behind the wall (`falls_behind`; a flat end beside a short edge or a notch keeps
+  the end it had) and a crossing is detected before it, and the rail runs out as at the small sizes. Detected is a change of side
+  between two of 32 steps from the edge's middle to the leave, else at the rail's nearest approach beside the least of them
+  (`runout::end_surface_dip`): a chamfer of 29.99 on a wider block all but grazes the log, and the steps alone missed it (7603.489651, a flat end,
+  for 9615.476389; t2 1283Q). A point not read leaves the leave in place. A chamfer at a split support is classed `Ledge::Follows`, so no flat
+  cap closes it if no crossing is found (31 there, refused), but for a nose square to the edge at the vertex (to rounding, as the ledge asks it), whose flat end is its own. Chamfers of 3, 9 and 16 take 99.705681, 866.708520 and 2680.175275,
+  rounds that follow 43.110723, 378.161019 and 1171.188883: the integrals, and the pin's figures on the solids.
+- PF8272 (2026-12-25): a curved spoke's chords (`Bow::along`) and an edge's hull (`curve_hull`) are enclosed from the curve's own weighted points and
+  knots too (`hull_points`), not read off the curve cut to the piece. A spoke along a circle or another conic is read as it stands
+  (`conic_chord`): its ends enclosed, its stray from the chord by its second derivative. Written as a spline first, a circle of radius 2^40
+  beside the origin lost 3.05e-5 mm at its end with no word of it (t2 1283Q).
 - The wall's edge may be a curve that stays in the tangent plane (row PF7662's plate), under either choice: `Tangent` ends on the flat, `Follow` on
   the lower round carried on. `free_cap::stays_on` encloses each piece's height over that plane from the curve's own weighted points and
   knots. A curve cut to the piece first can lose the terms of its greatest weights, and was certified without them (t2 1252Z).

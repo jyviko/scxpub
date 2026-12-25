@@ -1215,7 +1215,7 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 /// cap's spoke runs across the support itself, and [`proved`] asks the continuation like any
 /// face. An end face whose wall is the split one is no such end: the ledge's line would lie on
 /// the continuation, where the round's rail does not run.
-fn ledge_sides(
+pub(crate) fn ledge_sides(
     body: &Brep,
     v: VertexId,
     e: EdgeId,
@@ -1265,13 +1265,57 @@ fn ledge_sides(
     Ok(None)
 }
 
+/// Whether the end face of a ledge past a split support ([`ledge_sides`]) falls behind the wall, the
+/// support that is whole: its edge on the split one's continuation leaves the vertex to the wall's
+/// open side, so none of the face is under the blend ([`tangent_class`] asks the same). It meets the
+/// wall and the continuation sharply: one that goes on smoothly from either (a raised cone over the
+/// cone that carries the support on, the lab's `tapered_stadium`) is no end of the rail.
+pub(crate) fn falls_behind(
+    body: &Brep,
+    v: VertexId,
+    others: &[EdgeId],
+    (end, sides): (FaceId, [Side; 2]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let whole = |s: &Side| s.on == s.support;
+    let (Some(wall), Some(split)) = (
+        sides.iter().find(|s| whole(s)),
+        sides.iter().find(|s| !whole(s)),
+    ) else {
+        return Ok(false);
+    };
+    let trace = others.iter().copied().find(|&y| {
+        body.edge(y).is_some_and(|g| {
+            g.fins().any(|f| f.face == split.on) && g.fins().any(|f| f.face == end)
+        })
+    });
+    let Some(out) = trace.and_then(|y| leaving(body, y, v)) else {
+        return Ok(false);
+    };
+    let Some(open) = tangent_outward_by(body, wall.on, v, None, budget, stop)? else {
+        return Ok(false);
+    };
+    if out.dot(open) <= ALONG {
+        return Ok(false);
+    }
+    let (Some(n), Some(next)) = (
+        tangent_outward_by(body, end, v, None, budget, stop)?,
+        tangent_outward_by(body, split.on, v, None, budget, stop)?,
+    ) else {
+        return Ok(false);
+    };
+    let sharp = |m: Vec3| n.cross(m).length() > corner::PIN_TANGENCY_SIN;
+    Ok(sharp(open) && sharp(next))
+}
+
 /// One side of a ledge's end ([`ledge_sides`]).
 #[derive(Debug, Clone, Copy)]
-struct Side {
+pub(crate) struct Side {
     /// The round's support.
-    support: FaceId,
+    pub(crate) support: FaceId,
     /// The face that meets the end face at the vertex: the support, or the face that carries it on.
-    on: FaceId,
+    pub(crate) on: FaceId,
 }
 
 /// The face, none of `on`, that the two edges `others` both bound, each beside another of `on`.
@@ -1457,7 +1501,8 @@ pub(crate) enum Ledge {
     /// where `P` leans off the plane square to it: no cap is built on such a plane yet.
     Turns,
     /// The end is of the class at a vertex where a support is split ([`ledge_sides`]), and the round
-    /// was asked to follow `F` ([`follows_past_split`]).
+    /// was asked to follow `F`, or the blend is a chamfer, which always does
+    /// ([`follows_past_split`]).
     Follows,
     /// The end's topology is of the class, but the reads of `F` neither prove nor rule out
     /// its geometry (an inversion not found, a cone not proved within the pieces' limit, or no
@@ -1566,8 +1611,9 @@ fn tangent_class(
     }
     let out = -leave;
     // a chamfer's class is the level one alone (row PF6133), under either choice: that choice is a
-    // round's (Brett D120). Any other chamfer ends on `F` carried on, as solidcore's does
-    // (nor does it end so where a support is split at the vertex, row PF7373)
+    // round's (Brett D120). Any other chamfer ends on `F` carried on, as solidcore's does; where a
+    // support is split at the vertex that is said ([`Ledge::Follows`]), so that no flat cap closes
+    // the crowded end in its place (row PF7884)
     let chamfer = plan.chamfered(e);
     let is_level = |y: EdgeId| {
         body.edge(y).is_some_and(|g| {
@@ -1576,9 +1622,21 @@ fn tangent_class(
                 && leaving(body, y, v).is_some_and(|d| d.dot(out).abs() <= corner::FLUSH)
         })
     };
-    if chamfer && (sides.iter().any(|s| s.on != s.support) || !others.iter().any(|&y| is_level(y)))
-    {
+    let level = others.iter().any(|&y| is_level(y));
+    let split = sides.iter().any(|s| s.on != s.support);
+    if chamfer && !split && !level {
         return Ok(Ledge::Not);
+    }
+    // past a split support the flat end stands only on a level nose, `F` itself square to the edge
+    // at the vertex as [`class_along`] asks it: a log's side edge is level too, and its flat end was
+    // a wrong one however near to square the log meets the wall (t2 1283Q, 1288V)
+    if chamfer && split && level {
+        let Some(n) = tangent_outward_by(body, end, v, None, budget, stop)? else {
+            return Ok(Ledge::Open(end));
+        };
+        if n.cross(out).length() <= corner::FLUSH {
+            return Ok(Ledge::Not);
+        }
     }
     // the wall `W`: the support past which `F` lies, on its open side. The other support's edge on
     // `F` runs away there from the round's side of `W`, and so `F` ends at `W` and none of it is
@@ -1610,6 +1668,9 @@ fn tangent_class(
         };
         if junction == trace || leaving(body, trace, v).is_none_or(|d| d.dot(open) <= ALONG) {
             continue;
+        }
+        if chamfer && split {
+            return Ok(Ledge::Follows);
         }
         // a chamfer's side edge leaves the vertex square to the edge
         let side = (junction, open, !chamfer || is_level(junction));
@@ -2089,14 +2150,8 @@ fn stays_on(
         _ => None,
     };
     let held = net.map(|n| weighted_about(n, r.o));
-    // a net's pieces are each of one knot span
-    let mut ends = vec![over.min()];
-    let inside = net.map(NurbsCurve::knots).into_iter().flatten().copied();
-    ends.extend(inside.filter(|&k| over.min() < k && k < over.max()));
-    ends.dedup();
-    ends.push(over.max());
-    let mut stack: Vec<(f64, f64, usize)> = (ends.iter().zip(ends.iter().skip(1)))
-        .map(|(&a, &b)| (a, b, 0))
+    let mut stack: Vec<(f64, f64, usize)> = (spans(net, over).into_iter())
+        .map(|[a, b]| (a, b, 0))
         .collect();
     let mut open = false;
     let mut read = 0_usize;
@@ -2132,6 +2187,18 @@ fn stays_on(
         }
     }
     Ok(if open { Reading::Open } else { Reading::Holds })
+}
+
+/// `over` cut at the knots of `net` inside it, in order: each piece lies in one knot span.
+fn spans(net: Option<&NurbsCurve<3>>, over: Extent1d) -> Vec<[f64; 2]> {
+    let mut ends = vec![over.min()];
+    let inside = net.map(NurbsCurve::knots).into_iter().flatten().copied();
+    ends.extend(inside.filter(|&k| over.min() < k && k < over.max()));
+    ends.dedup();
+    ends.push(over.max());
+    (ends.iter().zip(ends.iter().skip(1)))
+        .map(|(&a, &b)| [a, b])
+        .collect()
 }
 
 /// Where a piece of a side edge lies, enclosed for [`stays_on`]: a box of it, and its height over
@@ -3448,7 +3515,7 @@ impl Across {
             .fold(0.0, f64::max);
         let chord = ends.map(scx_brep::Vertex::point);
         let room = Ivl::from(self.reach) + Ivl::from(own) + by(u.bound(), 0.0);
-        let parted = |held: &[Point3], m: Vec3| {
+        let parted = |held: &[Point3], err: f64, m: Vec3| {
             let Some(&o) = self.points.first() else {
                 return false;
             };
@@ -3459,13 +3526,13 @@ impl Across {
                         (lo.min(x.lo), hi.max(x.hi))
                     })
             };
-            // the points' own rounding (a curve's cut to its piece), and the direction's length's
+            // the points' own rounding, and the direction's length's
             let size = held
                 .iter()
                 .chain(&self.points)
                 .map(|q| q.to_vec().length())
                 .fold(0.0, f64::max);
-            let room = (room + Ivl::from(gamma(POINT_ROUNDING) * size)).hi;
+            let room = (room + Ivl::from(err) + Ivl::from(gamma(POINT_ROUNDING) * size)).hi;
             let ((a, b), (x, y)) = (span(&self.points), span(held));
             (Ivl::from(x) - Ivl::from(b)).lo > room || (Ivl::from(a) - Ivl::from(y)).lo > room
         };
@@ -3483,13 +3550,14 @@ impl Across {
             Vec3::new(0.0, 0.0, 1.0),
         ];
         if let Some(held) = boxed.map(with_ends)
-            && axes.into_iter().any(|m| parted(&held, m))
+            && axes.into_iter().any(|m| parted(&held, 0.0, m))
         {
             return true;
         }
-        let (Some(n), Some(held)) = (self.normal, curve_hull(g).map(with_ends)) else {
+        let (Some(n), Some((held, err))) = (self.normal, curve_hull(g)) else {
             return false;
         };
+        let held = with_ends(held);
         let spoke = [self.points.first(), self.points.last()].map(Option::<&Point3>::copied);
         let [Some(a), Some(b)] = spoke else {
             return false;
@@ -3497,44 +3565,69 @@ impl Across {
         [[a, b], chord].into_iter().any(|[a, b]| {
             n.cross(b - a)
                 .normalized()
-                .is_some_and(|m| parted(&held, m.as_vec()))
+                .is_some_and(|m| parted(&held, err, m.as_vec()))
         })
     }
 }
 
-/// Operations, at the most, in a coordinate of a curve's point or of a control point of its piece
-/// ([`gamma`]): two cuts of a spline of degree under 32, each a few to a level, and the weights'
-/// quotient.
+/// Operations, at the most, in a coordinate of a line's point and in a unit direction's length
+/// ([`gamma`]). A spline's points and a spoke's conic are enclosed instead ([`hull_points`],
+/// [`conic_chord`]).
 const POINT_ROUNDING: usize = 512;
 
-/// Points whose hull holds the curve of edge `g` over its interval: a line's ends, a spline of
-/// positive weights' control points for that piece, else its box's corners. `None` for an edge
-/// with no curve or no box.
-fn curve_hull(g: scx_brep::Edge<'_>) -> Option<Vec<Point3>> {
+/// Points whose hull holds the curve of edge `g` over its interval but for the distance returned
+/// with them: a line's ends, a spline of positive weights' [`spline_hull`], else its box's
+/// corners. `None` for an edge with no curve or no box.
+fn curve_hull(g: scx_brep::Edge<'_>) -> Option<(Vec<Point3>, f64)> {
     let EdgeShape::Curve { curve, interval } = g.shape() else {
         return None;
     };
     match curve {
-        Curve::Line(_) => Some(
+        Curve::Line(_) => Some((
             [interval.min(), interval.max()]
                 .map(|t| curve.point(t))
                 .to_vec(),
-        ),
-        Curve::Nurbs(n) => control_hull(&n.trimmed(*interval).ok()?),
-        _ => Some(g.curve_box()?.corners().to_vec()),
+            0.0,
+        )),
+        Curve::Nurbs(n) => spline_hull(n, *interval),
+        _ => Some((g.curve_box()?.corners().to_vec(), 0.0)),
     }
 }
 
-/// The control points of a spline of positive weights, whose hull holds it.
-fn control_hull(n: &NurbsCurve<3>) -> Option<Vec<Point3>> {
-    n.weights()
-        .is_none_or(|w| w.iter().all(|&x| x > 0.0))
-        .then(|| {
-            n.points()
-                .iter()
-                .map(|p| Point3::new(p[0], p[1], p[2]))
-                .collect()
-        })
+/// Points whose hull holds `n` over `over` but for the distance returned with them
+/// ([`hull_points`], a knot span at a time). `None` where a weight is not proved positive.
+fn spline_hull(n: &NurbsCurve<3>, over: Extent1d) -> Option<(Vec<Point3>, f64)> {
+    let o = n.points().first().map(|&[x, y, z]| Point3::new(x, y, z))?;
+    let held = weighted_about(n, o);
+    let (mut points, mut err) = (Vec::new(), 0.0_f64);
+    for piece in spans(Some(n), over) {
+        for c in hull_points(n, &held, o, piece)? {
+            let q = middle(c);
+            err = err.max(off_segment(c, [q, q]));
+            points.push(q);
+        }
+    }
+    err.is_finite().then_some((points, err))
+}
+
+/// The points whose hull holds the piece of `n` over `[a, b]`, in one knot span, each enclosed,
+/// `points` the weighted control points of `n` about `o` ([`weighted_about`]).
+///
+/// They are the piece's Bernstein points from the curve's own points and knots
+/// ([`enclosed_piece`]), so nothing of the curve is lost beside a weight many powers of two greater,
+/// as a cut to `[a, b]` first can lose it ([`Piece::of_net`]). `None` where a weight is not proved
+/// positive: the hull holds nothing then.
+fn hull_points(
+    n: &NurbsCurve<3>,
+    points: &[[Ivl; 4]],
+    o: Point3,
+    [a, b]: [f64; 2],
+) -> Option<Vec<[Ivl; 3]>> {
+    let [ox, oy, oz] = o.to_array().map(Ivl::from);
+    enclosed_piece(n.knot_vector(), points, a, b)?
+        .into_iter()
+        .map(|[x, y, z, w]| (w.lo > 0.0).then(|| [x / w + ox, y / w + oy, z / w + oz]))
+        .collect()
 }
 
 /// A cap's spoke that runs along a curve (row `PF7662`): points on it from the vertex to the foot,
@@ -3550,48 +3643,101 @@ const CHORDS: usize = 4096;
 
 impl Bow {
     /// `curve` over `over` by chords it is proved to stray from by at most half of `tol`: a
-    /// piece of a spline of positive weights lies in the hull of its control points, so no
-    /// farther from its chord than the farthest of them, with the rounding of both. `None` where it is not proved so within
+    /// piece of a spline of positive weights lies in the hull of its Bernstein points, so no
+    /// farther from a chord than the farthest of them, each enclosed ([`hull_points`]); a line or
+    /// a conic is read as it stands ([`conic_chord`]). `None` where it is not proved so within
     /// [`CHORDS`] chords.
     fn along(curve: &Curve, over: Extent1d, tol: f64) -> Option<Self> {
-        // the curve's own points, its parameter apart: only where they lie is read
-        let whole = curve.nurbs_over(over).ok()?;
-        let over = whole.domain();
-        let mut stack = vec![(over.min(), over.max())];
+        let Curve::Nurbs(n) = curve else {
+            let whole = vec![[over.min(), over.max()]];
+            return Self::of_chords(whole, tol, |piece| conic_chord(curve, piece));
+        };
+        let o = n.points().first().map(|&[x, y, z]| Point3::new(x, y, z))?;
+        let held = weighted_about(n, o);
+        Self::of_chords(spans(Some(n.as_ref()), over), tol, |piece| {
+            let hull = hull_points(n, &held, o, piece)?;
+            let ends = [middle(*hull.first()?), middle(*hull.last()?)];
+            let off = hull.iter().map(|&c| off_segment(c, ends));
+            Some((ends, off.fold(0.0, f64::max)))
+        })
+    }
+
+    /// The chords of `pieces`, in order, each halved until `chord` reads its curve within half of
+    /// `tol` of the segment between the two points it gives. `None` where it reads none, or past
+    /// [`CHORDS`].
+    fn of_chords(
+        mut pieces: Vec<[f64; 2]>,
+        tol: f64,
+        chord: impl Fn([f64; 2]) -> Option<([Point3; 2], f64)>,
+    ) -> Option<Self> {
+        pieces.reverse();
         let (mut points, mut sag) = (Vec::new(), 0.0_f64);
-        while let Some((a, b)) = stack.pop() {
-            let held = control_hull(&whole.trimmed(Extent1d::new(a, b)?).ok()?)?;
-            let ends = [*held.first()?, *held.last()?];
-            let off = held
-                .iter()
-                .map(|&q| off_segment(q, ends) + gamma(POINT_ROUNDING) * q.to_vec().length())
-                .fold(0.0, f64::max);
+        while let Some([a, b]) = pieces.pop() {
+            let (ends, off) = chord([a, b])?;
             if off <= 0.5 * tol {
                 sag = sag.max(off);
                 points.extend(ends);
                 continue;
             }
             let m = a.midpoint(b);
-            if !(a < m && m < b) || points.len() / 2 + stack.len() >= CHORDS {
+            if !(a < m && m < b) || points.len() / 2 + pieces.len() >= CHORDS {
                 return None;
             }
-            stack.push((m, b));
-            stack.push((a, m));
+            pieces.push([m, b]);
+            pieces.push([a, m]);
         }
         Some(Self { points, sag })
     }
 }
 
-/// How far `q` lies from the segment between `ends`.
-fn off_segment(q: Point3, [a, b]: [Point3; 2]) -> f64 {
+/// The ends of a line's or a conic's piece over `[a, b]` and how far the piece can lie from the
+/// segment between them, at the most.
+///
+/// At the same share of the way the curve lies within `(b - a)^2 / 8` times its greatest second
+/// derivative of the chord of its own ends, and that chord within the ends' error of this one. All
+/// of it is enclosed from the curve itself: an end keeps the rounding of its separate terms however
+/// near they cancel (a circle of radius 2^40 beside the origin), which its form as a spline, rounded
+/// already, no longer shows (t2 1283Q).
+fn conic_chord(curve: &Curve, [a, b]: [f64; 2]) -> Option<([Point3; 2], f64)> {
+    let at = |t: f64| {
+        let p = curve.point_over(Ivl::from(t));
+        let held = [p.x, p.y, p.z];
+        let q = middle(held);
+        (q, off_segment(held, [q, q]))
+    };
+    let ((p, off_a), (q, off_b)) = (at(a), at(b));
+    let over = Ivl { lo: a, hi: b };
+    let bend = curve.jet_over::<Ivl, 2>(over, Approach::Above).d[1];
+    let bend = (bend.x.square() + bend.y.square() + bend.z.square()).sqrt();
+    let step = Ivl::from(b) - Ivl::from(a);
+    let sag = step.square() * bend / Ivl::from(8.0);
+    let off = (Ivl::from(off_a.max(off_b)) + sag).hi;
+    off.is_finite().then_some(([p, q], off))
+}
+
+/// The middle of a box.
+fn middle([x, y, z]: [Ivl; 3]) -> Point3 {
+    Point3::new(x.mid(), y.mid(), z.mid())
+}
+
+/// How far any point of the box `q` can lie from the segment between `ends`, at the most: from the
+/// segment's point nearest the middle of the box.
+fn off_segment(q: [Ivl; 3], [a, b]: [Point3; 2]) -> f64 {
     let d = b - a;
     let len2 = d.dot(d);
     let k = if len2 > 0.0 {
-        ((q - a).dot(d) / len2).clamp(0.0, 1.0)
+        ((middle(q) - a).dot(d) / len2).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    (q - (a + d * k)).length()
+    let off = |x: Ivl, a: f64, b: f64| {
+        let (a, b) = (Ivl::from(a), Ivl::from(b));
+        (x - (a + (b - a) * Ivl::from(k))).square()
+    };
+    let [x, y, z] = q;
+    (off(x, a.x, b.x) + off(y, a.y, b.y) + off(z, a.z, b.z))
+        .sqrt()
+        .hi
 }
 
 /// Each spoke's curve where it is no line: along its next edge, the edge's piece from the vertex
@@ -6895,6 +7041,65 @@ mod tests {
         assert_eq!(read(&curve(1.0, true), [-1.0, 0.0]), Reading::Fails);
         for over in [[last, 1.0], [0.0, 1.0], [-1.0, 1.0]] {
             assert_eq!(read(&curve(0.0, false), over), Reading::Holds, "{over:?}");
+        }
+    }
+
+    /// Row `PF8272`: the hull and the chords of that curve's piece hold the curve. The piece from the
+    /// last number below 1 starts at `(0.5, 0, 0.25)`; cut to the piece, the curve lost both of its
+    /// greater weights and was read as its end alone.
+    #[test]
+    fn a_curve_s_hull_and_chords_hold_it_beside_a_far_greater_weight() {
+        let points = vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        let weights = vec![fmath::powi(2.0, 108), fmath::powi(2.0, 54), 1.0];
+        let knots = vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+        let n = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let last = Extent1d::new(1.0_f64.next_down(), 1.0).unwrap();
+        let (hull, err) = spline_hull(&n, last).unwrap();
+        assert!(err < 1e-12, "{err}");
+        let start = Point3::new(0.5, 0.0, 0.25);
+        assert!(hull[0].distance(start) < 1e-12, "{hull:?}");
+        assert!(hull[2].distance(Point3::ORIGIN) < 1e-12, "{hull:?}");
+        // no chord holds it to a tolerance this fine, and no parameter lies between its ends
+        let curve = Curve::Nurbs(n.into());
+        assert!(Bow::along(&curve, last, 1e-6).is_none());
+        // to a coarse one, its chord starts where the piece does
+        let bow = Bow::along(&curve, last, 1.0).unwrap();
+        assert!(bow.points[0].distance(start) < 1e-12, "{bow:?}");
+        assert!(bow.sag > 0.1 && bow.sag <= 0.5, "{bow:?}");
+    }
+
+    /// Row `PF8272` (t2 1283Q): an arc of radius 2^40 beside the origin is read by chords only to a
+    /// tolerance its terms can hold. Its end, 8192 along, lies 3.05e-5 inside the tangent at its
+    /// start; the difference of two numbers near 2^40 loses that, and the arc was read as straight.
+    #[test]
+    fn a_great_circle_s_chords_carry_the_rounding_of_its_terms() {
+        let radius = fmath::powi(2.0, 40);
+        let turn = fmath::powi(2.0, -27);
+        let centre = scx_num::frame::Frame::new(
+            Point3::new(-radius, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let radius_mm = scx_num::units::Length::from_mm(radius);
+        let arc = Curve::Circle(scx_curve::Circle::new(centre, radius_mm, Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, turn).unwrap();
+        assert!(Bow::along(&arc, over, 5e-6).is_none());
+        // the true points, no term of them near the radius
+        let on = |t: f64| {
+            let half = fmath::sin(0.5 * t);
+            Point3::new(-2.0 * radius * half * half, radius * fmath::sin(t), 0.0)
+        };
+        let bow = Bow::along(&arc, over, 1.0).expect("chords");
+        assert!(bow.sag > 3e-5, "{bow:?}");
+        for i in 0..=64 {
+            let p = on(turn * f64::from(i) / 64.0);
+            let near = bow
+                .points
+                .chunks(2)
+                .any(|c| off_segment(p.to_array().map(Ivl::from), [c[0], c[1]]) <= bow.sag + 1e-9);
+            assert!(near, "{p:?} {bow:?}");
         }
     }
 

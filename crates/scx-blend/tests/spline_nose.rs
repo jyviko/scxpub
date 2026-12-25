@@ -1601,7 +1601,7 @@ fn a_followed_end_under_a_slanted_wall_is_said() {
 
 /// A block on a log with every face a net, stored so after they are joined or before: the round
 /// ends on the log's tangent plane at every size, as on the solids, or on the log where that is the pick
-/// (row PF7373). Joined before, the
+/// (rows PF7373, PF7673), and a chamfer on the log (row PF7884). Joined before, the
 /// log's face is part of a longer net; joined after, the block's end and the log's are two faces
 /// on one plane and the round ends where they part.
 #[test]
@@ -1650,13 +1650,14 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                 for (read, set) in [(true, Settings::new()), (false, twin_settings())] {
                     let out = round_edge(set, &b, e, r, law);
                     // refused by name, never a flat end or the other one: a wide round that
-                    // follows (row PF7673)
+                    // follows, on the body joined first
                     // at 16 on the joined body's nets the end's cut leaves a face whose loop is off its
                     // edge, and the draft is refused as no body
-                    if r > 3.0
+                    if faces == 6
+                        && r > 3.0
                         && law == SurfaceExtension::Follow
                         && matches!(&out, Err(e) if e.kind() == ErrorKind::Unsupported
-                            || faces == 6 && r > 9.0 && e.kind() == ErrorKind::Defect)
+                            || r > 9.0 && e.kind() == ErrorKind::Defect)
                     {
                         continue;
                     }
@@ -1664,6 +1665,109 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                         against(&b, out, want)
                             .map(|m| format!("{what} r {r} {law:?}, read {read}: {m}")),
                     );
+                }
+            }
+        }
+        // a chamfer ends on the log under either choice, however far its rail's trace runs past the
+        // vertex: from 6 up it reached the block's lower edge, and the end was a flat one, 848.371365
+        // taken at 9 for 866.708520 (row PF7884)
+        for d in [5.0, 6.0, 9.0, 16.0] {
+            let n = 20_000;
+            let want: f64 = (0..n)
+                .map(|i| {
+                    let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                    (d - u) * (40.0 - (400.0 - (u - 10.0).powi(2)).sqrt()) * d / f64::from(n)
+                })
+                .sum();
+            for (read, proofs, law) in [
+                (true, Proofs::Prove, SurfaceExtension::Tangent),
+                (false, Proofs::Sample, SurfaceExtension::Follow),
+            ] {
+                let set = if read {
+                    Settings::new()
+                } else {
+                    twin_settings()
+                };
+                let out = chamfer_edge(&set.with_proofs(proofs), &b, e, d, law);
+                // at 16 on the joined body's nets, refused as the round there is
+                if faces == 6 && d > 9.0 && matches!(&out, Err(e) if e.kind() == ErrorKind::Defect)
+                {
+                    continue;
+                }
+                off.extend(
+                    against(&b, out, want)
+                        .map(|m| format!("{what} chamfer {d} {law:?}, read {read}: {m}")),
+                );
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// The support split at the vertex, a chamfer's rail across it that all but grazes the end or misses
+/// it (rows PF7673 and PF7884, t2 1283Q and 1288V): a wide block over a log, its near wall `w` off the
+/// log's axis, so the rail of a chamfer of `w + 20` just touches the log carried on. A hair under
+/// that it crosses the log and is back out of it 1.3 to 0.03 further, less than a step of the search;
+/// past it nothing ends the blend. Missed, the end was a flat one: 7603.489651 for 9615.476389 at
+/// 29.99 with the wall 10 off. The nearer the wall to the axis, the nearer to square the log meets
+/// the edge, and a flat end is no more right for it. As solids the support is one face, and
+/// the answers are the same.
+#[test]
+fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
+    let p = |y: f64, z: f64| Point2::new(y, z);
+    let log = with_cx(|cx| {
+        scx_make::cylinder(&x_frame(), mm(20.0), mm(100.0), cx)
+            .unwrap()
+            .body
+    });
+    let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let mut off = Vec::new();
+    // the end's normal is 10 degrees off the edge with the wall 3.473 off the axis
+    for (w, sizes) in [
+        (10.0, &[16.0, 29.9, 29.99, 29.999_99, 31.0][..]),
+        (3.6, &[23.59, 24.6]),
+        (3.4, &[23.39, 24.4]),
+        (2.0, &[21.99, 23.0]),
+        (0.01, &[20.0, 21.0]),
+    ] {
+        let block = along_x(vec![
+            Segment::line(p(-w, -30.0), p(50.0, -30.0)),
+            Segment::line(p(50.0, -30.0), p(50.0, 40.0)),
+            Segment::line(p(50.0, 40.0), p(-w, 40.0)),
+            Segment::line(p(-w, 40.0), p(-w, -30.0)),
+        ]);
+        let whole = with_cx(|cx| boolean(&block, &log, BooleanOp::Union, cx).unwrap().body);
+        let set = twin_settings();
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+        let split = boolean(&twin(&block), &twin(&log), BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let foot = (400.0 - w * w).sqrt();
+        for (what, b) in [("split", &split), ("one face", &whole)] {
+            let e = edge_at(b, [100.0, -w, 0.5 * (foot + 40.0)]);
+            for &d in sizes {
+                let n = 200_000;
+                let want: f64 = (0..n)
+                    .map(|i| {
+                        let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                        (d - u) * (40.0 - (400.0 - (u - w).powi(2)).sqrt()) * d / f64::from(n)
+                    })
+                    .sum();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let set = Settings::new().with_proofs(proofs);
+                    let out = chamfer_edge(&set, b, e, d, SurfaceExtension::Follow);
+                    let what = format!("{what}, wall {w}, chamfer {d} {proofs:?}");
+                    if d > w + 20.0 {
+                        let refused = |k| matches!(k, ErrorKind::Refused | ErrorKind::Unsupported);
+                        if !matches!(&out, Err(e) if refused(e.kind())) {
+                            let took = out.map(|o| vol(b) - vol(&o));
+                            off.push(format!("{what}: {took:?}, not refused"));
+                        }
+                        continue;
+                    }
+                    off.extend(against(b, out, want).map(|m| format!("{what}: {m}")));
                 }
             }
         }
