@@ -161417,3 +161417,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - The validation property of one tolerance or size stays in edition 1, though that schema's `characterized_definition` takes neither:
   research 100, "The editions of AP242".
 - Tests: `scx-step` `tests/write/edition.rs`, `src/write/edition/tests.rs`.
+
+## PF8546 as built (2026-12-25): PMI that cannot be written is left out of a STEP export and listed (PR #446, #422)
+
+- `WriteOptions::unwritable` (`scx-step` `write.rs`, maxwxyz): `OnUnwritable::LeaveOut`, the default, or `Refuse`
+  (`refusing_unwritable`), which refuses the file for the first such record as before, also where only the named edition does not hold it.
+- `Written::omitted` has each record left out with its cause (`Omitted::Pmi`), each set of datum targets that got smaller (`TargetSet`)
+  and that none of a part's PMI is in the file (`WholePmi`). `plan` gives the same list and the edition without a file, at nearly the
+  cost of a write.
+- `write/pmi/check.rs` decides before the first instance; a record that does not write asks for no edition.
+- A tolerance at maximum or least material stays where only its feature's size was left out, and a position tolerance where only a basic
+  distance was: the records do not name each other, and either is written with no such size given at all. The list names the size.
+- A caller that hands on only the file has to ask for `Refuse`.
+- Tests: `scx-step` `tests/write/left_out.rs`, `src/write/edition/tests.rs`. Research 100, "Records left out".
