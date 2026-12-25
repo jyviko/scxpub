@@ -200,11 +200,7 @@ fn a_low_boss_s_rim_and_the_disc_s_are_each_chamfered_as_alone() {
     both_take("boss kept", &body, at, kept, |b, e| chamfer(b, e, 1.0));
     // the same with either rim cut in two at a vertex: past the foot where the disc's is, and
     // by default, the boss's foot kept, where the boss's is
-    let past = |b: &Brep, e: &[scx_brep::EdgeId]| chamfer_past(b, e);
-    let keeps = |b: &Brep, e: &[scx_brep::EdgeId]| chamfer(b, e, 1.0);
-    let blends: [(f64, &dyn Fn(&Brep, &[scx_brep::EdgeId]) -> _); 2] =
-        [(takes, &past), (kept, &keeps)];
-    for (p, (takes, blend)) in at.into_iter().zip(blends) {
+    for (p, takes, keeps) in [(at[0], takes, false), (at[1], kept, true)] {
         let rim = edge_at(&body, p);
         let EdgeShape::Curve { interval, .. } = body.edge(rim).unwrap().shape() else {
             panic!("the rim has no curve");
@@ -217,7 +213,11 @@ fn a_low_boss_s_rim_and_the_disc_s_are_each_chamfered_as_alone() {
             assert_ne!(halves[0], halves[1], "the rim is one edge");
             let mut all = e.to_vec();
             all.extend(halves.into_iter().filter(|h| !e.contains(h)));
-            blend(b, &all)
+            if keeps {
+                chamfer(b, &all, 1.0)
+            } else {
+                chamfer_past(b, &all)
+            }
         });
     }
 }
