@@ -41,7 +41,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{About, NurbsSurface};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::flat::FlatEdges;
@@ -499,6 +499,15 @@ pub(super) trait Rules: Sized {
     /// Whether `g` (with the weight power `wk` when there is one) is within the margin all
     /// along one rim edge of a square, whose coefficients are given.
     fn rim_within(&self, g: &Bounded, wk: Option<&Bounded>) -> bool;
+
+    /// Whether `g`, as in [`Self::rim_within`], is zero to its rounding along the edge where
+    /// the margin says nothing. Such an edge is a rim run only where its strip is proved over
+    /// the cell's whole side ([`RimSpan`]) and the field is proved to cross zero there at
+    /// every place along it ([`crossing_past`]); the square is read on otherwise, neither split nor
+    /// refused for it.
+    fn rim_zero(&self, _: &Bounded, _: Option<&Bounded>) -> bool {
+        false
+    }
 
     /// Whether a square of size `size` (an estimate from the partials' bounds) with box
     /// `bbox` (when known) is at the resolution, where it may not split.
@@ -1931,8 +1940,34 @@ impl<R: Rules> Cell<'_, R> {
             };
             (!monotone(&g, k) && within).then_some(g)
         };
+        // Whether the field is zero to its rounding along the cell's whole rim edge `k`
+        // ([`Rules::rim_zero`]). A side has one reading: proved a run square by square, it
+        // ended where a square beside a corner was not proved, 5e-6 short, on a side the
+        // curve does not end on (a swept ellipse's wall, refused). A square whose field was
+        // made again about it ([`Self::about`]) has other bounds than the piece's.
+        let whole = on == [true; 4] && !q.local;
+        let zero = |k: usize| {
+            whole
+                && self.rim.get(k).copied().unwrap_or(false)
+                && edge(&q.g, k).is_some_and(|g| {
+                    let wk = q.wk.as_ref().and_then(|wk| edge(wk, k));
+                    self.rules.rim_zero(&g, wk.as_ref()) && !monotone(&g, k)
+                })
+        };
         for k in 0..4 {
-            let Some(g) = along(k) else { continue };
+            let Some(g) = along(k) else {
+                if R::RIM
+                    && zero(k)
+                    && let Some(span) = self.rim_span(q, k)
+                    && let Some(past) = self.crosses_at(q, k)
+                {
+                    return Some(Ok(Along::Edge(RimSpan {
+                        strip: span.strip.max(past),
+                        ..span
+                    })));
+                }
+                continue;
+            };
             if R::RIM {
                 if let Some(span) = self.rim_span(q, k) {
                     return Some(Ok(Along::Edge(span)));
@@ -2084,6 +2119,36 @@ impl<R: Rules> Cell<'_, R> {
         Some(strip)
     }
 
+    /// How far from the edge `k` of the cell's whole square `q`, in space and to either side,
+    /// the crossing [`crossing_past`] proves may lie; `None` where it proves none, or none
+    /// within an eighth of the tolerance.
+    ///
+    /// Past the edge the surface is its net's own polynomials run on, `S = P / W`. With `J`
+    /// the partial's bound over the cell, `n` the net's degree and `r` its largest weight
+    /// over its least, `S' = N / W^2` with `N` of degree `2 n` at most and `|N| <= J max W^2`
+    /// on the cell. By Markov's inequality `|N'| <= 8 n^2 J max W^2` and `|W'| <= 2 n^2 max W`
+    /// there, so within `d <= 1 / (64 n^2 r^2)` past the edge `|S'| <= 2 J`.
+    fn crosses_at(&self, q: &Square, k: usize) -> Option<f64> {
+        let d = crossing_past(&q.g, q.wk.as_ref(), k, self.rules.exact())?;
+        let (jac, len, axis) = if k < 2 {
+            (self.j.first().copied()?, self.uv.x_length(), ParamAxis::U)
+        } else {
+            (self.j.get(1).copied()?, self.uv.y_length(), ParamAxis::V)
+        };
+        let ratio = self.net.weights().map_or(1.0, |w| {
+            let (lo, hi) = w
+                .points()
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
+            hi / lo
+        });
+        #[allow(clippy::cast_precision_loss)]
+        let n = self.net.degree(axis) as f64;
+        let room = Ivl::from(64.0 * n * n) * Ivl::from(ratio) * Ivl::from(ratio) * Ivl::from(d);
+        let past = (Ivl::from(2.0 * d) * Ivl::from(len) * Ivl::from(jac)).hi;
+        (room.hi <= 1.0 && past <= 0.125 * self.tol).then_some(past)
+    }
+
     /// The rim span of `q` along its rim edge `k` (research 73 §34), or `None` when the
     /// quotient off the edge is not strictly signed or the strip it bounds is wider than
     /// an eighth of the tolerance in space (the surfaces then meet at a small angle along
@@ -2122,6 +2187,76 @@ impl<R: Rules> Cell<'_, R> {
             sign,
         })
     }
+}
+
+/// A distance `d` from the edge `k` of the unit square within which the exact field crosses
+/// zero at every place along the edge, the field run on past the edge by its own polynomial;
+/// `None` where that is not proved (row PF8460).
+///
+/// A field zero to its rounding along an edge, its quotient off the edge signed, has its zeros
+/// near the edge *if it has any*: `5e-15 + 1e-7 s + s^2`, its coefficients known to `1e-14`,
+/// is such a field and is never zero, on either side of the edge. What proves a zero is the
+/// field's derivative `D` across the edge. With `D0` its least size on the edge (one sign, past
+/// its rounding), `M` the largest of the second derivative, `a` the largest the field may be on
+/// the edge, and `e W^k` what the exact field may differ from the computed one by:
+///
+/// - over `[-d, d]` the derivative is at least `D0 - d M` and keeps its sign, so the computed
+///   field has one zero at most;
+/// - at `-d` and `d` the field is past `d D0 - d^2 M / 2 - a > e W^k` and of opposite signs, so
+///   the exact field has a zero between, at every place along the edge.
+///
+/// The zero is at a fixed place along the edge: in space it lies on the line across the edge
+/// there, and no claim is made that the plane across the curve holds no other.
+///
+/// Past the edge a Bernstein polynomial of degree `n` is within `(1 + 2 d)^n` of its largest
+/// coefficient, which `M` and `W^k` are widened by. `d` is four times the least the errors ask.
+pub(super) fn crossing_past(
+    g: &Bounded,
+    wk: Option<&Bounded>,
+    k: usize,
+    exact: f64,
+) -> Option<f64> {
+    let line = |b: &Bounded| {
+        if k < 2 {
+            row(&b.f, if k == 0 { 0 } else { b.f.degrees().0 })
+        } else {
+            column(&b.f, if k == 2 { 0 } else { b.f.degrees().1 })
+        }
+    };
+    let across = |b: &Bounded| if k < 2 { b.deriv_u() } else { b.deriv_v() };
+    let largest = |b: &Bounded| {
+        let r = range(b);
+        r.hi.max(-r.lo)
+    };
+    let first = across(g);
+    let on = line(&first)
+        .iter()
+        .map(|&x| Ivl::from(x) + Ivl::new(-first.err, first.err))
+        .reduce(|a, b| Ivl::new(a.lo.min(b.lo), a.hi.max(b.hi)))?;
+    let least = on.lo.max(-on.hi);
+    if least.is_nan() || least <= 0.0 {
+        return None;
+    }
+    let a = line(g).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let a = (Ivl::from(a) + Ivl::from(g.err)).hi;
+    // `(1 + 2 d)^n <= 2` for `d` within the room below.
+    let off = (Ivl::from(2.0 * exact) * Ivl::from(wk.map_or(0.0, largest))).hi;
+    let bend = 2.0 * largest(&across(&first));
+    let d = (Ivl::from(4.0) * (Ivl::from(a) + Ivl::from(off)) / Ivl::from(least)).hi;
+    #[allow(clippy::cast_precision_loss)]
+    let n = [Some(g), wk].into_iter().flatten().fold(1, |n, b| {
+        let (du, dv) = b.f.degrees();
+        n.max(du).max(dv)
+    }) as f64;
+    // `(1 + 2 d)^n <= e^(2 n d) <= e^(1/2) < 2`.
+    if d.is_nan() || d > 0.25 / n {
+        return None;
+    }
+    let bent = Ivl::from(d) * Ivl::from(bend);
+    let signed = (Ivl::from(least) - bent).lo > 0.0;
+    let ends =
+        Ivl::from(d) * (Ivl::from(least) - Ivl::from(0.5) * bent) - Ivl::from(a) - Ivl::from(off);
+    (signed && ends.lo > 0.0).then_some(d)
 }
 
 /// Whether the zero set only crosses the rim edge `g` (one variable, its Bernstein

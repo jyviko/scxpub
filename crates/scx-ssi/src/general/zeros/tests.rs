@@ -1941,3 +1941,36 @@ fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
         Ok(t) => panic!("{:?} {:?}", t.chains, t.rims),
     }
 }
+
+/// A rim that could be zero is proved a crossing only by the field's derivative across it (row
+/// PF8460): `5e-15 + 1e-7 s + s^2`, known to `1e-14`, is zero to its rounding on `s = 0` and
+/// its quotient off that edge is positive, but it is never zero, on either side of the edge.
+/// With a slope of 1 for the `1e-7` it crosses zero within `4 (5e-15 + 1e-14)` of the edge.
+#[test]
+fn a_near_miss_along_the_rim_is_not_a_crossing() {
+    let at = |a: f64, b: f64, c: f64| {
+        // a + b s + c s^2 in Bernstein form, the same all along t.
+        field([[a; 2], [a + 0.5 * b; 2], [a + b + c; 2]], 1e-14)
+    };
+    let one = field([[1.0; 2]; 3], 0.0);
+    let near = at(5e-15, 1e-7, 1.0);
+    let (_, h) = quotient(&near, 0).unwrap();
+    assert_eq!(strict_sign(&h), Some(1), "the quotient alone allows it");
+    for sign in [1.0, -1.0] {
+        let near = at(sign * 5e-15, sign * 1e-7, sign);
+        assert_eq!(crossing_past(&near, Some(&one), 0, 0.0), None);
+        let real = at(5e-15, sign, 1.0);
+        let d = crossing_past(&real, Some(&one), 0, 0.0).unwrap();
+        assert!((6e-14..6.1e-14).contains(&d), "{d:e}");
+        // What the exact field may differ by is held too.
+        let d = crossing_past(&real, Some(&one), 0, 1e-12).unwrap();
+        assert!(d > 4e-12, "{d:e}");
+        // The same edge as `t = 0`.
+        let d = crossing_past(&transpose(&real).unwrap(), Some(&one), 2, 0.0).unwrap();
+        assert!((6e-14..6.1e-14).contains(&d), "{d:e}");
+    }
+    // The far edge, `s = 1`: `(1 - s) + (1 - s)^2` is `2 - 3 s + s^2`.
+    let far = at(2.0, -3.0, 1.0);
+    assert!(crossing_past(&far, Some(&one), 1, 0.0).is_some());
+    assert_eq!(crossing_past(&far, Some(&one), 0, 0.0), None, "2 there");
+}

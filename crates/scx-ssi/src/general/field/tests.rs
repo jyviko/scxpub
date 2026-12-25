@@ -23,6 +23,9 @@ use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 use scx_curve::INNER_POLE_ZONE;
 use scx_num::vector3d::{Point3, Vec3};
 
+use scx_algo::bernstein::Bernstein2;
+
+use super::super::zeros::{Rules as _, column, crossing_past};
 use super::{
     Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
     collapse_pole_spans, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
@@ -1445,4 +1448,66 @@ fn an_answer_owes_a_corner_pass_beside_its_other_debts() {
             assert_eq!(all, want);
         }
     }
+}
+
+/// A side is read as a rim by its rounding only on the piece's field as made (row PF8460): the
+/// flat patch `x = 1 + e - 1.2 s t`, `y = 0`, `z = s` against the unit cylinder about z, `e` one
+/// rounding. Its side `s = 0` is one point beside the cylinder. Divided by `s`, the field drops
+/// that row and is zero on `t = 0`, crossing it steeply; the field itself is `2 e` there for
+/// every `t`, and never zero at `s = 0`.
+#[test]
+fn a_field_divided_off_a_pole_is_no_rim() {
+    let e = f64::EPSILON;
+    let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [1.0 + e, 0.0, 0.0],
+        [1.0 + e, 0.0, 0.0],
+        [1.0 + e, 0.0, 1.0],
+        [-0.2, 0.0, 1.0],
+    ];
+    let net = NurbsSurface::new(kv(), kv(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    let ns = Surface::Nurbs(Arc::new(net));
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let c = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let fs = Surface::Cylinder(c);
+    let fe = Extent2d::from_bounds(0.0, -1.0, 6.0, 2.0).unwrap();
+    let form = super::Implicit::of(&fs).unwrap();
+    let net = super::Net::of(&ns, &ne).unwrap();
+    let bbox = Extent3d::from_bounds(-0.2, 0.0, 0.0, 1.0 + e, 0.0, 1.0).unwrap();
+    let tol = 1e-5;
+    let rules = |plain: bool| super::FieldRules {
+        ns: &ns,
+        fs: &fs,
+        ne: &ne,
+        fe: &fe,
+        sector: None,
+        partners: Vec::new(),
+        tol,
+        floor: 1e-9,
+        b: super::bounds(&form, &bbox, &net, tol).unwrap(),
+        field_slack: 0.0,
+        form: &form,
+        net: &net,
+        plain,
+    };
+    let g = form.field(&net).unwrap();
+    let wk = net.weight_power(form.degree()).unwrap();
+    let c = g.f.coefficients();
+    assert!(
+        c[0] != 0.0 && c[1] != 0.0,
+        "the row the quotient drops: {c:?}"
+    );
+    let (h, runs) = super::off_pole(&g, 0).unwrap();
+    assert!(runs, "a curve runs to the pole");
+    // The side `t = 0`, one variable along `s`.
+    let side = |b: &super::Bounded| super::Bounded {
+        f: Bernstein2::new(b.f.degrees().0, 0, column(&b.f, 0)).unwrap(),
+        err: b.err,
+    };
+    let exact = rules(true).exact();
+    // The quotient alone passes every test of the side; the field as made is what refuses it.
+    assert!(rules(true).rim_zero(&side(&h), Some(&side(&wk))));
+    assert!(crossing_past(&h, Some(&wk), 2, exact).is_some());
+    assert!(!rules(false).rim_zero(&side(&h), Some(&side(&wk))));
+    assert_eq!(crossing_past(&g, Some(&wk), 2, exact), None);
 }

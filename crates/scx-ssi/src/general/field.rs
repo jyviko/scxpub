@@ -732,6 +732,24 @@ impl Rules for FieldRules<'_> {
         wk.is_some_and(|wk| within(g, wk, self.b.coincident) && !signed_past(g, wk, self.b.exact))
     }
 
+    fn rim_zero(&self, g: &Bounded, wk: Option<&Bounded>) -> bool {
+        // The coincidence takes the least gradient over the piece's box, and that is 0 where
+        // the box reaches the form's axis: a quarter turn of a wall round a cylinder's axis,
+        // whose side on the cylinder was then no rim run but a graph of its rounding, its
+        // curve lost without a word (row PF8460). [`off_rim`] reads a whole side the same
+        // way, and the pin a zero edge (`zero_edges`).
+        //
+        // Only the piece's field as made is read so. One divided off a pole or a side has
+        // dropped that edge's row, so its zeros need not be the field's: `e + s t` over `s`
+        // is zero on `t = 0`, where the field is `e`. [`Bounds::exact`] is in the units of the
+        // field as made too.
+        self.plain
+            && wk.is_some_and(|wk| {
+                g.f.coefficients().iter().all(|x| x.abs() <= g.err)
+                    && !signed_past(g, wk, self.b.exact)
+            })
+    }
+
     /// A plane's field along the piece's edge `k`, summed exactly over the net's control
     /// points there ([`Implicit::plane_edge`]), where the cell carries the piece's field as
     /// made.
