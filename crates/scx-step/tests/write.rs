@@ -997,13 +997,27 @@ fn a_cavity_body_has_the_volume_of_its_material_in_its_validation_properties() {
 }
 
 /// A body of `kind` whose curved face's trims stand 1e-5 off its edges, each gap recorded with `basis`.
+/// A sampled record is the gap itself, with none of the fixture's room (a thousandth): no search can
+/// tell the two apart, so it stays unproved (row PF8739).
 fn stood_off(kind: Kind, basis: Basis) -> Brep {
-    let mut d = loose(kind, 0, 2, 1e-5).unwrap();
+    stood_off_by(kind, basis, 1e-5)
+}
+
+fn stood_off_by(kind: Kind, basis: Basis, offset: f64) -> Brep {
+    let room = if matches!(basis, Basis::Sampled { .. }) {
+        1.001
+    } else {
+        1.0
+    };
+    let mut d = loose(kind, 0, 2, offset).unwrap();
     let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
             let made = u.bound.take();
-            u.bound = made.map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+            u.bound = made.map(|r| {
+                let acc = Accuracy::new(mm(r.acc.length().mm() / room)).unwrap();
+                Arc::new(Recorded { acc, basis })
+            });
         }
     }
     d.finish(&doc()).map_err(|u| u.cause).unwrap().0
@@ -1022,41 +1036,92 @@ const GAP_SAMPLED: Basis = Basis::Sampled {
     owed: Owed::CurveOnSurface,
 };
 
-/// Row PF7143 (t2 1268W): the file says nothing of a figure's error, so one whose error is no bound is not
-/// written: a cone's wall closed onto edges 1e-5 off it, whose area is an estimate about the apex, and a
-/// cylinder's where the gaps are only sampled. The report names them, with the figures. The same
-/// cylinder with its gaps proved states all three.
+/// The write of `b` with its figures asked at `accuracy`, and the figures its file states.
+fn figures_at(b: &Brep, accuracy: f64) -> (Written, Vec<validation::Stated>) {
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(accuracy).unwrap());
+    let w = run(|cx| write_bodies("p", &[Body::new("B", b)], &opts, cx)).unwrap();
+    let stated = validation::read(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
+    (w, stated)
+}
+
+/// Row PF7143 (t2 1268W): an area whose error is no bound is not written: a cone's wall closed onto edges
+/// 1e-5 off it is read about the apex, where no turn of the surface is bounded. The report names the
+/// part, with the figures. A cylinder's, with its gaps proved, is written, and owes nothing.
 #[test]
 fn an_area_no_bound_stands_behind_is_not_in_the_file() {
-    let mut opts = WriteOptions::default();
-    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
-    for (kind, basis, debt, gaps) in [
-        (Kind::Cylinder, gap_proved(), None, true),
-        (Kind::Cylinder, GAP_SAMPLED, None, false),
-        (Kind::Cone, gap_proved(), Some(Owed::StripArea), true),
-    ] {
-        let what = format!("{} {basis:?}", kind.name());
-        let b = stood_off(kind, basis);
-        let w = run(|cx| write_bodies("p", &[Body::new("B", &b)], &opts, cx)).unwrap();
-        let stated = validation::read(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
-        let written = debt.is_none() && gaps;
-        assert_eq!(
-            stated.len(),
-            if written { 3 } else { 0 },
-            "{what}: {stated:?}"
-        );
+    for (kind, debt) in [(Kind::Cylinder, None), (Kind::Cone, Some(Owed::StripArea))] {
+        let what = kind.name();
+        let (w, stated) = figures_at(&stood_off(kind, gap_proved()), 1e-2);
         let v = match (&w.validation[..], &w.omitted[..]) {
-            ([v], []) if written => v,
-            ([], [(0, Omitted::Inexact(v))]) if !written => v,
+            ([v], []) if debt.is_none() => v,
+            ([], [(0, Omitted::Inexact(v))]) if debt.is_some() => v,
             _ => panic!("{what}: {:?} {:?}", w.validation, w.omitted),
         };
-        assert_eq!((v.area_owed, v.gaps_proved), (debt, gaps), "{what}");
-        // the figures themselves are within what was asked
+        assert_eq!(stated.len(), if debt.is_none() { 3 } else { 0 }, "{what}");
+        assert_eq!((v.area_owed, v.gaps_proved), (debt, true), "{what}");
         assert!(
             v.area_error <= 1e-2 * v.area && v.volume.is_some(),
             "{what}"
         );
+        assert!(!w.provenance().sampled.contains_key(&Owed::FigureGaps));
     }
+}
+
+/// Row PF8739: a body whose gaps are only sampled has its volume, area and centroid in the file, and the
+/// file's own lines say that they rest on sampling. The figures are the proved twin's. (Asked for no more
+/// than 1e-2, a bound a hair past the record is narrow enough, and the gaps are proved.)
+#[test]
+fn figures_on_sampled_gaps_are_written_and_the_file_says_so() {
+    let (w, stated) = figures_at(&stood_off(Kind::Cylinder, GAP_SAMPLED), 1e-6);
+    assert_eq!((stated.len(), &w.omitted[..]), (3, &[][..]), "{stated:?}");
+    assert!(!w.validation[0].gaps_proved && w.validation[0].area_owed.is_none());
+    let (twin, _) = figures_at(&stood_off(Kind::Cylinder, gap_proved()), 1e-6);
+    let (v, t) = (w.validation[0], twin.validation[0]);
+    assert_eq!(
+        (v.volume, v.area, v.centroid),
+        (t.volume, t.area, t.centroid)
+    );
+    assert_eq!(w.provenance().sampled.get(&Owed::FigureGaps), Some(&1));
+    assert!(w.clone().into_parts().0.text.contains("figure_gaps 1"));
+}
+
+/// Row PF8739: no figure is in a file whose error, the sampled gaps counted, is past the accuracy asked: a
+/// cylinder's gaps are widened by a twentieth at a time until its figures are left out. The last body
+/// written is within the accuracy, the first left out is just past it, and only its gaps take it there.
+#[test]
+fn figures_whose_sampled_gaps_are_just_past_the_accuracy_are_left_out() {
+    let accuracy = 1e-6;
+    let reached = |v: &scx_step::write::Validation| {
+        (v.volume_error / v.volume.unwrap()).max(v.area_error / v.area)
+    };
+    let (mut offset, mut written) = (1e-4, 0);
+    let past = loop {
+        assert!(offset < 1e-2, "never left out");
+        let (w, stated) = figures_at(&stood_off_by(Kind::Cylinder, GAP_SAMPLED, offset), accuracy);
+        let owed = w.provenance().sampled.get(&Owed::FigureGaps).copied();
+        match (&w.validation[..], &w.omitted[..]) {
+            ([v], []) => {
+                assert!(
+                    !v.gaps_proved && reached(v) <= accuracy,
+                    "{offset:e}: {v:?}"
+                );
+                assert_eq!((stated.len(), owed), (3, Some(1)), "{offset:e}");
+                written += 1;
+            }
+            ([], [(0, Omitted::Inexact(v))]) => {
+                // a debt only for figures the file holds
+                assert_eq!((stated.len(), owed), (0, None), "{offset:e}");
+                break *v;
+            }
+            other => panic!("{offset:e}: {other:?}"),
+        }
+        offset *= 1.05;
+    };
+    assert!(written > 0, "{past:?}");
+    assert!(!past.gaps_proved && past.area_owed.is_none(), "{past:?}");
+    let off = reached(&past);
+    assert!(off > accuracy && off < 1.2 * accuracy, "{off:e}");
 }
 
 #[test]

@@ -14,12 +14,14 @@
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it and is a bound: a reader of the file gets
-//! the figure alone, and no word that its error is a guess. Otherwise the part is listed in
-//! [`Written::omitted`](super::Written::omitted) with the cause. The areas are those of the faces
-//! as the file has them: one between two solids, or between two closed surfaces, is written for
-//! each and counts for each.
-
+//! only where the integrator's own estimate is within it. The file states a figure alone, not its
+//! error: where the error counts gaps that are only sampled ([`Validation::gaps_proved`]), the file's
+//! `not certified` lines say so ([`Owed::FigureGaps`], row PF8739). A receiver compares a figure with
+//! its own to a tolerance the two sides agree on (the practice, 4.1), and the practice asks for no
+//! proof. A part whose error is past the accuracy, or whose area has no error that bounds a fold in a
+//! gap ([`Validation::area_owed`]), is listed in [`Written::omitted`](super::Written::omitted) with
+//! the cause. The areas are those of the faces as the file has them: one between two solids, or
+//! between two closed surfaces, is written for each and counts for each.
 use std::collections::BTreeMap;
 
 use scx_brep::op::Scratch;
@@ -81,7 +83,8 @@ pub struct Validation {
     /// As [`scx_mass::Mass::area_owed`]: [`Owed::StripArea`] where the error of an area, the solids'
     /// or the sheets', is no bound.
     pub area_owed: Option<Owed>,
-    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone.
+    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone. The figures of
+    /// a part where they don't are written, and owe [`Owed::FigureGaps`] in the file's provenance.
     pub gaps_proved: bool,
 }
 
@@ -233,10 +236,11 @@ pub(crate) fn totals<'b>(
     })
 }
 
-/// Whether the estimate of each value is within `accuracy` of it, and stands for one: what "proved"
-/// means for a number the integrator estimates. Not where the error of an area is no bound, or where
-/// a gap one rests on is not proved (row PF7143), of the solids or of the sheets. A centroid is held
-/// against the size of the bodies, as the practice's own limit for it is (section 4.13.3).
+/// Whether the estimate of each value is within `accuracy` of it: what the figures are written on.
+/// Not where the error of an area, of the solids or of the sheets, may miss a fold in a gap (row
+/// PF7143). A gap that is only sampled does not keep them out: the provenance states it (row
+/// PF8739). A centroid is held against the size of the bodies, as the practice's own limit for it is
+/// (section 4.13.3).
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
     let values = [
         (v.volume, v.volume_error),
@@ -249,7 +253,6 @@ pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
     ];
     let near = |x: f64, error: f64| known(error, x, accuracy.get());
     v.area_owed.is_none()
-        && v.gaps_proved
         && (values.into_iter()).all(|(value, error)| value.is_none_or(|x| near(x, error)))
         && (centroids.into_iter()).all(|(c, error)| {
             c.is_none_or(|c| c.iter().all(|x| x.is_finite()) && near(v.size, error))

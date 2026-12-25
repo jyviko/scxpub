@@ -165560,3 +165560,23 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - An assembly the reader cuts for its depth in one place is compared where all of it stands, if it does anywhere. Its number of children is the largest found, with or without a place. Where the import lacks a child, nothing is said of a centre that depends on it (`Why::Incomplete`); the count differs.
 - Lengths are scaled (`sums::norm`), so that no square leaves the numbers, and a sum or distance that is not finite is `Why::TooLarge` ("could not be measured" from `check`). No error is within an infinite size.
 - Tests: `scx-step` `tests/validation_assembly.rs`; `scx-mass` `tests/faces.rs` and `tests/closure.rs`.
+## PF8739 as built (2026-12-25): a STEP file states its part's figures where the gaps are only sampled
+
+- **What was wrong.** PF7143 kept a part's volume, area and centroid out of the file wherever the mass
+  rested on a gap nobody proved. A body built under Sample records its gaps as sampled, so nearly every
+  body lost them, all-plane ones too (`six_edge_vertex/unblended`: 4000, error 1.3e-10).
+- **Now.** Figures whose error, the sampled gaps counted, is within the accuracy asked are written. Where a
+  gap is only sampled the file says `not certified: sampled figure_gaps N` (`Owed::FigureGaps`, 18), one for
+  each part and each PMI record's area. An error past the accuracy is still left out, and so is an area that
+  owes `StripArea`, with the part's other figures (PF7143, unchanged).
+- **The format.** The CAx-IF practice (geometric validation properties 4.6, 4.1 and 4.13) has the sender's
+  system calculate the figures and the receiver compare within an agreed tolerance, 1 % for a volume or an area
+  in its own tests. It asks for no proof and has no field for an error.
+- **Records proved while measuring.** A record nobody proved, on an analytic surface, is searched with at most 8
+  points (`strip_error`). A bound within the record proves it and changes no figure; one past a record of
+  zero by the points' rounding stands in for it where the whole strip is within what is asked. A volume
+  alone does not search.
+- **Counts,** 155 lab bodies in their own modes: written 10 before, 125 now (42 proved, 83 on sampled gaps). Of the 30 left
+  out 27 owe `StripArea` (PF8523), 2 are past the accuracy (`acid_5_far_box/shell`,
+  `acid_6_needle_ball/ring`) and 1 has no mass (`torus_box_corner/fold_16_5_r_0_75`).
+- **Cost** of the STEP write, 154 bodies: 1.01 in total, 1.03 at the median, 1.19 at the ninth decile, 1.56 at most.

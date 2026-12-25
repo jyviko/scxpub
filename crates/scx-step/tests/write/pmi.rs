@@ -3029,16 +3029,16 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
     );
 }
 
-/// Row PF7143 (t2 1268W): the area a tolerance affects is written only where its error is a bound, as the
-/// part's own is: not of a cone's wall whose area is an estimate about the apex, nor of a cylinder's
-/// whose gaps are only sampled. The tolerance's datum references stay.
+/// Row PF7143 (t2 1268W): the area a tolerance affects is not written where a fold in a gap could be past
+/// its error, as the part's own is not: a cone's wall, read about its apex. The tolerance's datum
+/// references stay. A cylinder's whose gaps are only sampled is written, and owed (row PF8739).
 #[test]
 fn an_affected_area_no_bound_stands_behind_is_left_out_and_listed() {
     let mut opts = WriteOptions::default();
-    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+    opts.validation = Some(RelAccuracy::new(1e-6).unwrap());
     for (kind, basis, written) in [
         (Kind::Cylinder, gap_proved(), true),
-        (Kind::Cylinder, GAP_SAMPLED, false),
+        (Kind::Cylinder, GAP_SAMPLED, true),
         (Kind::Cone, gap_proved(), false),
     ] {
         let what = format!("{} {basis:?}", kind.name());
@@ -3079,6 +3079,10 @@ fn an_affected_area_no_bound_stands_behind_is_left_out_and_listed() {
             )
         });
         assert_eq!(listed, !written, "{what}: {:?}", w.omitted);
+        // the part's own figures and the tolerance's
+        let owed = w.provenance().sampled.get(&Owed::FigureGaps).copied();
+        let sampled = matches!(basis, Basis::Sampled { .. });
+        assert_eq!(owed, sampled.then_some(2), "{what}");
         let figures = elements::stated(&w.clone().into_parts().0.exchange);
         assert_eq!(figures.len(), 1, "{what}: {figures:?}");
         assert_eq!(figures[0].area.is_some(), written, "{what}: {figures:?}");

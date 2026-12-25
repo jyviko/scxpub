@@ -129,6 +129,8 @@ pub(crate) struct Unstated {
 pub(crate) struct Written {
     pub unstated: Vec<Unstated>,
     pub owed: Option<Owed>,
+    /// The elements whose affected area is written on sampled gaps ([`Owed::FigureGaps`]).
+    pub sampled: usize,
 }
 
 struct Out<'w, 'a, 'm> {
@@ -883,6 +885,7 @@ impl Out<'_, '_, '_> {
         references: Option<&str>,
     ) -> R<()> {
         self.done.owed = self.done.owed.or(found.owed);
+        self.done.sampled += usize::from(found.area.is_some() && !found.gaps_proved);
         if let Some(miss) = found.failed {
             let error = match miss {
                 Miss::Refused(error) => Some(error),
@@ -966,6 +969,8 @@ struct Figures {
     /// Why one could not be stated, the first where neither could.
     failed: Option<Miss>,
     owed: Option<Owed>,
+    /// Whether the area rests on proved gaps alone.
+    gaps_proved: bool,
 }
 
 /// The area of the faces and the length of the edges `items` name, each once, on the bodies
@@ -977,7 +982,7 @@ fn figures<'b>(
 ) -> Figures {
     let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
     let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
-    let (mut failed, mut owed) = (None, None);
+    let (mut failed, mut owed, mut gaps_proved) = (None, None, true);
     for on in items {
         let Some(b) = brep(on.body) else {
             continue;
@@ -991,7 +996,7 @@ fn figures<'b>(
                     if let Some(sum) = area.as_mut() {
                         match got {
                             // an estimate no bound stands behind, as the part's own
-                            Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
+                            Some(Ok(e)) if e.area_owed.is_some() => {
                                 owed = owed.or(e.owed);
                                 failed = failed.or(Some(Miss::Inexact));
                                 area = None;
@@ -999,6 +1004,7 @@ fn figures<'b>(
                             Some(Ok(e)) => {
                                 sum.0 += e.value;
                                 sum.1 += e.error;
+                                gaps_proved &= e.gaps_proved;
                                 owed = owed.or(e.owed);
                             }
                             Some(Err(e)) => {
@@ -1055,6 +1061,7 @@ fn figures<'b>(
         length,
         failed,
         owed,
+        gaps_proved,
     }
 }
 

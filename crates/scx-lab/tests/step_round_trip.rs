@@ -35,8 +35,6 @@ fn run<R>(mode: Mode, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-const NO_FIGURES: &str = "no figures: a gap not proved";
-
 /// The text of the file of `bodies`, each with its name, the uncertainty it states, and why
 /// it has no volume, area and centroid.
 fn text(bodies: &[(&str, &Brep)], mode: Mode) -> Result<(String, f64, Vec<String>), String> {
@@ -50,7 +48,6 @@ fn text(bodies: &[(&str, &Brep)], mode: Mode) -> Result<(String, f64, Vec<String
         .omitted
         .iter()
         .map(|(_, why)| match why {
-            Omitted::Inexact(v) if !v.gaps_proved => NO_FIGURES.to_owned(),
             why => format!("no figures: {}", variant(why)),
         })
         .collect();
@@ -340,15 +337,9 @@ fn points(case: &str) -> (String, PointFile) {
 struct Trip {
     /// `case/point`.
     of: &'static str,
-    /// The modes whose file has no volume, area and centroid, a gap the integrals rest on not
-    /// being proved (row PF8739).
-    no_figures: &'static [Mode],
-    /// What else [`compare`] says, in both modes.
+    /// What [`compare`] says, in both modes.
     known: &'static [&'static str],
 }
-
-const SAMPLE: &[Mode] = &[Mode::Sample];
-const BOTH: &[Mode] = &[Mode::Prove, Mode::Sample];
 
 /// Where the reader has no closed form for an edge's curve on a face, it fits one, and proves the
 /// fit.
@@ -359,31 +350,30 @@ const OTHER: &str = "written again, other records";
 
 const TRIPS: &[Trip] = &[
     // Planes and lines alone.
-    trip("six_edge_vertex/unblended", SAMPLE, &[]),
+    trip("six_edge_vertex/unblended", &[]),
     // The seams of a cone, a cylinder and a sphere.
-    trip("acid_6_needle_ball/ball", SAMPLE, &[]),
+    trip("acid_6_needle_ball/ball", &[]),
     // A torus with its seam; two shells.
-    trip("acid_1_half_torus/bare", SAMPLE, &[]),
+    trip("acid_1_half_torus/bare", &[]),
     // A cone's apex; ellipses.
-    trip("variable_fillets/ratio_step_closed", SAMPLE, &[]),
+    trip("variable_fillets/ratio_step_closed", &[]),
     // A sphere's pole.
-    trip("acid_10_grazing_union/joined", SAMPLE, &[]),
+    trip("acid_10_grazing_union/joined", &[]),
     // Three loops on a face.
-    trip("acid_3_padded_block/pads_shell_rounds", SAMPLE, &[]),
+    trip("acid_3_padded_block/pads_shell_rounds", &[]),
     // A hyperbola.
-    trip("hole_tangent_wall/corner_chamfer_2", BOTH, &[]),
+    trip("hole_tangent_wall/corner_chamfer_2", &[]),
     // Rational nets. Straight rational edges come back as lines.
-    trip("rim_dip_block/far_union", SAMPLE, &[FITTED, OTHER]),
+    trip("rim_dip_block/far_union", &[FITTED, OTHER]),
     // Splines; a swept face, written as its net.
-    trip("spline_plate/plate_arch", SAMPLE, &[FITTED]),
+    trip("spline_plate/plate_arch", &[FITTED]),
     // A spindle's face, to its poles.
-    trip("spindles/one_turned_45", BOTH, &[FITTED, OTHER]),
+    trip("spindles/one_turned_45", &[FITTED, OTHER]),
     // A cut across a seam.
-    trip("post_cross_cut_seam/cut_only", BOTH, &[]),
+    trip("post_cross_cut_seam/cut_only", &[]),
     // Planes stored as nets are read as the planes they are.
     trip(
         "six_edge_vertex/unblended_nurbs",
-        SAMPLE,
         &[
             "note Recognition",
             "note Recognized",
@@ -392,35 +382,25 @@ const TRIPS: &[Trip] = &[
         ],
     ),
     // Nets that stay nets.
-    trip("concave_square_loft/loft_unsplit", &[], &[FITTED, OTHER]),
+    trip("concave_square_loft/loft_unsplit", &[FITTED, OTHER]),
     // An open sheet.
-    trip("trim_touch/flat_cross", SAMPLE, &[]),
+    trip("trim_touch/flat_cross", &[]),
     // A sphere with two rims: the reader joins them by a seam of its own, which splits an edge
     // of one of them. The sphere is the same.
     trip(
         "wedge_dimple_notch/wedge_only",
-        SAMPLE,
         &["edges 26 -> 27", "vertices 17 -> 18", OTHER],
     ),
     // Two solids that touch at a point, a `VERTEX_LOOP` on the flat face: the reader refuses that
     // face, and its solid is lost (row PF8777).
     trip(
         "acid_4_bored_cube/pair",
-        SAMPLE,
         &["not built: step_waits_vertex_loop", "bodies 2 -> 1"],
     ),
 ];
 
-const fn trip(
-    of: &'static str,
-    no_figures: &'static [Mode],
-    known: &'static [&'static str],
-) -> Trip {
-    Trip {
-        of,
-        no_figures,
-        known,
-    }
+const fn trip(of: &'static str, known: &'static [&'static str]) -> Trip {
+    Trip { of, known }
 }
 
 /// Every body of [`TRIPS`], built, written and read under `mode`, keeps all but what is known.
@@ -439,9 +419,7 @@ fn all(mode: Mode) {
             }
         };
         let got = compare(&body, mode);
-        let figures = t.no_figures.contains(&mode).then_some(NO_FIGURES);
-        let known: Vec<&str> = figures.into_iter().chain(t.known.iter().copied()).collect();
-        if got != known {
+        if got != t.known {
             off.push(format!("{}: {got:#?}", t.of));
         }
     }
