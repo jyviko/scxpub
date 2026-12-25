@@ -130,6 +130,7 @@ fn asked([a, b]: &[Side; 2], proofs: Proofs) -> Result<(Traced, Option<Owed>), S
         res.approx(),
         proofs != Proofs::Prove,
         proofs,
+        general::SideReach::Half,
         &mut Budget::new(20_000_000),
         &Stop::new(),
     )

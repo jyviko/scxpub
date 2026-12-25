@@ -495,6 +495,10 @@
 //! leaves the pair undecided, never clean. A branch through a crossing strip
 //! ([`Withheld::Strip`], PF3776) is not read so: the surfaces traced are the stored ones and the
 //! strip is a place within the coincidence of both, read as one place, as it was before the row.
+//! Such a branch that is a side of one surface lying along the other ([`Certificate::stretch`],
+//! row PF7452) is scored as a crossing is, by its distance from the two surfaces.
+//!
+//! [`Certificate::stretch`]: scx_ssi::general::Certificate::stretch
 //!
 //! Every ask that names no shared piece is asked once, as before the row: asked
 //! finely at once, the rounds of ordinary bodies cost ten to thirty times as much.
@@ -3934,10 +3938,7 @@ fn pair<'n, 'b: 'n>(
     let fitted: Vec<(Curve, &Branch, Length)> = traced
         .iter()
         .flat_map(|t| &t.branches)
-        .filter_map(|b| match b.certificate.curve {
-            CurveBound::ToIntersection(d) => Some((Curve::Nurbs(b.curve.clone()), b, d)),
-            CurveBound::ToSurfaces(_) => None,
-        })
+        .filter_map(|b| scored(b).map(|d| (Curve::Nurbs(b.curve.clone()), b, d)))
         .collect();
     // Faces of shells that share neither and meet at a vertex, on no edge: their contacts too
     // (module doc, shells touching).
@@ -3962,6 +3963,7 @@ fn pair<'n, 'b: 'n>(
             for br in &tr.branches {
                 if let CurveBound::ToSurfaces(d) = br.certificate.curve
                     && !unplaced(br)
+                    && scored(br).is_none()
                 {
                     t.curves
                         .push((Curve::Nurbs(br.curve.clone()), d, br.curve.domain()));
@@ -4338,6 +4340,17 @@ fn pair<'n, 'b: 'n>(
         }),
     }
     Ok(())
+}
+
+/// How far `b`'s curve is from what is scored, where it is: a crossing from the true one, and a side
+/// the surfaces cross along from each surface, as both faces are that near all along it (module
+/// doc, "A crossing with no place").
+fn scored(b: &Branch) -> Option<Length> {
+    match b.certificate.curve {
+        CurveBound::ToIntersection(d) => Some(d),
+        CurveBound::ToSurfaces(d) if b.certificate.stretch.is_some() && !unplaced(b) => Some(d),
+        CurveBound::ToSurfaces(_) => None,
+    }
 }
 
 /// Whether the stored surfaces cross along `b` at a place it does not claim (module doc, "A

@@ -548,6 +548,7 @@ mod tests {
                 walls: Some(vec![(ends, 1e-9)].into()),
                 read: None,
                 displaced: false,
+                stretch: None,
             },
         };
         let moved = local

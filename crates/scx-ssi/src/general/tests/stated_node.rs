@@ -376,6 +376,7 @@ fn met_pair(
         res.approx(),
         false,
         proofs,
+        super::super::SideReach::Half,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

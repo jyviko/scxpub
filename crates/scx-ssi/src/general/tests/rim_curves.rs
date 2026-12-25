@@ -18,6 +18,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
 use super::super::loops::Survey;
+
 use super::super::march::Rule;
 use super::super::rim_curves::{edge_crossings_last, trace};
 use super::super::rims::{normal, rims};
@@ -1040,7 +1041,7 @@ fn a_start_on_both_patches_sides_is_marched_last() {
                 [&pair[0].1, &pair[1].1],
                 res(),
                 res().zone(),
-                Proofs::Prove,
+                Rule::CERTIFIED,
                 &mut budget,
                 &stop,
             )

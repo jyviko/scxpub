@@ -164945,7 +164945,7 @@ figure is known: two equal tubes that cross touch where their two ellipses meet.
   at a slant, so both supports change at one joint. Lean past square: the straight link's rail on the chamfer crosses its
   seam short of the join, and the next link's rail on the top crosses the other seam short of it from the other side. Each link rolls on onto the
   two faces neither holds together. Refused (`RollOn`): the first link's piece found no link on its faces at the join.
-- `roll_on::meets_crosswise` reads that from the topology: the next link's rail on the face the first keeps leaves short of the
+- `roll_on::meets_across` (PF8642's, the same test) reads that from the topology: the next link's rail on the face the first keeps leaves short of the
   join, and it holds the face the first rolls onto. The two pieces are then one joint's (`Seam.meets`, row PF4478), checked there as before
   (`unmet_pieces`).
 - The pin takes one section across both blends, short of either's end row, each net held to it within the join's tolerance
@@ -164961,3 +164961,33 @@ figure is known: two equal tubes that cross touch where their two ellipses meet.
   `a_chord_s_width_is_not_the_ball_that_swings_over_the_crease`: lean -3 at that width, the angle at the crossing measured.
 - Open: lean -3 at r 0.1 and 0.2, which the pin's own test builds: one section lifted onto both nets would do it.
 - sampled: nothing new. retries: none.
+
+
+## PF7452 as built (2026-12-24, area-lab-taper-loft-10): a side up to the whole coincidence off a patch is the curve in a common and a join
+
+- The case: a loft from a circle to a slot, and a cone off the same circle, its axis 6e-6 to 2.2e-5 aside. The circle stands up to that far off the
+  cone. It was a stretch only to half the coincidence; past it the section beside it was traced, and the pair refused. solidcore builds all three.
+- `general::SideReach`: how far off the other patch a side stands for the section, `Half` as before or `Whole`. The Boolean asks `Whole` for a selection
+  that cannot keep a part of one operand cut off by the other (`mouth::Pinch::parts`): a union, an intersection. A subtract, a symmetric difference and
+  an arrangement kept for any selection ask `Half`.
+- Why the operation decides: with `Whole` the cut had the two walls crossing beside the circle (`FacesCross`, 6e-6 to 1.3e-5). PF7964 is the row for it.
+- Such a circle is kept as it stands (`Certificate::stretch`), at the distance proved for it, and not re-traced. The fits on the two faces of such a pair are
+  proved whole under Sample (`Build::fit_proofs`): with the rule on every fit, the cut at 1e-5 and -7e-6 built with its walls in the wrong order.
+- Any side standing for a crossing, to half or to the whole, claims its distance from the two walls alone (`CurveBound::ToSurfaces`, `walls` empty as the
+  crossing's mark, `Certificate::stretch`): at a small angle the crossing is far off it, `1.8e-4` for a foot `9e-6` off at 0.05 rad, or past the side's patch.
+  It claimed `ToIntersection` before, on main too. The check scores such a branch as before; its edge is recorded `CurveOnSurfaces`.
+- For every operation: where a side follows the patch's own side, that neither ends nor cuts the range (`Work::apart`, proved over the middle half). In the
+  quarter at each end a meeting is a crossing of its own unless the way from it to the middle is proved within the coincidence too;
+  a span ending at a touch concedes no more than its distance from
+  the walls, and its branch then claims the walls alone (`CurveBound::ToSurfaces`).
+- At any size (area-lab-taper-loft-12): a side's strip is read by the signed gap of the walls (`strip_foot`), so the crossing beside a side is that side's
+  wherever it lies in the strip; a start further than the coincidence from the side stays a start (`Pair::in_strip`); an arc whose last step runs past two
+  touches ends at the one it came by (`march::arrival_touch`).
+- Results (Sample, both signs, -1e-5 to 2e-5, at 0.1, 0.3 and 1 of the size): common and join build at each but 1.1e-5 and 1.2e-5, no definite finding, every
+  edge known to 1.2e-5 or better. At full size, 7e-6 to 8.5e-6 either way, one or two `LoopsCross` stay undecided in the common, and its full
+  check takes about 7 minutes at 8e-6 to 9e-6 (busy host; under 5 at the others). On NURBS walls, both small
+  sizes: the same, the join at 1.3e-5 with two undecided. main refused most of these at full size and at 0.3, and built all of them at 0.1.
+- `Whole` is asked under Sample only: as proved, the second curve's end at a touch inside the strip is `Uncertified` (the common and the join at 0.1 of the
+  size and 1.3e-5, which main builds). Under Prove the pair is as on main: refused at 7e-6 to 9e-6 at every size (`EdgeSurface`).
+- The cut is as on main at every offset run on both: the volume right, `RadialOrder` at the touch at the small sizes from 6e-6 to 1e-5 (PF8391), or refused.
+- sampled: the conceded span rests on the march's own debts (`RimStripWidth`, `MarchCert`), no new one. retries: none.

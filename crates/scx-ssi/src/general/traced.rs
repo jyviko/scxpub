@@ -739,7 +739,8 @@ pub struct Certificate {
     /// strip", option (A)), with the span's proved bound in mm (its residuals on both
     /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
     /// `None` where the branch has no such span; empty where a step that remade its curve
-    /// dropped them (the branch still runs through the strip: [`Branch::contact`]). A tube read at
+    /// dropped them (the branch still runs through the strip: [`Branch::contact`]), and along a
+    /// side standing for the section beside it ([`Self::stretch`]). A tube read at
     /// its nodes marks so the pieces its selected crossing goes on through (`tube.rs`, "Crossings
     /// of a pair so read"). In either case the mark says which curve goes on, not that the
     /// surfaces are proved to cross there.
@@ -753,6 +754,14 @@ pub struct Certificate {
     /// where every span was proved, or the branch was built by another method: the bounds are
     /// what is judged.
     pub read: Option<Reading>,
+    /// Whether the branch is a side of one surface along which the two cross, standing for the
+    /// section beside it (a crossing stretch, row PF3006), and how far off it was asked for (row
+    /// PF7452); `None` for any other branch. `curve` ([`CurveBound::ToSurfaces`], `walls` empty: no
+    /// distance from the crossing is claimed) and `on_surface` are the side's own distance from the surfaces, proved over its whole length, and
+    /// the curve is no solution of the two: where it stands past half the coincidence off one
+    /// there is nothing nearer to re-trace it to, and up to the whole coincidence
+    /// ([`SideReach::Whole`](super::SideReach::Whole)) it is on both.
+    pub stretch: Option<super::SideReach>,
     /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
     /// branch is not proved ([`Withheld::Displaced`]).
     pub displaced: bool,
@@ -803,6 +812,18 @@ impl Certificate {
         } else {
             bounds
         }
+    }
+
+    /// Whether this is a side the surfaces cross along ([`Self::stretch`]) on both within `zone`:
+    /// the curve is then taken as it stands, however near `zone` it is.
+    #[must_use]
+    pub fn is_side_within(&self, zone: Length) -> bool {
+        self.stretch == Some(super::SideReach::Whole)
+            && self.curve.to_surfaces() <= zone
+            && self.on_surface.iter().all(|o| match o {
+                OnSurface::Exact => true,
+                OnSurface::Within(w) => *w <= zone,
+            })
     }
 
     /// The certificate for the operands the other way round: each side's claims swapped.
@@ -1031,6 +1052,7 @@ mod tests {
             walls: None,
             read,
             displaced: false,
+            stretch: None,
         };
         let read = Reading {
             curve: mm(4e-7),

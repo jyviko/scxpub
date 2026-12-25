@@ -15,6 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::Contact;
 
 use super::super::loops::Side;
+use super::super::march::Rule;
 use super::super::rim_curves::trace;
 use super::super::rims::{Kind, RimPoint, is_an_end, ordered, rims};
 use super::rims::{Patch, TOL, floor, frames, line, patch, place, res};
@@ -95,8 +96,7 @@ fn a_start_that_leaves_a_stretch_s_end_behind_is_no_part_of_it() {
             );
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let zone = Length::from_mm(TOL);
-            let prove = scx_num::cert::Proofs::Prove;
-            let found = rims(s, e, res(), zone, prove, &mut budget, &stop)
+            let found = rims(s, e, res(), zone, Rule::CERTIFIED, &mut budget, &stop)
                 .unwrap()
                 .unwrap();
             let [stretch] = &found.stretches[..] else {
@@ -166,8 +166,7 @@ fn a_second_curve_beside_a_stretch_s_end_is_its_own() {
             );
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let zone = Length::from_mm(TOL);
-            let prove = scx_num::cert::Proofs::Prove;
-            let found = rims(s, e, res(), zone, prove, &mut budget, &stop)
+            let found = rims(s, e, res(), zone, Rule::CERTIFIED, &mut budget, &stop)
                 .unwrap()
                 .unwrap();
             let [stretch] = &found.stretches[..] else {
@@ -256,9 +255,8 @@ fn a_curve_that_leaves_by_the_far_side_before_the_stretch_is_not_its() {
                 );
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 let zone = Length::from_mm(TOL);
-                let prove = scx_num::cert::Proofs::Prove;
                 let mut rims_of = |s, e| {
-                    let found = rims(s, e, res(), zone, prove, &mut budget, &stop);
+                    let found = rims(s, e, res(), zone, Rule::CERTIFIED, &mut budget, &stop);
                     found.unwrap().unwrap().stretches
                 };
                 // the meeting runs off from the foot, so the foot is no stretch (row PF7890)

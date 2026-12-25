@@ -69,6 +69,7 @@ fn asked(
         Length::from_mm(1e-3),
         true,
         proofs,
+        super::super::SideReach::Half,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

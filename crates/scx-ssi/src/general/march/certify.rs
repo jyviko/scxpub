@@ -966,6 +966,10 @@ impl March<'_, '_> {
             }
         });
         let definitions = self.gaps.and_then(|_| definitions(&vs, &spans, round));
+        // A span conceded at its distance from the walls (`sampled_span`).
+        let is_held = spans.iter().zip(vs.windows(2)).any(|(s, w)| {
+            matches!((w, s.proved), ([a, b], Some(p)) if self.is_held_to_walls([a, b], &p))
+        });
         // The spans proved against the walls, as the refit of a loose branch keeps them
         // (ruling 12-12, option (A)): the same choice from where the ends lie as their proof.
         let walls: Vec<([Point3; 2], f64)> = spans
@@ -983,9 +987,11 @@ impl March<'_, '_> {
         // A span proved against the walls is bound by its distance to both walls, not to
         // their crossing (PF3776, ruling 12-13): inside the strip a point within the
         // coincidence of both lies up to `tol / rate` from the crossing, so a branch with such
-        // a span claims only `ToSurfaces`, as `CurveBound::join` joins the two claims.
+        // a span claims only `ToSurfaces`, as `CurveBound::join` joins the two claims. So does one
+        // with a span conceded at its distance from the walls, which names no span proved so.
         let bound = Length::from_mm(up(dist + round));
-        let curve = if walls.is_empty() {
+        let is_crossing = walls.is_empty() && !is_held;
+        let curve = if is_crossing {
             CurveBound::ToIntersection(bound)
         } else {
             CurveBound::ToSurfaces(bound)
@@ -993,12 +999,11 @@ impl March<'_, '_> {
         // `away` is a crossing's bound (distance from the intersection) away from the nodes; a
         // walls-proved span is bound only by its distance to both walls (PF3776), so a branch
         // with one states none.
-        let away = walls
-            .is_empty()
+        let away = is_crossing
             .then(|| away(&vs, &spans, round))
             .flatten()
             .filter(|a| a.within.mm() < up(dist + round));
-        let walls = (!walls.is_empty()).then(|| walls.into());
+        let walls = (!is_crossing).then(|| walls.into());
         Ok((
             vs,
             Certificate {
@@ -1012,6 +1017,7 @@ impl March<'_, '_> {
                 walls,
                 read,
                 displaced: false,
+                stretch: None,
             },
         ))
     }
@@ -1801,13 +1807,22 @@ impl March<'_, '_> {
         // with no middle refuses the run as under Prove (a run through vertices of two
         // different branches has no middle on the chord between them, and its samples read
         // the surfaces a whole radius off).
+        // A span that ends at a touch of a crossing stretch, its other end outside the strip,
+        // is conceded at no more than its distance from the two walls: beside the touch they
+        // part by less than the coincidence, and its distance from the section, a residual over
+        // their vanishing angle, says how far aside the section turns, not how far the span is
+        // off them (row PF7452: 0.055 recorded on a span within 1.05e-5 of both). Only what it
+        // keeps when no split helps is read so: it is split on as before. The branch then claims
+        // its distance from the surfaces alone ([`Self::is_held_to_walls`]).
         let gap = gap_span(a, b);
+        let at_touch = self.ends_at_strip_node([a, b]);
+        let held = |[x, y]: [f64; 2]| if at_touch { x.max(y) } else { f64::INFINITY };
         let conceded = match read {
             Some(r) if r.on.iter().all(|&o| o <= bar) => Some(Proved {
                 on: r.bound.0,
-                dist: r.bound.1.min(direct),
+                dist: r.bound.1.min(direct).min(held(r.bound.0)),
                 def: None,
-                read: Some((r.on, r.dist.min(direct))),
+                read: Some((r.on, r.dist.min(direct).min(held(r.on)))),
             }),
             _ if gap && direct.is_finite() => Some(Proved {
                 on: [direct; 2],
@@ -1829,6 +1844,20 @@ impl March<'_, '_> {
             conceded,
             stuck: false,
         }
+    }
+
+    /// Whether an end of a span is a node inside the coincidence strip of a crossing stretch.
+    fn ends_at_strip_node(&mut self, ends: [&Vert; 2]) -> bool {
+        ends.into_iter()
+            .any(|v| v.node.is_some() && self.strip_at(&v.uv).is_some())
+    }
+
+    /// Whether the span between `ends`, taken as `p`, may state its distance from the walls in
+    /// place of the section's (`sampled_span`): one that ends at a node in a crossing stretch's
+    /// strip, taken by its samples, and stating no more than they read off the walls.
+    fn is_held_to_walls(&mut self, ends: [&Vert; 2], p: &Proved) -> bool {
+        let [x, y] = p.on;
+        p.read.is_some() && p.dist <= x.max(y) && self.ends_at_strip_node(ends)
     }
 
     /// The bound the span `c` (first vertex at `uv`, residuals `on`) is proved within by
