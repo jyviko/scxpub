@@ -603,13 +603,34 @@ pub(crate) fn ahead(
             let contact = match read {
                 Ok(read) => {
                     retried = retried.or(read.retried);
-                    let Some(c) = read.value else {
-                        continue;
-                    };
-                    c
+                    read.value
                 }
                 Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(_) => return Err(InsertError::Stopped),
+            };
+            // no station: a ball as wide as the bar it goes round (row PF9074)
+            let feet = match &contact {
+                Some(c) => c
+                    .station
+                    .feet()
+                    .first()
+                    .copied()
+                    .zip(c.station.feet().get(1).copied())
+                    .map(|(p, q)| (c.faces, [p, q])),
+                None if bend == Bend::Convex => still_feet(
+                    body,
+                    edge,
+                    along,
+                    [(fa.face, &sa), (fb.face, &sb)],
+                    &ask.size,
+                    curve.point(interval.min()),
+                    cx.doc.resolution().approx().mm(),
+                )
+                .map(|feet| ([fa.face, fb.face], feet)),
+                None => None,
+            };
+            let Some((faces, feet)) = feet else {
+                continue;
             };
             let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
             // a law's band narrows and widens with it. On a plane along a straight
@@ -621,16 +642,13 @@ pub(crate) fn ahead(
                 Size::Law(l) => Some(l),
                 _ => None,
             };
-            let strip = match (law, along) {
-                (Some(l), Along::Line(dir)) => {
-                    LawWidth::of(l, edge, e.ends(), curve, *interval, dir, &contact, a)
+            let strip = match (law, along, &contact) {
+                (Some(l), Along::Line(dir), Some(contact)) => {
+                    LawWidth::of(l, edge, e.ends(), curve, *interval, dir, contact, a)
                 }
                 _ => None,
             };
-            for (k, &support) in contact.faces.iter().enumerate() {
-                let Some(&foot) = contact.station.feet().get(k) else {
-                    continue;
-                };
+            for (support, foot) in faces.into_iter().zip(feet) {
                 let Some(face) = body.face(support) else {
                     continue;
                 };
@@ -1104,6 +1122,56 @@ impl Along {
     }
 }
 
+/// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
+/// the bar it goes round, to `tol`: its centre stands still on the bar's axis, so the trace has no
+/// station of it (row `PF9074`). On the flat it touches the axis's point alone, and the band is
+/// all of the flat; on the wall it touches the circle its size along the bar from the flat. `a`
+/// is on `edge`. `None` for any other rim or size, a hole's among them: the flat's other loops
+/// cross no edge, so one point of each says that it lies inside the rim.
+fn still_feet(
+    body: &Brep,
+    edge: scx_brep::EdgeId,
+    along: Along,
+    faces: [(FaceId, &Surface); 2],
+    size: &Size,
+    a: Point3,
+    tol: f64,
+) -> Option<[Point3; 2]> {
+    let Along::Ring { centre, axis } = along else {
+        return None;
+    };
+    let Size::Radius(r) = size else {
+        return None;
+    };
+    let r = r.mm();
+    let radius = (a - centre).length();
+    ((radius - r).abs() <= tol).then_some(())?;
+    let (flat, _) = (faces.iter()).find(|(_, s)| matches!(s, Surface::Plane(_)))?;
+    (faces.iter()).find(|(_, s)| matches!(s, Surface::Cylinder(_)))?;
+    let flat = body.face(*flat)?;
+    let inside = |l: scx_brep::Loop<'_>| {
+        l.uses().any(|u| u.edge().id() == edge)
+            || l.uses().next().is_some_and(|u| match u.edge().shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let w = curve.point(interval.mid()) - centre;
+                    (w - axis * w.dot(axis)).length() < radius
+                }
+                EdgeShape::Collapsed => false,
+            })
+    };
+    flat.loops().all(inside).then_some(())?;
+    // the part lies under the flat, and so does the wall of its convex rim
+    let (_, out) = flat.outward_flat()?;
+    let down = a - out * r;
+    Some(faces.map(|(_, s)| {
+        if matches!(s, Surface::Plane(_)) {
+            centre
+        } else {
+            down
+        }
+    }))
+}
+
 /// The band on a support (a plane where `plane`, else `surface`) of a round running `along`
 /// the edge `a`..`b` with its contact there at `foot` (module docs): a strip or a ring on a
 /// plane, an arc on a cylinder along a straight edge, a slab on a cylinder or cone about a
@@ -1484,11 +1552,18 @@ impl Band {
         let (edge, contact) = (off(on), off(foot).length());
         let r = edge.length();
         let x = if r > 0.0 { edge / r } else { edge };
+        // a contact circle that is the axis's point bounds nothing: the band is all of the flat
+        // inside the edge
+        let lo = if contact > 0.0 {
+            r.min(contact)
+        } else {
+            f64::NEG_INFINITY
+        };
         Self::Ring {
             centre,
             axis,
             x,
-            radii: [r.min(contact), r.max(contact)],
+            radii: [lo, r.max(contact)],
             near: near.then_some(r >= contact),
         }
     }
@@ -1536,6 +1611,9 @@ impl Band {
             } => {
                 let w = foot - centre;
                 let r = (w - axis * w.dot(axis)).length();
+                if !radii[0].is_finite() {
+                    return None;
+                }
                 Some(Self::Ring {
                     centre,
                     axis,

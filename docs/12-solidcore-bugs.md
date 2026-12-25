@@ -108,6 +108,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
 - [`as-wide-rim-chamfer-just-past-edge-invalid`](#as-wide-rim-chamfer-just-past-edge-invalid): a chamfer on a sloped basin's rim, 5e-5 wider than the rim, gives an invalid body.
+- [`round-onto-round-beside-a-flush-boss-invalid`](#round-onto-round-beside-a-flush-boss-invalid): a round that rolls onto the next round is no solid where a flush boss's foot ends a hair inside it.
 - [`round-over-a-crease-gets-a-sliver-face`](#round-over-a-crease-gets-a-sliver-face): a round that ends across the crease of two others gets an extra two-edged face, and the body is invalid.
 - [`boss-on-chamfered-corner-dropped`](#boss-on-chamfered-corner-dropped): chamfering a corner that a boss stands on removes the boss without a word.
 - [`pocket-corner-on-chamfer-line-non-manifold`](#pocket-corner-on-chamfer-line-non-manifold): a chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.
@@ -6995,6 +6996,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Two more inputs refused the same way (rows PF7104, PF7105; R 50, h 20, bite 10, pin bce254529d): the bite at 180 degrees, across from the wall's seam, and two bites, at -30 and 60 degrees; rounds 11, 12, 19 and the chamfer of 12. Truths by the same integral, one bite then two: 146793.440120, 145444.300370, 133012.041692, 134439.813150; 144264.087382, 142996.877789, 131216.934054, 132609.903358. scx builds them, one blend face each.
 - And two bites that run into each other (rows PF8692, PF8693; the same disc, bites at -85 and -62.1 degrees, and at -85 and -62, where they leave a sliver of the disc between them; the round of 12). Truths, the rounded disc less the bites' union by quadrature about a bite's centre: 142999.855109 and 142997.729258. scx built 143025.345764 for the first, the round capped square at each bite and the ridge between them left, and refused the second; it builds both now.
 - Row: PF6211 (scx). Seen: pin 201c9b5c48.
+
+### `round-onto-round-beside-a-flush-boss-invalid`
+
+**solidcore makes no solid of a round that rolls onto the next round where a flush boss's foot ends a hair inside that round.**
+- Input (solidcraft#38653's shape, row PF9074): an L 7 high, 40 x 10 with a step to y = 15 from x = 20, a block 6 x 7 x 4 on z = 5 flush with the wall y = 10 whose foot ends at x = 16.6; the step's outer corner rounded 4, then its inner corner 4.
+- Truth: `7 (480 + 2.5 sqrt(55)) + 84` = 3573.783474, from the section, and the 84 of the block above it. The second round starts at 16.584 and the block lies in the flush wall it leaves.
+- solidcore (0b976da3bc, every fix on, run): `NotSolidBecause(Invalid)` at 16.6; right at 16.5, 16.57, and from 16.65 to 19.9.
+- scx: right at 16.6, Full clean, under Sample and Prove (`crates/scx-blend/tests/pin_c32_rounds.rs`).
+- Row: PF9074 (scx). Seen: pin 0b976da3bc.
 
 ### `sliver-top-taken-whole-refused`
 

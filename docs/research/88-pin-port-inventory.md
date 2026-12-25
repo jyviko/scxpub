@@ -166932,3 +166932,20 @@ others that built, and which ones moved with every change of rounding: 1.53125 w
   `u` and in length); `sc_d3_ball_rims::a_leaning_ball_pocket_s_rim_in_nets_is_chamfered_in_little_work` (the case, both sizes and modes, held to the volume and by the work the operation counts: 1,963 for the wider under Sample, 3,344,573 before).
 - Open: a sampled span that is on no curve of its own, as that one was, is still split to the resolution before its run is refused. No other body is known that has one.
 - sampled: none new. retries: none. slow-downs: none.
+## PF9074 as built (12-25): rounds scx refused by name, from the c32 repin
+
+Five of PF8951's refusals (`crates/scx-blend/tests/pin_c32_rounds.rs`), each asked on solidcore at 0b976da3bc first.
+
+| Pin | What scx said, and why | Now |
+|---|---|---|
+| #38653 `contact_beside_rolled_rail` | `OverflowsSideEdge` 3.976. The size was wrong: the round passes the boss. `turned_back` read a rail that ends past its side edge between two planes only, and here the other rail had rolled onto the first round's cylinder | the other support may be that cylinder. The run's own rail is already the contact between the plane and the cylinder, so solidcore's second reading of it from the offset profiles is not needed |
+| #37689, the ball beside it | `TooLarge` 5.53. The size was wrong: it is the way to the hole. A ball as wide as the bar stands still on the axis, the trace has no station of it, and `keep_features` then read no band | `still_feet`: the band is all of the flat, read in closed form. A boss on the end is kept the same way |
+| #37358 at the limit | a loop does not close: a missing case. All four edges of the end face come to points, and each cut fits both gaps left | the cut goes in the gap of the vertex it cuts off (`cut_at`) |
+| #37296 `overflow_first` in a turn | `TooLarge` 3.99. The size was wrong: the fin's round goes first within the second turn. `overflow_first` reads each ask, solidcore each edge, and the turn was one ask | `full_round_in_turns` gives the picks that share no vertex an ask each |
+| #38102, a chamfer, one piece alone, nicks of 0.9 and 0.5 at a round of 3 | no gap: solidcore refuses all of them too | as it was |
+
+- **pin-shape:** none. No retry, no new constant and no sampled site.
+- **Still refused by name:** a hole that holds the whole of the face a round a little narrower than the bar leaves (11.9 about
+  the axis), and a hole across the contact circle (a round of 6 there); solidcore builds both. A chamfer as wide as the bar over
+  such a hole. On NURBS twins: the flush boss, the ball as wide as its bar, and the lens at some sizes. The fin builds on them.
+- Two rounds just past a square part's side are built where they finish, and refused at some sizes (20.02 on 20); solidcore refuses them all.

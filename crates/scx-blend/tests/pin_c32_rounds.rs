@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Rounds and chamfers that came out silently wrong in solidcore until its 12-25 state (row
-//! `PF8951`), each held to a closed form, or to the same blend made without what stands in its
+//! `PF8951`, and `PF9074` for what scx then refused), each held to a closed form, or to the same blend made without what stands in its
 //! way, in both proof modes. Where solidcore's cure is a refusal, scx may build the body asked
 //! for, and is held to its measure.
 #![allow(
@@ -200,12 +200,7 @@ fn a_full_round_with_overflowing_uprights_rounds_every_edge() {
         for proofs in MODES {
             let r = round(&b, &edges, 5.0, proofs);
             let what = format!("{name}, {proofs:?}");
-            if takes > 5.0 * square {
-                // scx's second turn does not round the fin's edge into the crease yet
-                wrong.volume_or_refused(&what, &r, whole - takes, 1e-4);
-            } else {
-                wrong.volume(&what, &r, whole - takes, 1e-4);
-            }
+            wrong.volume(&what, &r, whole - takes, 1e-4);
         }
     }
     wrong.done();
@@ -318,8 +313,8 @@ fn a_sheet_round_into_a_hole_keeps_the_other_faces() {
 }
 
 /// solidcore's #37689, the case beside: rounds of 12 on both rims of a bar of radius 12 and
-/// height 24 make it a ball, `2304 pi`, and take a small blind hole in its bottom with them; scx
-/// refuses it still (without the hole it builds the ball).
+/// height 24 make it a ball, `2304 pi`, and take a small blind hole in its bottom with them (row
+/// `PF9074`).
 #[test]
 fn rounds_that_make_a_bar_a_ball_take_its_blind_hole() {
     let b = cut(
@@ -335,7 +330,7 @@ fn rounds_that_make_a_bar_a_ball_take_its_blind_hole() {
     let mut wrong = Wrong::default();
     for proofs in MODES {
         let r = round(&b, &rims, 12.0, proofs);
-        wrong.volume_or_refused(&format!("{proofs:?}"), &r, 2304.0 * PI, 1e-4);
+        wrong.volume(&format!("{proofs:?}"), &r, 2304.0 * PI, 1e-4);
     }
     wrong.done();
 }
@@ -371,7 +366,7 @@ fn stepped_block_with_flush_boss(foot: f64, square: bool, proofs: Proofs) -> Bre
 /// takes `16 - 4 pi` off it, and the second fills `2.5 sqrt(55) - 4` less two sectors of `4 pi`
 /// together: `480 + 2.5 sqrt(55)`, and the boss above the top. A boss whose foot ends short of the
 /// round is not in its way; one a little inside it lies in the flush wall the round leaves, and
-/// changes nothing either: scx refuses those still.
+/// changes nothing either (row `PF9074`).
 #[test]
 fn a_round_past_a_flush_boss_runs_onto_the_next_round() {
     let mut wrong = Wrong::default();
@@ -385,11 +380,7 @@ fn a_round_past_a_flush_boss_runs_onto_the_next_round() {
                 let b = stepped_block_with_flush_boss(foot, square, proofs);
                 let r = round(&b, &[edge_at(&b, [20.0, 10.0, 3.5])], 4.0, proofs);
                 let what = format!("square {square}, foot at {foot}, {proofs:?}");
-                if foot < 24.0 - 55.0_f64.sqrt() {
-                    wrong.volume(&what, &r, want, 1e-6);
-                } else {
-                    wrong.volume_or_refused(&what, &r, want, 1e-6);
-                }
+                wrong.volume(&what, &r, want, 1e-6);
             }
         }
     }
@@ -1089,6 +1080,279 @@ fn a_round_of_a_ribs_root_beside_the_seam_keeps_the_boss() {
             let r = round(&part, &[e], 1.5, proofs);
             let what = format!("seam {off} on, {proofs:?}");
             wrong.volume(&what, &r, vol(&part) + 12.0 * boss, 1e-3);
+        }
+    }
+    wrong.done();
+}
+
+/// solidcore's #38653, a size table (row `PF9074`): the foot of the flush boss anywhere under the
+/// second round, for four radii. With both rounds `r` the second's foot is at
+/// `20 + r - sqrt(4 r^2 - (2 r - 5)^2)`: the balls' centres stand `2 r` apart, `2 r - 5` of it
+/// across the step. On nets the round past the boss is refused by name.
+#[test]
+fn a_round_onto_a_round_passes_a_flush_boss_at_every_foot() {
+    let mut wrong = Wrong::default();
+    for r in [3.0_f64, 3.5, 4.0, 4.5] {
+        let up = 2.0 * r - 5.0;
+        let along = (4.0 * r * r - up * up).sqrt();
+        let foot = 20.0 + r - along;
+        // the section over y = 10 between the two centres: the foot's circle, then the top's
+        let mid = foot + along / 2.0;
+        let height = |x: f64| {
+            if x < mid {
+                r - (r * r - (x - foot) * (x - foot)).sqrt()
+            } else if x < 20.0 + r {
+                5.0 - r + (r * r - (20.0 + r - x) * (20.0 + r - x)).max(0.0).sqrt()
+            } else {
+                5.0
+            }
+        };
+        let section = 400.0 + summed(foot, 40.0, height);
+        for inside in [-1.0, 0.0101, 0.016, 0.116, 0.5, 1.5, 3.0] {
+            let end = foot + inside;
+            let l = extrude_xy(
+                polygon(&[
+                    [0.0, 0.0],
+                    [40.0, 0.0],
+                    [40.0, 15.0],
+                    [20.0, 15.0],
+                    [20.0, 10.0],
+                    [0.0, 10.0],
+                ]),
+                Vec::new(),
+                0.0,
+                7.0,
+            );
+            let b = union(&l, &block([end - 6.0, 3.0, 5.0], [6.0, 7.0, 4.0]));
+            let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            for (form, b) in [("as made", &b), ("net", &net)] {
+                for proofs in MODES {
+                    let what = format!("{r}, {inside} inside, {form}, {proofs:?}");
+                    let first = round(b, &[edge_at(b, [20.0, 15.0, 3.5])], r, proofs).unwrap();
+                    let got = round(&first, &[edge_at(&first, [20.0, 10.0, 3.5])], r, proofs);
+                    let want = 7.0 * section + 6.0 * 7.0 * 2.0;
+                    if form == "net" {
+                        wrong.volume_or_refused(&what, &got, want, 1e-4);
+                    } else {
+                        wrong.volume(&what, &got, want, 1e-4);
+                    }
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// How far in from its end face a round of `r` on the rim of a bar of radius 12 stands at `rho` from
+/// the axis: naught on what it leaves of the face.
+fn round_height(r: f64, rho: f64) -> f64 {
+    let t = (rho - (12.0 - r)).max(0.0);
+    r - (r * r - t * t).max(0.0).sqrt()
+}
+
+/// `f` of the distance from the bar's axis over the disc of radius `r` at `off` from it.
+fn over_disc(off: f64, r: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 400_u32;
+    let (dr, da) = (r / f64::from(n), PI / f64::from(n));
+    let mut sum = 0.0;
+    for i in 0..n {
+        let s = (f64::from(i) + 0.5) * dr;
+        for j in 0..n {
+            let a = (f64::from(j) + 0.5) * da;
+            sum += f((off * off + s * s + 2.0 * off * s * fmath::cos(a)).sqrt()) * s;
+        }
+    }
+    2.0 * sum * dr * da
+}
+
+/// solidcore's #37689, a size table (row `PF9074`): a bar of radius 12 and height 24, a hole in
+/// its bottom, rounded on both rims or that one, as wide as the bar and a little less. The ball as
+/// wide as the bar stands still on the axis, where the trace has no station of it: scx left the
+/// hole in the band and named 5.53, the way to the hole, as the size that fits. The part is the
+/// bar's section turned about its axis less the hole's column inside it, as solidcore's is. On a
+/// net the ball that stands still is refused by name.
+#[test]
+fn a_round_as_wide_as_the_bar_takes_the_holes_of_its_end() {
+    let mut wrong = Wrong::default();
+    let out = 6.219_186_990_827_105;
+    let turn =
+        Affine::rotation(Point3::new(7.0, -3.0, 2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for (off, hole, deep) in [
+        (out, 0.24, 1.06),
+        (out, 0.24, 25.0),
+        (out, 1.0, 3.0),
+        (1.6 * out, 0.24, 1.06),
+        (0.1, 0.24, 1.06),
+        (0.0, 0.24, 1.06),
+    ] {
+        let bar = cut(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([off, 0.0, -1.0], [0.0, 0.0, 1.0], hole, deep + 1.0),
+        );
+        // a hole that holds the whole of the face a smaller round leaves is refused still
+        let sizes: &[f64] = if off < 1.0 { &[12.0] } else { &[12.0, 11.9] };
+        for &r in sizes {
+            for both in [true, false] {
+                let low = |rho: f64| round_height(r, rho);
+                let high = |rho: f64| 24.0 - if both { low(rho) } else { 0.0 };
+                let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (high(rho) - low(rho)))
+                    - over_disc(off, hole, |rho| (deep.min(high(rho)) - low(rho)).max(0.0));
+                let picks: &[[f64; 3]] = &[[-12.0, 0.0, 0.0], [-12.0, 0.0, 24.0]];
+                let picks = if both { picks } else { &picks[..1] };
+                for proofs in MODES {
+                    let what =
+                        format!("hole {hole} deep {deep} at {off}, {r}, both {both}, {proofs:?}");
+                    let got = round(&bar, &edges_at(&bar, picks), r, proofs);
+                    wrong.volume(&what, &got, want, 2e-4);
+                    if r < 12.0 || deep > 2.0 {
+                        continue;
+                    }
+                    let turned = moved(&bar, &turn);
+                    let there: Vec<[f64; 3]> = picks
+                        .iter()
+                        .map(|&p| turn.apply(p3(p)))
+                        .map(|q| [q.x, q.y, q.z])
+                        .collect();
+                    let got = round(&turned, &edges_at(&turned, &there), r, proofs);
+                    wrong.volume(&format!("{what}, turned"), &got, want, 2e-4);
+                    let net = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+                    let got = round(&net, &edges_at(&net, picks), r, proofs);
+                    wrong.volume_or_refused(&format!("{what}, net"), &got, want, 2e-4);
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// The same bar with a boss on its end in place of the hole: under the round as wide as the bar the
+/// boss stands on its walls carried down to it.
+#[test]
+fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
+    let mut wrong = Wrong::default();
+    for off in [0.0, 0.5, 5.0] {
+        let b = union(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([off, 0.0, 22.0], [0.0, 0.0, 1.0], 1.0, 5.0),
+        );
+        let low = |rho: f64| round_height(12.0, rho);
+        let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
+            + over_disc(off, 1.0, |rho| 3.0 + low(rho));
+        for proofs in MODES {
+            let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], 12.0, proofs);
+            wrong.volume(&format!("boss at {off}, {proofs:?}"), &got, want, 2e-4);
+        }
+    }
+    wrong.done();
+}
+
+/// solidcore's #37358, `rounds_of_opposite_edges_that_just_meet_are_built`, a size table (row
+/// `PF9074`): the rounds of two opposite uprights of a square part, as wide as it is, leave the
+/// lens two quarter discs share, `r^2 (pi/2 - 1)`, whose end faces are two arcs between two
+/// points; just under it the closed form of what both leave, and just over it, where solidcore refuses,
+/// that or a refusal. A net may be refused.
+#[test]
+fn rounds_as_wide_as_a_square_part_leave_the_lens() {
+    let mut wrong = Wrong::default();
+    for side in [3.0, 20.0, 30.0, 45.0] {
+        let b = block([0.0; 3], [side, side, 20.0]);
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let half = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+        for corners in [[[side, 0.0], [0.0, side]], [[0.0, 0.0], [side, side]]] {
+            for (r, want) in [
+                (0.999 * side, None),
+                (side, Some(side * side * (PI / 2.0 - 1.0))),
+                (1.001 * side, None),
+            ] {
+                let reach = |t: f64| {
+                    if t < r {
+                        r - (r * r - (r - t) * (r - t)).sqrt()
+                    } else {
+                        0.0
+                    }
+                };
+                let want = 20.0
+                    * want.unwrap_or_else(|| {
+                        summed(0.0, side, |y| (side - reach(y) - reach(side - y)).max(0.0))
+                    });
+                for (form, b) in [("as made", &b), ("net", &net)] {
+                    let edges = edges_at(b, &corners.map(|[x, y]| [x, y, 10.0]));
+                    for proofs in MODES {
+                        let what = format!("{side}, {corners:?}, {r}, {form}, {proofs:?}");
+                        let got = round(b, &edges, r, proofs);
+                        // past the side solidcore refuses, and a net may be refused
+                        if r > side || form == "net" {
+                            wrong.volume_or_refused(&what, &got, want, 2e-4);
+                        } else {
+                            wrong.volume(&what, &got, want, 2e-4);
+                        }
+                    }
+                }
+            }
+        }
+        let turned = moved(&b, &half);
+        let at = |p: [f64; 3]| {
+            let q = half.apply(p3(p));
+            [q.x, q.y, q.z]
+        };
+        let edges = edges_at(&turned, &[at([side, 0.0, 10.0]), at([0.0, side, 10.0])]);
+        for proofs in MODES {
+            let want = 20.0 * side * side * (PI / 2.0 - 1.0);
+            wrong.volume(
+                &format!("{side}, turned, {proofs:?}"),
+                &round(&turned, &edges, side, proofs),
+                want,
+                1e-6,
+            );
+        }
+    }
+    wrong.done();
+}
+
+/// solidcore's #37296, a size table (row `PF9074`): a plate `2 r` thick, all its edges and a fin's
+/// upright rounded `r`, the fin 4 thick, so that past 4 its round runs over the fin's thickness.
+/// The plate is its mid-plane's rectangle swelled by `r`; the fin's round takes 15 times the
+/// corner outside its circle, cut off at the fin's far side.
+#[test]
+fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
+    let mut wrong = Wrong::default();
+    for r in [3.0, 3.9, 4.1, 4.5, 5.0, 6.0] {
+        let t = 2.0 * r;
+        let mut b = block([-40.0, -30.0, 0.0], [80.0, 60.0, t]);
+        for (corner, size) in [
+            ([-10.0, -10.0, t], [4.0, 20.0, 20.0]),
+            ([-10.0, -10.0, t], [7.0, 20.0, 5.0]),
+        ] {
+            b = union(&b, &block(corner, size));
+        }
+        let (l, w) = (80.0 - t, 60.0 - t);
+        let plate = l * w * t + (l + w) * PI * r * r + 4.0 / 3.0 * PI * r * r * r;
+        let wide = r.min(4.0);
+        let fin = 15.0 * summed(0.0, wide, |x| r - (r * r - (r - x) * (r - x)).sqrt());
+        let want = plate + 1600.0 + 300.0 - fin;
+        let mut picks = vec![[-6.0, 10.0, t + 12.0]];
+        for (x, y) in [(-40.0, -30.0), (40.0, -30.0), (40.0, 30.0), (-40.0, 30.0)] {
+            picks.push([x, y, r]);
+        }
+        for z in [0.0, t] {
+            picks.extend([
+                [0.0, -30.0, z],
+                [0.0, 30.0, z],
+                [-40.0, 0.0, z],
+                [40.0, 0.0, z],
+            ]);
+        }
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (form, b) in [("as made", &b), ("net", &net)] {
+            for proofs in MODES {
+                let what = format!("{r}, {form}, {proofs:?}");
+                wrong.volume(
+                    &what,
+                    &round(b, &edges_at(b, &picks), r, proofs),
+                    want,
+                    1e-4,
+                );
+            }
         }
     }
     wrong.done();
