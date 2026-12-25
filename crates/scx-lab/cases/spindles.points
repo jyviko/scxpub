@@ -454,7 +454,7 @@ point one_tilt_0_3_nurbs
   expect match
 
 point star_made_45
-  note Two stars 45 degrees apart, each spindle of the second revolved where it stands: 14 faces, 958.578016785 by quadrature. scx refuses it.
+  note Two stars 45 degrees apart, each spindle of the second revolved where it stands: 14 faces, 958.578016785 by quadrature.
   row PF7136
   mode sample
   param bodies star
@@ -471,11 +471,10 @@ point star_made_45
   param turn 45.0
   param valleys none
   pin {"area":715.6933314250747,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.57801678458}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point star_made_45_nurbs
-  note NURBS twin of star_made_45: Two stars 45 degrees apart, each spindle of the second revolved where it stands: 14 faces, 958.578016785 by quadrature. scx refuses it.
+  note NURBS twin of star_made_45: Two stars 45 degrees apart, each spindle of the second revolved where it stands: 14 faces, 958.578016785 by quadrature.
   row PF7136
   mode sample
   param bodies star
@@ -492,8 +491,7 @@ point star_made_45_nurbs
   param turn 45.0
   param valleys none
   pin {"area":715.693344872584,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845727}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 

@@ -197,7 +197,7 @@ mod certify;
 mod cone;
 mod held;
 
-pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor};
+pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor, span_residuals};
 
 /// How the march takes a branch's spans: the decision site
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
@@ -1398,7 +1398,7 @@ struct NodeRec {
 }
 
 /// The marcher's state across arcs.
-struct March<'a, 'b> {
+pub(super) struct March<'a, 'b> {
     sides: [Side<'a>; 2],
     tol: f64,
     res: f64,
@@ -1564,6 +1564,17 @@ pub(super) fn seam_point(
         Corr::Done(st) if (st.p - p).length() <= THROUGH_MOVE * tol => Some((st.uv, st.p, st.gap)),
         _ => None,
     })
+}
+
+/// A march over `surfaces` that only reads: what [`span_residuals`] asks its enclosures of.
+pub(super) fn reader<'a, 'b>(
+    surfaces: [&'a Surface; 2],
+    extents: [&Extent2d; 2],
+    tol: f64,
+    budget: &'b mut Budget,
+    stop: &'b Stop,
+) -> March<'a, 'b> {
+    March::new(surfaces, extents, &[], tol, tol, None, budget, stop)
 }
 
 /// The branch through `pts`, points of one arc of the intersection in order (each with its

@@ -358,6 +358,34 @@ fn hull3(ps: &[Vec3<Ivl>]) -> Option<Vec3<Ivl>> {
     Some(rest.iter().fold(*f, |h, p| h.hull(*p)))
 }
 
+/// Proved bounds of `|S_k(p_k(t)) - c(t)|` on both surfaces of one Hermite span of another
+/// writer ([`super::super::spindle_arc`]): each end its uv, point, unit tangent and uv
+/// velocities, the pcurves' Bézier points `pcs`, each of which the end's velocities give
+/// ([`March::residual`]). `None` where a side has no enclosure over the span.
+pub(in crate::general) fn span_residuals(
+    m: &mut March<'_, '_>,
+    ends: [([Point2; 2], Point3, Vec3, [Vec2; 2]); 2],
+    pcs: &[[Point2; 4]; 2],
+) -> Option<[f64; 2]> {
+    let [a, b] = ends.map(|(uv, p, t, vel)| Vert {
+        p,
+        uv,
+        t,
+        vel,
+        node: None,
+        arrive: None,
+        sided: false,
+        limited: None,
+    });
+    let c = Hermite::new(a.p, a.t, b.p, b.t);
+    let delta = span_length(a.p, a.t, b.p, b.t);
+    let [pa, pb] = pcs;
+    Some([
+        m.residual(0, &a, &b, pa, &c, delta)?,
+        m.residual(1, &a, &b, pb, &c, delta)?,
+    ])
+}
+
 /// A pcurve's span: the Bézier points of the cubic Hermite from `a` to `b` over a parameter
 /// of length `delta`.
 fn bez2(a: Point2, va: Vec2, b: Point2, vb: Vec2, delta: f64) -> [Point2; 4] {

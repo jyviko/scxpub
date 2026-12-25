@@ -105,6 +105,7 @@ mod lune_box;
 mod mitre_reach;
 mod mixed_split;
 mod near_pairs;
+mod near_spindles;
 mod near_tangent_cubic_wall;
 mod nearest_free_form;
 mod net_touch;

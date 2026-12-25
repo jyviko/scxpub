@@ -18,20 +18,27 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{
+    Cylinder, Definition, Plane, Sphere, SpindlePart, SpindleTorus, Surface, Torus, TorusPart,
+};
 
 use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use super::super::difference::{Difference, SpindlePair};
+use super::super::zeros::Join;
 
 use scx_algo::bernstein::Bernstein2;
 
 use super::super::zeros::{Rules as _, column, crossing_past};
 use super::{
-    Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
-    collapse_pole_spans, edge_bend, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
-    nearest_cross, off_traced_poles, placed_skipping, point_of_run, runs, runs_from, stand_again,
-    standing, touches,
+    Chain, Claim, Near, Open, Out, Placed, Touch, along_convex, clear_by, collapse_pole_spans,
+    edge_bend, face_gap, face_hull, feet_on, floor_answered, left_by_valleys, nearest_cross,
+    node_arms, off_traced_poles, onto_nodes, placed_skipping, point_of_run, runs, runs_from,
+    stand_again, standing, touches,
 };
+use crate::error::SsiError;
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
 /// length) and heights -2 to 2; the plane z = 0, its `u` and `v` along x and y, which meets
@@ -63,6 +70,8 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         rule: super::Rule::CERTIFIED,
         margined: std::sync::OnceLock::new(),
         unsettled: std::sync::OnceLock::new(),
+        nodes: &[],
+        beside: false,
     }
 }
 
@@ -1558,6 +1567,130 @@ fn a_corner_is_zero_only_where_every_square_there_reads_it_so() {
     assert_eq!(agreed(1, 1, Some((2, false))), (false, vec![(2, false)]));
     assert_eq!(agreed(0, 0, None), (true, vec![(3, true)]));
     assert_eq!(agreed(3, 1, Some((0, false))), (false, vec![(0, false)]));
+}
+
+/// The spindle of arc radius 109/6 about a circle of radius 91/6, its axis through the origin
+/// along `z`: its net, extent and torus. It is 3 mm from its axis at its widest.
+fn lemon(z: Vec3) -> (Surface, Extent2d, SpindleTorus) {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let p = SpindlePart::new(&f, mm(91.0 / 6.0), mm(109.0 / 6.0), TorusPart::Lemon).unwrap();
+    let over = p.over();
+    let Definition::Revolution(r) = p.surface().definition() else {
+        panic!("a revolution");
+    };
+    let t = r.spindle_torus(&over).unwrap();
+    (Surface::Nurbs(Arc::new(p.to_nurbs().unwrap())), over, t)
+}
+
+/// [`node_arms`] on two spindles 60 degrees apart. They cross in the planes square to the sum and
+/// to the difference of their axes, `a` and `b`, so at the node `3 a x b / |a x b|` the four arms
+/// run along `+-(a + b)` and `+-(a - b)`: that is where the chains are laid here, not read from the
+/// saddle.
+#[test]
+fn a_node_has_just_the_arms_its_saddle_gives_it() {
+    const TOL: f64 = 1e-5;
+    let a = Vec3::new(0.0, 0.0, 1.0);
+    let b = Vec3::new(0.75_f64.sqrt(), 0.0, 0.5);
+    let ((ns, all, ta), (_, _, tb)) = (lemon(a), lemon(b));
+    let d = Difference::of(&SpindlePair::new([ta, tb], [0.0; 2]).unwrap()).unwrap();
+    let p = Point3::new(0.0, 3.0, 0.0);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let node = ns
+        .invert(p, None, Some(&all), &mut budget, &stop)
+        .unwrap()
+        .into_foot()
+        .at;
+    assert!(all.x_min() < node.x && node.x < all.x_max());
+    let jet = ns.jet::<1>(node, [Approach::Above; 2]);
+    let (u, v) = (jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+    // `u` runs round the axis and `v` along it, square to each other.
+    let arm = |way: Vec3, end: Open| Chain {
+        verts: [0.0, 1e-3, 0.2]
+            .map(|s| {
+                let to = way * (s / way.length());
+                let uv = Point2::new(to.dot(u) / u.dot(u), to.dot(v) / v.dot(v));
+                (Point2::new(node.x + uv.x, node.y + uv.y), 1e-9)
+            })
+            .to_vec(),
+        ends: Some([end, Open::Loose]),
+        sag: 0.0,
+        net: 0.0,
+        d2: 0.0,
+    };
+    let ways = [a + b, a - b, (a + b) * -1.0, (a - b) * -1.0];
+    let beside =
+        Extent2d::from_bounds(node.x - 1e-7, node.y - 1e-7, node.x + 1e-7, node.y + 1e-7).unwrap();
+    let beside = Join {
+        uv: beside,
+        bbox: Extent3d::from_point(p).unwrap(),
+        more: 1e-6,
+    };
+    let ask = |e: &Extent2d, chains: &mut [Chain]| {
+        node_arms(
+            &d,
+            [0.0; 3],
+            (&ns, e),
+            &BTreeMap::new(),
+            std::slice::from_ref(&beside),
+            chains,
+            TOL,
+        )
+    };
+    let refused = |e: &Extent2d, mut chains: Vec<Chain>| {
+        let got = ask(e, &mut chains).map(|n| n.len());
+        assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{got:?}");
+    };
+
+    // Inside the extent: all four, each once, one of them read to leave by a rim in the ball.
+    let four = || -> Vec<Chain> {
+        ways.iter()
+            .enumerate()
+            .map(|(k, w)| arm(*w, if k == 3 { Open::Rim } else { Open::Node(k) }))
+            .collect()
+    };
+    let mut chains = four();
+    let nodes = ask(&all, &mut chains).unwrap();
+    assert_eq!(nodes.len(), 1);
+    // The two branches meet: what is read of the neck is `sqrt(2 |g| / k)` of the rounding of `D`,
+    // a few 1e-16 over a curvature of a few hundredths, 1.7e-7 mm here.
+    let (f, _) = nodes[0];
+    assert!((f.p - p).length() <= 1e-9, "{:?}", f.p);
+    assert!(f.neck <= 0.1 * TOL, "{}", f.neck);
+    // One node, by one name.
+    for c in &chains {
+        assert!(matches!(c.ends, Some([Open::Node(0), Open::Loose])));
+    }
+    onto_nodes(&mut chains, &nodes, &ns, TOL);
+    for c in &chains {
+        assert_eq!((c.verts.len(), c.verts[0].0), (3, nodes[0].0.uv));
+    }
+    for lost in 0..4 {
+        let mut chains = four();
+        chains.remove(lost);
+        refused(&all, chains);
+    }
+    let mut twice = four();
+    twice.push(arm(ways[0], Open::Node(0)));
+    refused(&all, twice);
+
+    // On the extent's rim, a meridian or the widest circle: the two arms on its side of it.
+    let cut = |x: f64, y: f64| Extent2d::from_bounds(x, y, all.x_max(), all.y_max()).unwrap();
+    for e in [cut(node.x, all.y_min()), cut(all.x_min(), node.y)] {
+        let stays = |c: &Chain| {
+            let at = c.verts[2].0;
+            at.x > e.x_min() && at.y > e.y_min()
+        };
+        let two = || -> Vec<Chain> { four().into_iter().filter(|c| stays(c)).collect() };
+        assert_eq!(two().len(), 2);
+        assert_eq!(ask(&e, &mut two()).unwrap().len(), 1);
+        for lost in 0..2 {
+            let mut chains = two();
+            chains.remove(lost);
+            refused(&e, chains);
+        }
+        refused(&e, four());
+    }
 }
 
 /// A side is read as a rim by its rounding only on the piece's field as made (row PF8460): the

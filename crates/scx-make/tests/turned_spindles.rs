@@ -238,10 +238,10 @@ fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
     };
     let want = spindle_volume();
     let one = |flip: f64, spin: f64| spindle(o, flip, 0.0, spin, doc);
-    let star = flat(&[0.0, 45.0, 90.0, 135.0], doc);
+    let star = flat(&[0.0, 45.0, 90.0, 135.0], Settings::new().proofs, doc);
     let two = op(&star, &turned(&star, 45.0, doc), BooleanOp::Union, doc);
     let three = op(&two, &turned(&star, 90.0, doc), BooleanOp::Union, doc);
-    let cross = flat(&[0.0, 90.0], doc);
+    let cross = flat(&[0.0, 90.0], Settings::new().proofs, doc);
     let (union, common) = (BooleanOp::Union, BooleanOp::Intersect);
     // the case lab's seven spindles whose copies' seams stand elsewhere
     let cases = [
@@ -468,44 +468,119 @@ fn turned(a: &Brep, deg: f64, doc: Document) -> Brep {
 }
 
 /// Spindles in the plane y = 0 at these leans from z, joined.
-fn flat(leans: &[f64], doc: Document) -> Brep {
+fn flat(leans: &[f64], proofs: Proofs, doc: Document) -> Brep {
     leans
         .iter()
         .map(|&lean| spindle(Point3::ORIGIN, lean, 0.0, 0.0, doc))
-        .reduce(|s, next| op(&s, &next, BooleanOp::Union, doc))
+        .reduce(|s, next| op_in(proofs, &s, &next, BooleanOp::Union, doc))
         .unwrap()
 }
 
 /// Two crossed spindles joined with a turned copy of them: 6 faces.
+fn crossed(proofs: Proofs) {
+    let doc = Document::default();
+    let cross = flat(&[0.0, 90.0], proofs, doc);
+    for (turn, want) in [(45.0, 613.154_991_056), (90.0, 640.987_070_661)] {
+        let copy = turned(&cross, turn, doc);
+        let both = op_in(proofs, &cross, &copy, BooleanOp::Union, doc);
+        is(&both, 6, want, &format!("{proofs:?}, turned {turn}"));
+    }
+}
+
 #[test]
 fn crossed_spindles_share_the_one_they_turn_about() {
-    let doc = Document::default();
-    let cross = flat(&[0.0, 90.0], doc);
-    for (turn, want) in [(45.0, 613.154_991_056), (90.0, 640.987_070_661)] {
-        let both = op(&cross, &turned(&cross, turn, doc), BooleanOp::Union, doc);
-        is(&both, 6, want, &format!("turned {turn}"));
-    }
+    crossed(Proofs::Prove);
+}
+
+#[test]
+fn crossed_spindles_share_the_one_they_turn_about_sampled() {
+    crossed(Proofs::Sample);
 }
 
 /// Stars of four spindles in one plane, turned about the spindle they share: 14 faces for two
 /// of them, 26 for all four (13 different spindles, each showing its two tips).
+fn stars(proofs: Proofs) {
+    let doc = Document::default();
+    let star = flat(&[0.0, 45.0, 90.0, 135.0], proofs, doc);
+    is(&star, 8, 681.678_882_643, "one star");
+    let join =
+        |s: &Brep, turn: f64| op_in(proofs, s, &turned(&star, turn, doc), BooleanOp::Union, doc);
+    let two = join(&star, 45.0);
+    is(&two, 14, 958.578_016_785, "two stars");
+    let four = [90.0, 135.0].iter().fold(two, |s, &turn| join(&s, turn));
+    is(&four, 26, 1_420.839_188_280, "four stars");
+}
+
 #[test]
 fn stars_share_the_spindle_they_turn_about() {
+    stars(Proofs::Prove);
+}
+
+#[test]
+fn stars_share_the_spindle_they_turn_about_sampled() {
+    stars(Proofs::Sample);
+}
+
+/// The star with every seam 30 degrees round from the plane square to it, off the points where the
+/// spindles touch: the same body.
+#[test]
+fn a_star_joins_with_its_seams_off_the_touch() {
     let doc = Document::default();
-    let star = flat(&[0.0, 45.0, 90.0, 135.0], doc);
-    is(&star, 8, 681.678_882_643, "one star");
-    let two = op(&star, &turned(&star, 45.0, doc), BooleanOp::Union, doc);
-    is(&two, 14, 958.578_016_785, "two stars");
-    let four = [90.0, 135.0].iter().fold(two, |s, &turn| {
-        op(&s, &turned(&star, turn, doc), BooleanOp::Union, doc)
-    });
-    is(&four, 26, 1_420.839_188_280, "four stars");
+    let star = [0.0, 45.0, 90.0, 135.0]
+        .map(|lean| spindle(Point3::ORIGIN, lean, 0.0, 30.0, doc))
+        .into_iter()
+        .reduce(|s, next| op_in(Proofs::Sample, &s, &next, BooleanOp::Union, doc))
+        .unwrap();
+    is(&star, 8, 681.678_882_643, "the star");
+}
+
+/// Stars whose next spindle meets one already cut back to its valley, which ends there on its widest
+/// circle, through the point where they all touch: the crossing's node is on the end of that face's
+/// extent. The volumes are integrated outside the kernel: `r^3 / 3` over the directions nearest each
+/// axis (Simpson, 400 and 800 steps, extrapolated).
+#[test]
+fn a_star_joins_a_spindle_cut_back_to_the_touch() {
+    let doc = Document::default();
+    let stars: [(&[f64], f64, usize, f64); 3] = [
+        (&[0.0, 10.0, 20.0, 30.0], 30.0, 8, 444.404_816_5),
+        (&[0.0, 60.0, 120.0, 30.0], 20.0, 8, 660.417_946_6),
+        (
+            &[0.0, 30.0, 60.0, 90.0, 120.0, 150.0],
+            20.0,
+            12,
+            780.511_942_6,
+        ),
+    ];
+    for (leans, seam, faces, want) in stars {
+        let star = (leans.iter())
+            .map(|&lean| spindle(Point3::ORIGIN, lean, 0.0, seam, doc))
+            .reduce(|s, next| op_in(Proofs::Sample, &s, &next, BooleanOp::Union, doc))
+            .unwrap();
+        is(&star, faces, want, &format!("{leans:?}, seams at {seam}"));
+    }
+}
+
+/// Two crossed spindles, and a copy of them turned 10 degrees about the second: the copies of the
+/// first touch where each has been cut back to its tips, on the box of a tip and off the tip itself.
+/// The volume is integrated outside the kernel as the others here.
+#[test]
+fn crossed_spindles_leaned_about_the_one_they_share_join() {
+    let doc = Document::default();
+    let (proofs, union) = (Proofs::Sample, BooleanOp::Union);
+    let cross = flat(&[0.0, 90.0], proofs, doc);
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::X, 10f64.to_radians()).unwrap();
+    let mut draft = cross.edit();
+    draft.transform(&lean, &doc).unwrap();
+    let copy = draft.finish(&doc).unwrap().0;
+    let both = op_in(proofs, &cross, &copy, union, doc);
+    is(&both, 6, 524.430_147, "leaned 10 degrees");
 }
 
 /// Known, row PF7136: a star made where it stands at 45 degrees, not turned there as a copy.
 /// Its spindles all touch at (-3 / sqrt 2, 3 / sqrt 2, 0), off the coordinate axes, and the
-/// general intersector leaves a region there undecided once the third joins. When it builds,
-/// this becomes a star like the ones above: 8 faces, 681.678882643.
+/// general intersector, the proving arm's, leaves a region there undecided once the third joins.
+/// Under Sample it joins (the case lab's point `star_made_45`). When it builds here too, this
+/// becomes a star like the ones above: 8 faces, 681.678882643.
 #[test]
 fn a_star_made_at_45_degrees_is_refused_at_the_spindles_touch() {
     let doc = Document::default();

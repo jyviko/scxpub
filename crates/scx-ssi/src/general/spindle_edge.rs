@@ -3,11 +3,18 @@
 //! PF7136): the zeros of the difference of their forms along its arc.
 //!
 //! Two spindles a hair apart are within the coincidence of each other over a long stretch of a
-//! seam, and a search by distance places its crossing anywhere there, or calls it a touch: a seam
-//! that dips into the other by less than the coincidence is one touch to it, not two crossings (row
-//! PF8449). The difference `D` ([`super::difference`]) keeps its own size along the arc however near
-//! the two are. Its sign counts how far either surface may lie from its recorded torus, so what is
-//! proved of it is proved of the two surfaces.
+//! seam, and a search by distance places its crossing anywhere there, or calls it a touch. The
+//! difference `D` ([`super::difference`]) keeps its own size along the arc however near the two
+//! are, and it is what the faces' section is traced on, so an edge's crossings found on it are the
+//! ends of that section.
+//!
+//! Sampled, `D` is the form the section is traced on, with the nodes the definitions allow
+//! ([`Difference::traced`]), one form for both orders of the pair: what is proved there is proved of
+//! that form, and a caller that takes the answer, an empty one too, owes that the surfaces cross
+//! where it does ([`Owed::BandNode`](scx_num::cert::Owed::BandNode), row PF7135). Under
+//! [`Proofs::Prove`] it is the recorded tori's own ([`Difference::of`]), its sign counts how far
+//! either surface may lie from its torus, and what is proved is proved of the two surfaces (row
+//! PF8449).
 //!
 //! The arc is one rational quadratic, `D` along it a polynomial of degree 6 with a bound of its
 //! coefficients' error. Each crossing given is a proved change of `D`'s sign within [`NEAR`] of the
@@ -20,6 +27,7 @@
 
 use scx_algo::bernstein::{Bernstein2, Bounded, RootLimits, bernstein_roots};
 use scx_curve::{Circle, Curve};
+use scx_num::cert::Proofs;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -335,18 +343,23 @@ impl SpindlePair {
     /// runs along it, an end of it lies within `reach` of it, `curve` is no meridian of the first, or
     /// its parameters are too coarse to name the places.
     ///
-    /// They are the surfaces' own: between two of them the arc is proved off the second surface,
-    /// wherever within their recorded distances from the tori the two lie, and at each it changes
-    /// sides, once on the tori themselves. That the surfaces, so near their tori, change sides no
-    /// more often there is not proved: several crossings within that small part of `reach` are read
-    /// as one place.
+    /// Under [`Proofs::Sample`] they are the crossings of the form the section is traced on, and
+    /// nothing is proved of the surfaces: whoever takes the answer owes that, `Some` of none as well
+    /// ([`Owed::BandNode`](scx_num::cert::Owed::BandNode)). In
+    /// every other mode they are the surfaces' own: between two of them the arc is proved off the
+    /// second surface, wherever within their recorded distances from the tori the two lie, and at
+    /// each it changes sides, once on the tori themselves. That the surfaces, so near their tori,
+    /// change sides no more often there is not proved: several crossings within that small part of
+    /// `reach` are read as one place.
     #[must_use]
     pub fn meridian_crossings(
         &self,
         curve: &Curve,
         over: Extent1d,
         reach: f64,
+        proofs: Proofs,
     ) -> Option<Vec<f64>> {
+        let sampled = matches!(proofs, Proofs::Sample);
         let [own, _] = self.tori();
         let arc = Arc::of(curve, over)?;
         let off = arc.off(own);
@@ -361,8 +374,12 @@ impl SpindlePair {
         {
             return None;
         }
-        let d = Difference::of(self)?;
-        let o = [own.origin.x, own.origin.y, own.origin.z];
+        let (d, o) = if sampled {
+            Difference::traced(self)?
+        } else {
+            (Difference::of(self)?, own.origin)
+        };
+        let o = [o.x, o.y, o.z];
         let read = |g: fn(&Vec3) -> f64| -> Option<Bounded> {
             Some(Bounded {
                 f: Bernstein2::new(2, 0, arc.z.iter().map(g).collect()).ok()?,
@@ -377,8 +394,8 @@ impl SpindlePair {
         let g = d.about(&z, &w, &arc.centre(o))?;
         let p = arc.controls(o);
         let coeffs = g.f.coefficients();
-        // `D` moves by at most this along a stretch where the arc and the surfaces stand off the
-        // tori, by weights of 1 at most: with the forms' slopes there, which fall to 0 at an apex.
+        // `D` moves by at most this along a stretch where the arc stands off its own torus, by
+        // weights of 1 at most: with the form's slope there, which falls to 0 at an apex.
         let rounding = casteljau_err(&g, 64);
         let err = |at: [f64; 2]| -> Option<f64> {
             let p = arc.part(at)?.controls(o);
@@ -387,13 +404,18 @@ impl SpindlePair {
                 a.hull(b).hull(c)
             };
             let y = [over(|v| v.x), over(|v| v.y), over(|v| v.z)];
-            Some(up(rounding + d.past(y, 0.0, off)))
+            let off = if sampled {
+                d.own_margin(y, off)
+            } else {
+                d.margins(y, 0.0, off).0
+            };
+            Some(up(rounding + off))
         };
         // An end within the coincidence of the other part is a vertex's contact.
         let (light, heavy) = arc.weights();
         for (s, v) in [(0.0, coeffs.first()?), (1.0, coeffs.last()?)] {
             let y = arc.about(s, o, 4.0 * reach);
-            let apart = v.abs() > up(d.past(y, reach, off) + err([s, s])?);
+            let apart = v.abs() > up(d.margins(y, reach, off).0 + err([s, s])?);
             if !apart && !d.by_other_part(y, reach, off) {
                 return None;
             }
@@ -420,11 +442,11 @@ impl SpindlePair {
             }
             last = Some(sign);
             if let Some(s) = s {
-                if !one_way(coeffs, [s - near, s + near], rounding) {
+                if !sampled && !one_way(coeffs, [s - near, s + near], rounding) {
                     return None;
                 }
                 let y = arc.about(s, o, 2.0 * reach);
-                if d.on_other_part(y) {
+                if d.on_field_part(y) {
                     let t = arc.param(s);
                     let after = found.last().copied().unwrap_or_else(|| over.min());
                     if !(after < t && t < over.max() && arc.stands_off(curve, t, s) <= named) {
