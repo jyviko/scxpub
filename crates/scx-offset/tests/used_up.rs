@@ -10,7 +10,6 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Ended, Mm, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::GapCause;
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -18,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use std::sync::Arc;
@@ -116,10 +115,27 @@ fn sides(b: &Brep) -> Vec<FaceId> {
     on.into_iter().map(|(_, f)| f).collect()
 }
 
-/// `b` with `faces` offset by `d`: the sound solid of volume `want`, and what it warns.
+/// `b` with `faces` offset by `d`: the sound solid of volume `want`, and what it warns; the
+/// same under both proof modes.
 fn moved(b: &Brep, asks: &[(FaceId, f64)], want: f64) -> (Brep, Vec<Warning>) {
+    let [proved, sampled] = [Proofs::Prove, Proofs::Sample].map(|p| moved_by(b, asks, want, p));
+    // On nets the sampled meets say so (`Decided`), and that alone.
+    let said: Vec<_> = sampled
+        .1
+        .into_iter()
+        .filter(|w| !matches!(w.kind, WarningKind::Decided { .. }))
+        .collect();
+    assert_eq!(proved.1, said);
+    proved
+}
+
+fn moved_by(b: &Brep, asks: &[(FaceId, f64)], want: f64, proofs: Proofs) -> (Brep, Vec<Warning>) {
     let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
-    let done = with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx)).unwrap();
+    let d = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let done = offset_faces(b, &asks, Join::Extend, &mut cx).unwrap();
     let got = volume(
         &done.body,
         RelAccuracy::new(1e-11).unwrap(),
@@ -399,22 +415,178 @@ fn spike(n: usize, out: f64, nets: bool) -> Brep {
     let b = with_cx(|cx| scx_make::polyhedron(&points, &faces, cx))
         .unwrap()
         .body;
-    if !nets {
-        return b;
+    if nets {
+        on_nets(&b, &[level(&b, 0.0), level(&b, 6.0)])
+    } else {
+        b
     }
+}
+
+/// `b` with the plane faces `ends` on the NURBS images of their planes.
+fn on_nets(b: &Brep, ends: &[FaceId]) -> Brep {
     let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
     let mut d = b.edit();
-    let ends = [level(&b, 0.0), level(&b, 6.0)];
-    for f in ends {
+    for &f in ends {
         let face = b.face(f).unwrap();
         let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
         d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(net));
     }
-    for f in ends {
+    for &f in ends {
         d.write_pcurves_fitting(f, &doc, Proofs::Prove, &mut budget, &stop)
             .unwrap();
     }
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The volume of [`regular`] run on to its point, 10 up.
+fn whole(n: usize) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let n = n as f64;
+    n * 25.0 * scx_num::fmath::tan(PI / n) * 10.0 / 3.0
+}
+
+/// A block 30 square and `deep` under its top at 0, less [`regular`] turned over: a pocket 6
+/// deep whose walls meet 10 down. `nets` says which faces are on one.
+fn pit(n: usize, deep: f64, nets: Nets) -> Brep {
+    #[allow(clippy::cast_precision_loss)]
+    let ring = |r: f64, z: f64| {
+        (0..n).map(move |k| {
+            let (s, c) = scx_num::fmath::sin_cos(TAU * k as f64 / n as f64);
+            Point3::new(r * c, r * s, z)
+        })
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let foot = 5.0 / scx_num::fmath::cos(PI / n as f64);
+    let points: Vec<_> = ring(foot, 0.0).chain(ring(0.4 * foot, -6.0)).collect();
+    let mut faces = vec![(0..n).collect::<Vec<_>>(), (n..2 * n).rev().collect()];
+    faces.extend((0..n).map(|k| {
+        let next = (k + 1) % n;
+        vec![k, k + n, next + n, next]
+    }));
+    let tool = with_cx(|cx| scx_make::polyhedron(&points, &faces, cx))
+        .unwrap()
+        .body;
+    let block = cuboid([-15.0, -15.0, -deep], [15.0, 15.0, 0.0]);
+    let b = op(&block, &tool, BooleanOp::Subtract);
+    match nets {
+        Nets::None => b,
+        Nets::Floor => on_nets(&b, &[level(&b, -6.0)]),
+        Nets::All => on_nets(&b, &b.faces().map(scx_brep::Face::id).collect::<Vec<_>>()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Nets {
+    None,
+    Floor,
+    All,
+}
+
+/// A tapered pocket's floor pushed down short of the point its walls meet in, to it and past it
+/// (row PF7500): the pocket ends in the point, and what ends short is the opening. The same with
+/// the floor on a net, and with every face on one.
+#[test]
+fn a_tapered_pockets_floor_pushed_to_and_past_its_point() {
+    for (n, nets) in [3, 4, 5]
+        .into_iter()
+        .flat_map(|n| [Nets::None, Nets::Floor, Nets::All].map(|k| (n, k)))
+    {
+        let b = pit(n, 20.0, nets);
+        let left = |cut: f64| 30.0 * 30.0 * 20.0 - whole(n) * cut;
+        let floor = level(&b, -6.0);
+        let point = [0.0, 0.0, -10.0];
+        assert_eq!(moved(&b, &[(floor, -3.9)], left(1.0 - 1e-6)).1, []);
+        used_up(
+            &moved(&b, &[(floor, -4.0)], left(1.0)).1,
+            floor,
+            point,
+            4.0,
+            0.0,
+        );
+        let past = moved(&b, &[(floor, -9.0)], left(1.0));
+        let ends = (Some(4.0), 9.0);
+        short(&past, floor, (point, point), ends, Ended::Opening);
+    }
+}
+
+/// A pocket 16 by 10 at its mouth, whose two long walls meet along a line 10 down and 6 long: its
+/// floor pushed past it ends the opening on the middle of that ridge.
+#[test]
+fn a_tapered_pockets_floor_pushed_past_a_ridge() {
+    let block = cuboid([-15.0, -15.0, -20.0], [15.0, 15.0, 0.0]);
+    let b = op(&block, &tapered(8.0, 5.0, 0.0, -1.0), BooleanOp::Subtract);
+    let floor = level(&b, -6.0);
+    let (body, said) = moved(&b, &[(floor, -9.0)], 18000.0 - 1900.0 / 3.0);
+    let [w] = &said[..] else { panic!("{said:?}") };
+    let WarningKind::EndedShort {
+        at,
+        reached: Some(reached),
+        lost,
+        what,
+        ..
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    close(at, [0.0, 0.0, -10.0]);
+    assert!((reached.mm() - 4.0).abs() < 1e-9);
+    assert_eq!((lost, what), (Some(floor), Ended::Opening));
+    let low: Vec<_> = body
+        .vertices()
+        .filter(|v| (v.point().z + 10.0).abs() < 1e-9)
+        .collect();
+    assert_eq!(low.len(), 2);
+}
+
+/// The pocket's walls moved into it by 2.5, its floor asked nothing: it closes on the way, and
+/// the point stands where the block's walls would put it, `2.5 sqrt 5` higher.
+#[test]
+fn walls_moved_into_a_tapered_pocket_use_up_its_floor() {
+    let lean = 5f64.sqrt();
+    let h = 10.0 - 2.5 * lean;
+    for n in [3, 4, 5] {
+        let b = pit(n, 20.0, Nets::None);
+        let floor = level(&b, -6.0);
+        let walls: Vec<_> = b
+            .face(floor)
+            .unwrap()
+            .uses()
+            .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
+            .filter(|&f| f != floor)
+            .map(|f| (f, 2.5))
+            .collect();
+        assert_eq!(walls.len(), n);
+        let want = 30.0 * 30.0 * 20.0 - whole(n) * h * h * h / 1000.0;
+        let (_, said) = moved(&b, &walls, want);
+        used_up(&said, floor, [0.0, 0.0, -h], 4.0 / lean, 6.0 - h);
+    }
+}
+
+/// The point of the pocket would come out through the underside, 8 down, or into a hollow
+/// between 7 and 12 down: the walls do not end the pocket alone, and it is refused, by the
+/// floor's name or for want of room behind it.
+#[test]
+fn a_tapered_pocket_whose_point_meets_the_body_is_refused() {
+    let hollow = cuboid([-6.0, -6.0, -12.0], [6.0, 6.0, -7.0]);
+    for (n, by) in [3, 4, 5]
+        .into_iter()
+        .flat_map(|n| [(n, -4.0), (n, -9.0), (n, -30.0)])
+    {
+        let holed = op(&pit(n, 20.0, Nets::None), &hollow, BooleanOp::Subtract);
+        for b in [pit(n, 8.0, Nets::None), holed] {
+            let floor = level(&b, -6.0);
+            let refused = with_cx(|cx| offset_faces(&b, &[(floor, mm(by))], Join::Extend, cx));
+            // or there is no room behind it: the wall under the floor is 2 thick
+            let named = match &refused {
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces, ..
+                })) => faces.contains(&floor),
+                Err(OffsetError::NoRoom { .. }) => true,
+                _ => false,
+            };
+            assert!(named, "{n} {by}: {refused:?}");
+        }
+    }
 }
 
 /// Row PF7962: the top of three or five even walls pushed out short of the point they meet in, to
@@ -422,8 +594,7 @@ fn spike(n: usize, out: f64, nets: bool) -> Brep {
 #[test]
 fn a_top_of_three_or_five_sides_pushed_to_and_past_its_point() {
     for n in [3, 5] {
-        #[allow(clippy::cast_precision_loss)]
-        let whole = n as f64 * 25.0 * scx_num::fmath::tan(PI / n as f64) * 10.0 / 3.0;
+        let whole = whole(n);
         let b = regular(n, false);
         let top = level(&b, 6.0);
         let apex = [0.0, 0.0, 10.0];
@@ -434,31 +605,23 @@ fn a_top_of_three_or_five_sides_pushed_to_and_past_its_point() {
     }
 }
 
-/// The same tops on nets, their walls planes: built short of the point. At it and past it no
-/// closing is read on a net, and the move is refused by name, as the pin refuses it on planes.
+/// The same tops on nets, their walls planes, and with every face on a net: at the point and
+/// past it as on planes (row PF7500).
 #[test]
-fn a_top_on_a_net_pushed_to_its_point_is_refused_by_name() {
-    for n in [3, 5] {
-        #[allow(clippy::cast_precision_loss)]
-        let whole = n as f64 * 25.0 * scx_num::fmath::tan(PI / n as f64) * 10.0 / 3.0;
-        let b = regular(n, true);
+fn a_top_on_a_net_pushed_to_and_past_its_point() {
+    for (n, all) in [3, 4, 5].into_iter().flat_map(|n| [(n, false), (n, true)]) {
+        let b = regular(n, !all);
+        let b = if all {
+            on_nets(&b, &b.faces().map(scx_brep::Face::id).collect::<Vec<_>>())
+        } else {
+            b
+        };
         let top = level(&b, 6.0);
-        assert_eq!(moved(&b, &[(top, 3.9)], whole * (1.0 - 1e-6)).1, []);
-        for d in [4.0, 9.0] {
-            let refused = with_cx(|cx| offset_faces(&b, &[(top, mm(d))], Join::Extend, cx));
-            assert!(
-                matches!(
-                    &refused,
-                    Err(OffsetError::Unsupported(
-                        OffsetUnsupported::TopologyChanges {
-                            cause: Some(TopologyCause::Gap(GapCause::EdgeVanishes { .. })),
-                            ..
-                        }
-                    ))
-                ),
-                "{n} {d}: {refused:?}"
-            );
-        }
+        let apex = [0.0, 0.0, 10.0];
+        assert_eq!(moved(&b, &[(top, 3.9)], whole(n) * (1.0 - 1e-6)).1, []);
+        used_up(&moved(&b, &[(top, 4.0)], whole(n)).1, top, apex, 4.0, 0.0);
+        let past = moved(&b, &[(top, 9.0)], whole(n));
+        short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Part);
     }
 }
 

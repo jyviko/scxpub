@@ -163659,3 +163659,31 @@ stands 2.86 radii past its round. A law's pieces placed at different scales are 
 
 A mirrored cone's face could not be moved at all: `replace::placed_within` read the height of a vertex along the frame's
 `z` and compared it with the domain of `v`, which runs in the cone's sense (`ConePastApex`).
+
+## PF7500 slice 4a as built (2026-12-24): a tapered pocket's floor, and faces on flat nets
+
+Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 9" for tops on nets, and the pocket's floor under "Still refused, slice 4". `offset_faces` only.
+
+- **The pocket.** A pocket's floor pushed to the point or ridge its walls meet in, or past it, or closed by its walls moved in, is the tapered top of row `PF7962` turned over. The same route takes it
+  (`scx-offset` `lens.rs`, `used_up::shut_among_planes`): every normal and distance is read into the solid (`Tip::side` -1), every edge of the floor has to be concave, and the tip left is of air. The finished body
+  is held to the same two checks (`tip_alone`, `tip_clear`): nothing of the body may stand in the tip, before the move or after it. So a pocket whose point would come out through the underside or into a hollow is refused, by the
+  floor's name or `NoRoom`. The warning is slice 2's: `EndedShort` with `Ended::Opening`, or `FaceUsedUp`.
+- **Flat nets.** `scx_brep::Face::outward_flat` gives the plane and outward normal of a plane face, or of a net whose control points all stand within a thousandth of the zone of one plane, no weight under zero:
+  the net lies in their hull. The closing, the checks of the tip and the warning's `clear` and `reached` read it, and so does `scx_local`'s `planar_end`, which tells whether four or more straight spokes meet in a tip.
+  Any other net is refused as before.
+- Pin d917cbe37f, planes, `offset_faces` and `transform_face`: builds the pocket at 3.9 of 4 and refuses at 4 and 9 (`EdgeVanishes`), 3 to 5 sides; `NoRoom` where the block is 8 deep. So this is past the pin.
+- Truth, a block 30 x 30 x 20 less a pocket 5 from its axis at the mouth, 6 deep, its walls meeting 10 down: 18000 less 433.012702 (3 sides), 333.333333 (4), 302.726053 (5), at 4 and at 9. The ridge, 16 x 10 at the mouth: 18000 - 1900/3.
+- Changed expectation: `a_top_on_a_net_pushed_to_its_point_is_refused_by_name` held the refusal; now `a_top_on_a_net_pushed_to_and_past_its_point` holds the closed form.
+- Tests (`scx-offset` `used_up.rs`, each body built under both proof modes with the same warnings, Full check clean): three to five sides, at 3.9, 4 and 9, on planes, with the floor or the top and bottom on nets, and with every face on one; the ridge; the
+  walls moved in; the refusals.
+
+- **Past a net's end (12-25, t2 1272Q).** The control points enclose a net over its own parameters alone; past an open end it goes on as its last span's polynomial. `Face::net_cover` gives the
+  parameters that hold the whole face, and none for a face that runs past an open end, however little; `Face::net_cover_past` gives them with a bound on how far such a face is from the net over them,
+  `((1 + 2t)^p - 1) / 2` of the control points' diameter for `t` of the last span at degree `p` (with weights `N r / (1 - N r)`, `N` twice that and `r` the largest weight over the least). A loop the fit writes on an end passes it by a rounding, so refusing every such face refuses
+  the closed forms on nets (tried: 2 of the 20 tests); and no fixed allowance will do, as over a span 8192 long a billionth past the end is 7.6e-6 of travel (t2 1280Q; `consumed.rs`, `a_face_a_hair_past_the_end_of_its_net_is_bounded_as_far_as_it_goes`). The hull is read to the box's own sides: `thin::net_hull` made the far one as `a + (b - a)`, which can stop short of `b` (t2 1285L; `a_face_to_the_end_of_a_short_last_span_is_bounded_to_the_end`). It reads the loops' own box: the uv box and `uv_cover` are cut to an open end, and hide what runs past it. `outward_flat` reads the second, with the stored
+  homogeneous points of a net with weights. So do the bounds of a net face in `scx-offset` (`consumed::extent`, `lens::far`, the lens on a net, `thin`'s net faces), which cut the face's box to the
+  net's domain before and so left out what ran past it, or past the cut of a period.
+- Tests, `scx-local` `delete.rs`: `a_lid_on_a_flat_net_over_five_walls_closes_as_on_a_plane` (plain deletion) and `a_face_that_runs_on_past_the_end_of_a_flat_net_is_not_read_as_flat` (last row 6e-9
+  up, 5e-7 half a zone past the end, as far as a finished body lets a face run on with no bound recorded).
+
+sampled: none new; on nets the meets of walls and floor owe what they owed (`MarchCert`, `GateLiftSampled`) under Sample, nothing under Prove. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.

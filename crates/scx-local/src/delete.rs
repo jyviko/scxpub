@@ -6087,10 +6087,11 @@ enum PlanarEnd {
 /// Four spokes can also meet in two pairs very close to a tip.
 /// Choose the first meetings along the spokes before testing their
 /// separation. A small miss from one spoke does not bound the ridge.
+/// A flat net counts as its plane, the lid's and the walls'.
 fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<PlanarEnd> {
     let [id] = faces else { return None };
     let cap = body.face(*id)?;
-    if cap.loops().len() != 1 || !matches!(cap.surface(), Surface::Plane(_)) {
+    if cap.loops().len() != 1 || cap.outward_flat().is_none() {
         return None;
     }
     let ray = |r: &Run| {
@@ -6121,16 +6122,14 @@ fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<P
     };
     let hit = |i: usize| {
         let (a, t) = ray(runs.get(i)?)?;
-        let Surface::Plane(plane) = body.face(runs.get((i + 2) % runs.len())?.face)?.surface()
-        else {
-            return None;
-        };
-        let n = plane.frame().z().as_vec();
+        let (at, n) = body
+            .face(runs.get((i + 2) % runs.len())?.face)?
+            .outward_flat()?;
         let den = n.dot(t);
         if den.abs() <= 128. * f64::EPSILON {
             return None;
         }
-        let travel = (plane.frame().origin() - a).dot(n) / den;
+        let travel = (at - a).dot(n) / den;
         (travel.is_finite() && travel > tol).then_some(a + t * travel)
     };
     if runs.len() > 4 {
@@ -6138,10 +6137,7 @@ fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<P
         // put the finite ends together, particularly for shallow spokes.
         // Parameterize the rays by the travel of the cap. The first
         // closing side gives the event at which to compare all vertices.
-        let Surface::Plane(plane) = cap.surface() else {
-            return None;
-        };
-        let axis = plane.frame().z().as_vec();
+        let axis = cap.outward_flat()?.1;
         let normal = axis * ray(runs.first()?)?.1.dot(axis).signum();
         let mut spokes = Vec::with_capacity(runs.len());
         for r in runs {
@@ -6177,7 +6173,7 @@ fn planar_end(body: &Brep, faces: &[FaceId], runs: &[Run], tol: f64) -> Option<P
     for r in runs {
         if r.bounds.len() != 1
             || !seen.insert(r.face)
-            || !matches!(body.face(r.face)?.surface(), Surface::Plane(_))
+            || body.face(r.face)?.outward_flat().is_none()
         {
             return None;
         }

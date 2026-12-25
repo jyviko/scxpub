@@ -14,13 +14,15 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
-use scx_nurbs_surface::ParamAxis;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Enclosed, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
 use crate::id::ShellId;
-use crate::record::{EdgeGeom, EdgeShape, FaceRecord, LoopRecord, UseGeom, VertexRecord};
+use crate::record::{EdgeGeom, EdgeShape, FaceRecord, FaceSide, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
 
@@ -232,6 +234,166 @@ fn extent_tol(loose: Extent2d) -> f64 {
         .iter()
         .fold(1.0_f64, |m, c| m.max(c.abs()));
     1e-12 * scale
+}
+
+/// The part `[from, to]` of a net's direction as a stretch of the net's own parameters, along
+/// `axis`, and how far its continuation past an open end leaves the control points' hull and the
+/// net: see [`Face::net_cover_past`]. The second is `(1 + 2t)^p - 1` rounded up, `p` the degree and
+/// `t` how far past in parts of the last span kept.
+fn on_net(net: &NurbsSurface<3>, axis: ParamAxis, [from, to]: [f64; 2]) -> Option<([f64; 2], f64)> {
+    let (domain, knots) = (net.domain(), net.knots(axis));
+    let [lo, hi] = match axis {
+        ParamAxis::U => [domain.x_min(), domain.x_max()],
+        ParamAxis::V => [domain.y_min(), domain.y_max()],
+    };
+    if from >= lo && to <= hi {
+        return Some(([from, to], 0.0));
+    }
+    if net.period(axis).is_some() {
+        return Some(([lo, hi], 0.0));
+    }
+    let (a, b) = (from.max(lo), to.min(hi));
+    let first = knots.iter().find(|&&k| k > lo)?.min(b) - lo;
+    let last = hi - knots.iter().rev().find(|&&k| k < hi)?.max(a);
+    if !(first > 0.0 && last > 0.0) {
+        return None;
+    }
+    let t = ((lo - from).max(0.0) / first).max((to - hi).max(0.0) / last);
+    // the mean value of the power's slope, at most its last: no digits lost for a small `t`
+    let p = net.degree(axis);
+    #[allow(clippy::cast_precision_loss)]
+    let slope = (1..p).fold(2.0 * p as f64, |x, _| x * (1.0 + 2.0 * t));
+    Some(([a, b], slope * t * (1.0 + 1e-12)))
+}
+
+impl Face<'_> {
+    /// Parameters of the face's net, inside its domain, over which the net holds the whole face:
+    /// what a caller has to read the control points of to speak of the face (they enclose it
+    /// where no weight is under zero). `None` for a face on no net, and for one that runs on past
+    /// an open end of its net, however little: there the net goes on as its last span's
+    /// polynomial, which leaves the hull ([`Face::net_cover_past`] bounds by how much). A face that
+    /// crosses the cut of a direction with a period gets the whole of it.
+    #[must_use]
+    pub fn net_cover(self) -> Option<Extent2d> {
+        let (uv, past) = self.net_cover_past()?;
+        (past == 0.0).then_some(uv)
+    }
+
+    /// [`Face::net_cover`], cut to the net's domain where the face runs on past an open end, and
+    /// how far the face is then from the net over it at most, as a share of the diameter of the
+    /// control points there: 0 where it does not run past.
+    ///
+    /// The uv box and [`Face::uv_cover`] do not tell: both are cut to the domain's open ends. A
+    /// loop written on an end passes it by a rounding, and a finished body may run on past one by
+    /// as much as its use's bound, a zone where none is recorded, which can be many times the
+    /// net's last span. A loop on the end whose box is only loose does not pass it
+    /// ([`UseGeom::stays`]).
+    ///
+    /// Past the end by `t` of its last span a polynomial of degree `p` is its last span's control
+    /// points weighed by Bernstein's polynomials at `1 + t`, which sum to 1 and in size to
+    /// `(1 + 2t)^p`. The difference to the net's point at the end weighs them by numbers that sum
+    /// to 0 and in size to at most `N = (1 + 2t)^p - 1` in all, so it is at most `N / 2` of their
+    /// diameter; past ends of both directions `1 + N` is the two sizes' product. Over a net with
+    /// weights, the largest `r` times the least, it is `N r / (1 - N r)`; `None` where that is over 1.
+    ///
+    /// perf: the loops' stored numbers read once for a side cut to an open end, and the weights
+    /// where one is passed.
+    #[must_use]
+    pub fn net_cover_past(self) -> Option<(Extent2d, f64)> {
+        let Surface::Nurbs(net) = self.surface() else {
+            return None;
+        };
+        let (c, whole) = (
+            self.uv_cover()?,
+            Boundary::of(self.rec).uncut_box(self.rec)?,
+        );
+        let side = |axis, cut: f64, whole: f64, above| {
+            let kept = cut == whole
+                || net.period(axis).is_some()
+                || self.uses().all(|u| u.geom().stays(axis, cut, above));
+            if kept { cut } else { whole }
+        };
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        let ([x0, x1], nu) = on_net(
+            net,
+            u,
+            [
+                side(u, c.x_min(), whole.x_min(), true),
+                side(u, c.x_max(), whole.x_max(), false),
+            ],
+        )?;
+        let ([y0, y1], nv) = on_net(
+            net,
+            v,
+            [
+                side(v, c.y_min(), whole.y_min(), true),
+                side(v, c.y_max(), whole.y_max(), false),
+            ],
+        )?;
+        let uv = Extent2d::from_bounds(x0, y0, x1, y1)?;
+        let size = nu * (1.0 + nv) + nv;
+        if size == 0.0 {
+            return Some((uv, 0.0));
+        }
+        let past = match net.weights() {
+            None => 0.5 * size,
+            Some(w) => {
+                let w = w.points().iter();
+                let (least, most) =
+                    w.fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)));
+                let share = size * most / least;
+                if !(least > 0.0 && share <= 0.5) {
+                    return None;
+                }
+                share / (1.0 - share)
+            }
+        };
+        past.is_finite().then_some((uv, past * (1.0 + 1e-12)))
+    }
+
+    /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
+    /// own, or the one its net lies in. A net with no weight under zero lies in the hull of its
+    /// control points over its own parameters, and every one of them is read, as it is stored,
+    /// within a thousandth of the zone of the plane, or so much nearer that the face is too where it
+    /// runs on past its net ([`Face::net_cover_past`]); the normal is the net's own in the middle of
+    /// the face. `None` for a face that is not flat so, or has solid on both sides or on neither.
+    // perf: a net's control points, read once until one stands off.
+    #[must_use]
+    pub fn outward_flat(self) -> Option<(Point3, Vec3)> {
+        let solid = |side| self.shell(side).region().is_solid();
+        let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => 1.0,
+            (true, false) => -1.0,
+            _ => return None,
+        };
+        let (at, n) = match self.surface() {
+            Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec()),
+            s @ Surface::Nurbs(net) => {
+                let (cover, past) = self.net_cover_past()?;
+                let (lo, hi) = (cover.min(), cover.max());
+                let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+                let (at, n) = (s.point(mid), s.normal(mid, [Approach::Above; 2])?.as_vec());
+                // the points' heights are twice this apart at most
+                let near = 1e-3 * self.at.body?.resolution.zone().mm() / (1.0 + 2.0 * past);
+                let on = |[x, y, z]: [f64; 3], w: f64| {
+                    w > 0.0 && (Vec3::new(x, y, z) - at.to_vec() * w).dot(n).abs() <= near * w
+                };
+                let flat = match (net.weighted_points(), net.weights()) {
+                    (Some(p), Some(w)) => {
+                        let mut both = p.points().iter().zip(w.points());
+                        both.all(|(&p, &w)| on(p, w))
+                    }
+                    _ => net.points().points().iter().all(|&p| on(p, 1.0)),
+                };
+                if !flat {
+                    return None;
+                }
+                (at, n)
+            }
+            _ => return None,
+        };
+        Some((at, n * sign))
+    }
 }
 
 impl<S: Stage> Face<'_, S> {
