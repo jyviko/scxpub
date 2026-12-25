@@ -470,7 +470,7 @@ point cyl_above_sstar
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.303321754607,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25096.556005109196}
-  expect truth 25063.664820 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
+  expect truth 25063.66482 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point cyl_above_sstar_nurbs
   note NURBS twin of cyl_above_sstar: Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).
@@ -996,7 +996,7 @@ point cyl_wrap_za6
   param tilt 0.0
   param zA 6.0
   pin {"area":5716.346313604819,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25092.31066018612}
-  expect truth 25053.634730 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
+  expect truth 25053.63473 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point cyl_wrap_za6_nurbs
   note NURBS twin of cyl_wrap_za6: PF6375 as the lab built it (tilt did not reach the rod): rod, chamfer 1.5 past s* = 16 tan 5 = 1.399820. Option F (zzME, tests/data/chamfer_wrap) removes 66.340817: 25053.634730. The pin builds 25092.310660, short of F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
