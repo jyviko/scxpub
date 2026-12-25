@@ -162,6 +162,7 @@ mod reach;
 pub(crate) mod retry_tests;
 mod returned;
 mod saddle_end;
+mod socket_corner;
 mod split;
 mod step;
 mod touch;
@@ -354,7 +355,8 @@ pub enum ReplaceUnsupported {
     /// An edge kept on its own curve (none of its faces replaced) with a recorded accuracy,
     /// whose new run is not proved within
     /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution's zone
-    /// of each of its faces' surfaces (row PF3009).
+    /// of each of its faces' surfaces (row PF3009); or a touch's new line whose run is not proved
+    /// within the approximation tolerance of them (row PF8722).
     KeptEdgeUnproved {
         /// The edge.
         edge: EdgeId,
@@ -1525,6 +1527,7 @@ fn replace_core(
     let new = std::mem::take(&mut work.new);
     let Sampled {
         edges: sampled,
+        touches,
         caps,
         saddle,
         unbuilt,
@@ -1668,6 +1671,27 @@ fn replace_core(
     // pcurves are fitted, as a recorded edge's are.
     let mut fresh = BTreeSet::new();
     for (e, (curve, interval)) in &plan.edges {
+        // So are those of a touch's line that stands off its walls ([`Sampled::touches`]): the
+        // line as it is stored, over the run it keeps, the closed form's rounding included.
+        if touches.contains(e) {
+            let mut walls = Vec::with_capacity(2);
+            for fin in body.edge(*e).ok_or_else(|| absent((*e).into()))?.fins() {
+                let held = body.face(fin.face).map(Face::surface);
+                let wall = wide.get(&fin.face).or_else(|| new.get(&fin.face)).or(held);
+                walls.push(wall.ok_or_else(|| absent(fin.face.into()))?);
+            }
+            let off = line_off((curve, *interval), &walls, res, &mut budget, cx.stop)?;
+            let record = off.and_then(on_surfaces);
+            let Some(record) = record else {
+                return Err(ReplaceUnsupported::KeptEdgeUnproved { edge: *e }.into());
+            };
+            fresh.insert(*e);
+            draft
+                .edge_mut(*e)
+                .ok_or_else(|| absent((*e).into()))?
+                .accuracy = Some(record);
+            continue;
+        }
         if sampled.contains_key(e) || known.records.contains_key(e) {
             continue;
         }
@@ -2309,19 +2333,61 @@ fn kept_record(
             _ => return Err(ReplaceUnsupported::KeptEdgeUnproved { edge: e }.into()),
         }
     }
-    let bound = Length::from_mm(most);
-    let Some(acc) = Accuracy::new(bound) else {
-        return Err(ReplaceUnsupported::KeptEdgeUnproved { edge: e }.into());
-    };
-    Ok(Some(Arc::new(Recorded {
-        acc,
+    match on_surfaces(most) {
+        Some(record) => Ok(Some(record)),
+        None => Err(ReplaceUnsupported::KeptEdgeUnproved { edge: e }.into()),
+    }
+}
+
+/// The record of an edge whose curve is proved to stand within `bound` mm of its faces'
+/// surfaces; `None` where that is no accuracy.
+fn on_surfaces(bound: f64) -> Option<Arc<Recorded>> {
+    let bound = Length::from_mm(bound);
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(bound)?,
         basis: Basis::Certified(Cert {
             claim: Claim::CurveOnSurfaces,
             bound,
             method: Method::Interval,
             reads: Reads::NONE,
         }),
-    })))
+    }))
+}
+
+/// How far the line of a touch stands off the farthest of `walls` over `interval`, proved of
+/// the line as it is stored and rounded up, with the rounding the pcurve writers read it by
+/// ([`standing_rounding`]). `None` where that is not proved within the approximation tolerance.
+fn line_off(
+    (curve, interval): (&Curve, Extent1d),
+    walls: &[&Surface],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, LocalError> {
+    let mut most = 0.0_f64;
+    for wall in walls {
+        let gap = match curve_surface_gap(
+            curve,
+            &interval,
+            wall,
+            record_aim(res.zone().mm()),
+            budget,
+            stop,
+        ) {
+            Ok(gap) => gap,
+            Err(GapError::Undecided {
+                why: Short::Exhausted(x),
+                ..
+            }) => return Err(CurveError::Exhausted(x).into()),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(LocalError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        most = most.max((gap.upper() + standing_rounding(curve, wall, interval)).next_up());
+    }
+    Ok((most <= res.approx().mm()).then_some(most))
 }
 
 /// The aim a kept or run-on edge's record is proved to: a width of 1/64 of the zone `zone`
@@ -2657,6 +2723,9 @@ pub(crate) struct Sampled {
     curves: Vec<(Arc<NurbsCurve<3>>, Taken)>,
     /// The edges whose new curve is one of `curves` (or joined from them), with its record.
     edges: BTreeMap<EdgeId, Taken>,
+    /// The edges on the closed form's line of a touch that stands off its walls
+    /// ([`IntersectionCurve::near`]): each records how far, read of its stored line ([`line_off`]).
+    touches: BTreeSet<EdgeId>,
     /// The marks of decided sections with no branch: what they decided (that the surfaces
     /// do not cross there) is on no edge, so the operation's result records it.
     unbuilt: Vec<Mark>,
@@ -2855,6 +2924,9 @@ enum Placing {
     /// A pole of its face that the new surfaces leave off the body: on the section of its
     /// two faces nearest the new pole ([`Work::pole_leaves`]).
     Leaves(FaceId),
+    /// A pole (the edge) in the opening between two walls, its face ended on both
+    /// ([`socket_corner`]).
+    Off(socket_corner::SocketCorner, EdgeId),
 }
 
 /// What a traced section does with a branch that is not certified to the bar and that the
@@ -3361,10 +3433,14 @@ impl Work<'_, '_> {
                         collapsed.insert(e);
                         continue;
                     }
-                    let Some(g) = self.pole_leaves(at, e)? else {
+                    let how = if let Some(g) = self.pole_leaves(at, e)? {
+                        Placing::Leaves(g)
+                    } else if let Some(off) = self.socket_corner(at, Some(e))? {
+                        Placing::Off(off, e)
+                    } else {
                         return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
                     };
-                    placing.insert(at, Placing::Leaves(g));
+                    placing.insert(at, how);
                     dropped.insert(e);
                 }
                 collapsed.insert(e);
@@ -3395,7 +3471,9 @@ impl Work<'_, '_> {
         let needs_box = changed
             .iter()
             .any(|e| !curves.contains_key(e) && !seams.contains(e) && !collapsed.contains(e))
-            || placing.values().any(|p| matches!(p, Placing::Hit));
+            || placing
+                .values()
+                .any(|p| matches!(p, Placing::Hit | Placing::Off(..)));
         let corners = if needs_box {
             Some(self.work_box(&moved)?)
         } else {
@@ -3449,6 +3527,14 @@ impl Work<'_, '_> {
                 }
                 Placing::Lone(g) => self.lone_point(v, *g)?,
                 Placing::Leaves(g) => self.leaving_point(v, *g, &curves)?,
+                Placing::Off(off, pole) => {
+                    let two = self.split_socket(v, off, &curves, &boxed(&corners)?)?;
+                    let Some((p, two)) = two.and_then(|s| Some((s.first()?.a, s))) else {
+                        return Err(ReplaceUnsupported::Collapsed { edge: *pole }.into());
+                    };
+                    splits.extend(two);
+                    p
+                }
                 Placing::Hit if let Some(p) = self.kept_pinch(v)? => {
                     kept.insert(v);
                     p
@@ -3473,17 +3559,26 @@ impl Work<'_, '_> {
                     // (row `LO15`), else it is capped where the pin caps it (row `PT16c`).
                     Err(LocalError::Refused(LocalRefusal::Replace(
                         ReplaceRefusal::GapDoesNotClose { faces, cause },
-                    ))) => match self.split(v, &curves, &boxed(&corners)?)? {
-                        Some(s) => {
-                            let p = s.a;
-                            splits.push(s);
-                            p
+                    ))) => {
+                        let mut own: Vec<split::Split> = self
+                            .split(v, &curves, &boxed(&corners)?)?
+                            .into_iter()
+                            .collect();
+                        if own.is_empty()
+                            && let Some(at) = self.socket_corner(v, None)?
+                        {
+                            let two = self.split_socket(v, &at, &curves, &boxed(&corners)?)?;
+                            own.extend(two.into_iter().flatten());
                         }
-                        None => match self.cap(v, &curves)? {
-                            Some(p) => p,
-                            None => return Err(gap(faces, cause).into()),
-                        },
-                    },
+                        if let Some(p) = own.first().map(|s| s.a) {
+                            splits.extend(own);
+                            p
+                        } else if let Some(p) = self.cap(v, &curves)? {
+                            p
+                        } else {
+                            return Err(gap(faces, cause).into());
+                        }
+                    }
                     Err(e) => return Err(e),
                 },
             };
@@ -3836,21 +3931,10 @@ impl Work<'_, '_> {
         let (Some(h), 2) = (plane, count) else {
             return Ok(None);
         };
-        let Surface::Plane(pl) = self.surface_of(h)?.clone() else {
+        let Some(wall) = self.wall(h)? else {
             return Ok(None);
         };
-        let face = body.face(h).ok_or_else(|| absent(h.into()))?;
-        let (front, back) = (
-            face.shell(scx_brep::FaceSide::Front).region().is_solid(),
-            face.shell(scx_brep::FaceSide::Back).region().is_solid(),
-        );
-        if front == back {
-            return Ok(None);
-        }
-        let n = pl.normal(Point2::new(0.0, 0.0)).as_vec();
-        let out = if front { -n } else { n };
-        let apex = self.lone_point(v, g)?;
-        let off = (apex - pl.frame().origin()).dot(out);
+        let off = wall.off(self.lone_point(v, g)?);
         Ok((off > self.tol).then_some(g))
     }
 
@@ -4265,15 +4349,32 @@ impl Work<'_, '_> {
         }
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
-        match analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res) {
+        let met = analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res);
+        let touch = match &met {
+            Closed::Solved(Intersection::Pieces { curves, .. })
+                if matches!(loose, Loose::Keep)
+                    && curves.iter().any(|c| c.near != Length::ZERO) =>
+            {
+                self.one_touch(e, [(&sa, &ea), (&sb, &eb)])
+                    && self.lines_hold(curves, [&sa, &sb])?
+            }
+            _ => false,
+        };
+        match met {
             // Partly one surface (an extrusion partly in a plane) is coincident here too.
             Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. }) => {
                 Ok(NewCurve::Coincident)
             }
-            // A near pair's curve is no section to the zone: its edge would have to record how
-            // far it stands off, and the new edges here record only what is traced.
+            // A touch read midway across walls that part or overlap (two rounds of one outline,
+            // tangent to the rounding of their centres, row PF8722) stands off both by up to
+            // its `near`: its edge records that, read of the line as stored ([`Sampled::touches`]). No trace is asked for it: one
+            // finds the overlap's two lines a hair apart, or none. So only where the walls
+            // already touch at the edge ([`Self::one_touch`]): walls that cross there and are
+            // moved until they nearly part keep their two lines. Any other near curve, and one
+            // farther off than a trace may be, is traced: a crossing's edges here record only
+            // what is traced.
             Closed::Solved(Intersection::Pieces { curves, points })
-                if curves.iter().all(|c| c.near == Length::ZERO) =>
+                if touch || curves.iter().all(|c| c.near == Length::ZERO) =>
             {
                 let only_points = curves.is_empty() && !points.is_empty();
                 Ok(NewCurve::Pieces(curves, only_points))
@@ -4281,6 +4382,77 @@ impl Work<'_, '_> {
             Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
             _ => self.traced(e, (&sa, &ea), (&sb, &eb), loose),
         }
+    }
+
+    /// Whether a closed form's curve is a touch read no farther off its walls than a fitted
+    /// curve may stand.
+    fn is_near_touch(&self, c: &IntersectionCurve) -> bool {
+        c.contact == analytic::Contact::Tangent && c.near <= self.res.approx()
+    }
+
+    /// Whether every one of `curves` that is near only is a touch's line whose edge can record
+    /// how far it stands off `walls`, proved over its whole span ([`line_off`]).
+    // perf: one certified curve-surface gap per wall of each such line, and again of the run
+    // its edge keeps.
+    fn lines_hold(
+        &mut self,
+        curves: &[IntersectionCurve],
+        walls: [&Surface; 2],
+    ) -> Result<bool, LocalError> {
+        if self.sampled.is_none() {
+            return Ok(false);
+        }
+        for c in curves.iter().filter(|c| c.near != Length::ZERO) {
+            let line = (&c.curve, c.span);
+            if !self.is_near_touch(c)
+                || line_off(line, &walls, self.res, self.budget, self.stop)?.is_none()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `now`, over their extents, are the new surfaces of the two faces of `e`, and
+    /// those faces meet in the body in `e` alone, where their own surfaces touch.
+    fn one_touch(&self, e: EdgeId, now: [(&Surface, &Extent2d); 2]) -> bool {
+        let sides =
+            |e: scx_brep::Edge<'_>| -> BTreeSet<FaceId> { e.fins().map(|n| n.face).collect() };
+        let Some(both) = self.body.edge(e).map(sides) else {
+            return false;
+        };
+        let mut faces = both.iter().copied();
+        let (Some(f), Some(g), None) = (faces.next(), faces.next(), faces.next()) else {
+            return false;
+        };
+        let is = |f: FaceId, s: &Surface| self.surface(f) == Some(s);
+        let [a, b] = now;
+        let (f, g) = if is(f, a.0) && is(g, b.0) {
+            (f, g)
+        } else if is(g, a.0) && is(f, b.0) {
+            (g, f)
+        } else {
+            return false;
+        };
+        let (Some(old), Some(other)) = (self.body.face(f), self.body.face(g)) else {
+            return false;
+        };
+        if old
+            .uses()
+            .any(|u| u.edge().id() != e && sides(u.edge()) == both)
+        {
+            return false;
+        }
+        let was = analytic::intersect(
+            old.surface(),
+            a.1,
+            other.surface(),
+            b.1,
+            [Accuracy::ZERO; 2],
+            self.res,
+        );
+        matches!(was, Closed::Solved(Intersection::Pieces { curves, .. })
+            if !curves.is_empty() && curves.iter().all(|c| self.is_near_touch(c)))
     }
 
     /// Where a new net that follows a definition of [`Self::definitions`] meets a cylinder on
@@ -6169,6 +6341,11 @@ impl Work<'_, '_> {
                             sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
                     {
                         sampled.edges.insert(e, dev);
+                    }
+                    if let Some(sampled) = self.sampled.as_mut()
+                        && pc.near != Length::ZERO
+                    {
+                        sampled.touches.insert(e);
                     }
                     Some(pc.curve.clone())
                 } else if let Some((joint, dev)) = self.across_joint(sure, [p0, p1]) {
