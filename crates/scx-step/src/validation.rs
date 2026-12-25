@@ -3,9 +3,13 @@
 //! practice for geometric validation properties; the pin's `solidcore_step::validation`, #24943,
 //! #24955): a part's volume, surface area and centre, which the writing system adds so that a
 //! reader can check what it built. [`read`] takes them from the parsed [`Exchange`] in
-//! millimetres; [`check`] compares them with what the caller measured of the bodies it built and
-//! gives a [`Mismatch`] for each part that differs. A face left out, a hole not cut or a part
-//! placed wrong shows there, where the import would otherwise look whole.
+//! millimetres; [`compare`] compares them with what the caller measured of the bodies it built
+//! and gives an [`Answer`] for each: it matches, it differs, it was not checked and why, or the
+//! file does not state it. A face left out, a hole not cut or a part placed wrong shows there,
+//! where the import would otherwise look whole. [`check`] is the older form: a [`Mismatch`] for
+//! each of [`read`]'s figures that differs. An item that a part has through two representations
+//! is one figure there, in the first context that gives it a size, and one for each
+//! representation in [`compare`].
 //!
 //! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on a part's
 //! `PRODUCT_DEFINITION_SHAPE`, whose `PROPERTY_DEFINITION_REPRESENTATION` gives a representation
@@ -18,10 +22,12 @@
 //!   surface models'), in the length unit of the representation's context.
 //!
 //! Anything else is not read: a property of a shape aspect (some of a part's solids) or of an
-//! occurrence, a figure of faces or curves, a figure in a unit that cannot be read. A centre
-//! whose context names no single length unit is one of those: nothing defaults to millimetres
-//! (the pin reads it in millimetres). Nothing here fails, and nothing here is on the import's
-//! path: a caller that wants the check measures the bodies [`covered`] names and calls [`check`].
+//! occurrence, a figure of faces or curves, a figure in a unit whose size the file does not
+//! state (a `CONTEXT_DEPENDENT_UNIT`). A centre whose context names no single length unit of a
+//! stated size is one of those: nothing defaults to millimetres (the pin reads it in
+//! millimetres). [`compare`] says of each that it was not checked. Nothing here fails, and
+//! nothing here is on the import's path: a caller that wants the check measures the bodies
+//! [`needed`] names and calls [`compare`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -30,7 +36,13 @@ use scx_num::fmath::{cbrt, powi};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_p21::product::representation_params;
-use scx_p21::units::{UnitKind, context, unit_factor};
+use scx_p21::units::length_mm;
+
+mod compare;
+mod outcome;
+
+pub use compare::{Found, compare, needed, unit_name};
+pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
 /// The name every geometric validation property carries.
 const NAME: &str = "geometric validation property";
@@ -52,6 +64,11 @@ pub const RELATIVE: f64 = 1e-3;
 
 /// The widest exponent of a derived unit's element read (the pin's bound): cubes at most.
 const MAX_EXPONENT: i64 = 3;
+
+/// The cubic or square millimetres ([`scale`]) in each unit asked for, by the unit and the power.
+/// A derived unit can have as many elements as the file has room for, and every value can name
+/// it: each is gone through once.
+type Scales = BTreeMap<(u64, i64), Option<f64>>;
 
 /// What a property states, in millimetres, in the part's coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,56 +119,151 @@ pub struct Stated {
     pub quantity: Quantity,
 }
 
-/// Every figure the file's geometric validation properties state for its parts, in the order of
-/// their `PROPERTY_DEFINITION_REPRESENTATION`s and, within one, of the representation's items;
-/// an item a part's properties list again is read once.
-#[must_use]
-pub fn read(ex: &Exchange) -> Vec<Stated> {
-    let mut stated = Vec::new();
-    let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
+/// A `PROPERTY_DEFINITION` with one `PROPERTY_DEFINITION_REPRESENTATION` of its values.
+struct Property<'e> {
+    /// The property (entity id).
+    id: u64,
+    /// What it is a property of (entity id).
+    of: Option<u64>,
+    /// The representation of its values (entity id).
+    representation: Option<u64>,
+    /// The representation's name.
+    name: &'e str,
+    /// The representation's items; `None` when it does not read.
+    items: Option<&'e [Param]>,
+    /// The representation's context (entity id).
+    context: Option<u64>,
+    /// The millimetres in the context's length unit ([`stated_length`]).
+    length: Option<f64>,
+}
+
+impl Property<'_> {
+    /// Whether its items are a cloud of sampling points on a face (the practice's section 6),
+    /// which the representation's name says.
+    fn is_cloud(&self) -> bool {
+        ["smooth sampling points", "sharp sampling points"]
+            .iter()
+            .any(|n| self.name.trim().eq_ignore_ascii_case(n))
+    }
+}
+
+/// The millimetres in the length unit of representation context `#id`, when it names one length
+/// and the file states its size ([`length_mm`]).
+fn stated_length(ex: &Exchange, id: u64) -> Option<f64> {
+    let units = ex
+        .get(id)?
+        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
+        .first()?
+        .as_list()?;
+    let mut lengths = units
+        .iter()
+        .filter_map(Param::as_ref_id)
+        .filter(|&unit| ex.get(unit).is_some_and(|u| u.has("LENGTH_UNIT")))
+        .map(|unit| length_mm(ex, unit));
+    let mm = lengths.next()??;
+    lengths.all(|other| other == Some(mm)).then_some(mm)
+}
+
+/// The file's properties named `wanted`, in the order of their
+/// `PROPERTY_DEFINITION_REPRESENTATION`s.
+fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
+    let mut lengths: BTreeMap<u64, Option<f64>> = BTreeMap::new();
+    let mut out = Vec::new();
     for (_, e) in ex.instances() {
         let Some(link) = e.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
         };
-        let (Some(property), Some(rep)) = (
-            link.first().and_then(Param::as_ref_id),
-            link.get(1).and_then(Param::as_ref_id),
-        ) else {
+        let Some(id) = link.first().and_then(Param::as_ref_id) else {
             continue;
         };
-        let Some(p) = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-        else {
+        let Some(p) = ex.get(id).and_then(|e| e.record("PROPERTY_DEFINITION")) else {
             continue;
         };
-        if !named(p.first(), NAME) {
+        if !named(p.first(), wanted) {
             continue;
         }
-        let Some(definition) = p
-            .get(2)
-            .and_then(Param::as_ref_id)
-            .and_then(|t| part(ex, t))
-        else {
+        let representation = link.get(1).and_then(Param::as_ref_id);
+        let r = representation
+            .and_then(|r| ex.get(r))
+            .and_then(representation_params)
+            .unwrap_or(&[]);
+        let context_id = r.get(2).and_then(Param::as_ref_id);
+        out.push(Property {
+            id,
+            of: p.get(2).and_then(Param::as_ref_id),
+            representation,
+            name: r.first().and_then(Param::as_str).unwrap_or(""),
+            items: r.get(1).and_then(Param::as_list),
+            context: context_id,
+            length: context_id
+                .and_then(|c| *lengths.entry(c).or_insert_with(|| stated_length(ex, c))),
+        });
+    }
+    out
+}
+
+/// The items a walk of a file's validation properties may still look at. The properties of a
+/// file of n entities can list n items each, so a file made to can ask for n² steps; one that
+/// states its values once needs fewer steps than it has entities. [`compare`] keeps to it.
+struct Walk {
+    left: usize,
+    over: bool,
+}
+
+impl Walk {
+    fn new(ex: &Exchange) -> Self {
+        Self {
+            left: ex.len().saturating_mul(4),
+            over: false,
+        }
+    }
+
+    /// Takes a step; `false` when there is none left.
+    fn step(&mut self) -> bool {
+        match self.left.checked_sub(1) {
+            Some(left) => self.left = left,
+            None => self.over = true,
+        }
+        !self.over
+    }
+
+    /// Whether a step was asked for past the last.
+    const fn over(&self) -> bool {
+        self.over
+    }
+}
+
+/// Every figure the file's geometric validation properties state for its parts, in the order of
+/// their `PROPERTY_DEFINITION_REPRESENTATION`s and, within one, of the representation's items;
+/// an item a part's properties list again is read once, from the first that gives it a size.
+///
+/// The list is whole however often a file lists its items, since [`check`] has no way to say
+/// that a figure is missing from it; [`compare`], which has, stops at a limit.
+#[must_use]
+pub fn read(ex: &Exchange) -> Vec<Stated> {
+    let mut stated = Vec::new();
+    let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut walked: BTreeSet<(u64, Option<u64>)> = BTreeSet::new();
+    let mut scales = Scales::new();
+    for p in properties(ex, NAME) {
+        let Some(definition) = p.of.and_then(|t| part(ex, t)) else {
             continue;
         };
-        let Some(r) = ex.get(rep).and_then(representation_params) else {
+        // A representation reads the same for a part each time it is linked to it.
+        if !walked.insert((definition, p.representation)) {
             continue;
-        };
-        let Some(items) = r.get(1).and_then(Param::as_list) else {
-            continue;
-        };
-        let length = r
-            .get(2)
-            .and_then(Param::as_ref_id)
-            .and_then(|c| context(ex, c).length.named());
-        for item in items.iter().filter_map(Param::as_ref_id) {
-            if !seen.insert((definition, item)) {
+        }
+        for item in p.items.unwrap_or(&[]) {
+            let Some(item) = item.as_ref_id() else {
+                continue;
+            };
+            if seen.contains(&(definition, item)) {
                 continue;
             }
-            if let Some(quantity) = quantity(ex, item, length) {
+            if let Ok(quantity) = quantity(ex, item, p.length, &mut scales) {
+                seen.insert((definition, item));
                 stated.push(Stated {
-                    property,
+                    property: p.id,
                     definition,
                     quantity,
                 });
@@ -180,82 +292,110 @@ fn part(ex: &Exchange, id: u64) -> Option<u64> {
         .then_some(definition)
 }
 
+/// Why an item states no figure.
+enum Unread<'e> {
+    /// Its name is none this module reads (empty: it has none).
+    Name(&'e str),
+    /// Its value is not one of its kind.
+    Value(Kind),
+    /// Its unit has no size; the unit, when a measure names one.
+    Unit(Kind, Option<u64>),
+}
+
 /// The figure validation item `#id` states, scaled to millimetres (`length`: the millimetres in
-/// its representation context's length unit, when it names one), or `None` when it states none
-/// this module reads.
-fn quantity(ex: &Exchange, id: u64, length: Option<f64>) -> Option<Quantity> {
-    let e = ex.get(id)?;
-    if let Some(point) = e.record("CARTESIAN_POINT") {
-        // A simple point carries its name first; a complex one in its REPRESENTATION_ITEM record.
-        let (name, coordinates) = if e.is_complex() {
-            (e.record("REPRESENTATION_ITEM")?.first(), point.first())
-        } else {
-            (point.first(), point.get(1))
-        };
-        let make: fn([f64; 3]) -> Quantity = if named(name, "centre point") {
-            Quantity::Centre
-        } else if named(name, "surface centre point") {
-            Quantity::SheetCentre
-        } else {
-            return None;
-        };
-        let length = length?;
-        let [x, y, z] = coordinates?.as_list()? else {
-            return None;
-        };
-        let c = [
-            x.as_f64()? * length,
-            y.as_f64()? * length,
-            z.as_f64()? * length,
-        ];
-        return c.iter().all(|v| v.is_finite()).then(|| make(c));
-    }
-    let item = e.record("MEASURE_REPRESENTATION_ITEM")?;
-    // A simple item is (name, value, unit); a complex one keeps its name in REPRESENTATION_ITEM
-    // and its value and unit in MEASURE_WITH_UNIT.
-    let (name, value, unit) = if e.is_complex() {
-        let measure = e.record("MEASURE_WITH_UNIT")?;
-        (
-            e.record("REPRESENTATION_ITEM")?.first(),
-            measure.first(),
-            measure.get(1),
-        )
+/// its representation context's length unit, [`stated_length`]).
+fn quantity<'e>(
+    ex: &'e Exchange,
+    id: u64,
+    length: Option<f64>,
+    scales: &mut Scales,
+) -> Result<Quantity, Unread<'e>> {
+    let e = ex.get(id).ok_or(Unread::Value(Kind::Other))?;
+    // A simple item carries its name first; a complex one in its REPRESENTATION_ITEM record.
+    let name = if e.is_complex() {
+        e.record("REPRESENTATION_ITEM").and_then(<[Param]>::first)
     } else {
-        (item.first(), item.get(1), item.get(2))
+        e.params().first()
     };
-    let Some(Param::Typed { name: kind, .. }) = value else {
-        return None;
-    };
-    let (dimension, make): (i64, fn(f64) -> Quantity) = match kind.as_str() {
-        "VOLUME_MEASURE" if named(name, "volume measure") => (3, Quantity::Volume),
-        "AREA_MEASURE" if named(name, "surface area measure") => (2, Quantity::Area),
-        "AREA_MEASURE" if named(name, "wetted area measure") => (2, Quantity::WettedArea),
-        "AREA_MEASURE" if named(name, "independent surface area measure") => {
-            (2, Quantity::SheetArea)
+    let name = name.and_then(Param::as_str).unwrap_or("");
+    let kind = Kind::of(name).ok_or(Unread::Name(name))?;
+    let bad = || Unread::Value(kind);
+    if kind.is_point() {
+        let point = e.record("CARTESIAN_POINT").ok_or_else(bad)?;
+        let coordinates = point.get(usize::from(!e.is_complex()));
+        let Some([x, y, z]) = coordinates.and_then(Param::as_list) else {
+            return Err(bad());
+        };
+        let c = [x, y, z].map(Param::as_f64);
+        let [Some(x), Some(y), Some(z)] = c else {
+            return Err(bad());
+        };
+        let length = length.ok_or(Unread::Unit(kind, None))?;
+        let c = [x, y, z].map(|v| v * length);
+        if !c.iter().all(|v| v.is_finite()) {
+            return Err(bad());
         }
-        _ => return None,
+        return Ok(if kind == Kind::Centre {
+            Quantity::Centre(c)
+        } else {
+            Quantity::SheetCentre(c)
+        });
+    }
+    let item = e.record("MEASURE_REPRESENTATION_ITEM").ok_or_else(bad)?;
+    // A simple item is (name, value, unit); a complex one keeps its value and unit in
+    // MEASURE_WITH_UNIT.
+    let (value, unit) = if e.is_complex() {
+        let measure = e.record("MEASURE_WITH_UNIT").ok_or_else(bad)?;
+        (measure.first(), measure.get(1))
+    } else {
+        (item.get(1), item.get(2))
     };
-    let v = value?.as_f64()? * scale(ex, unit?.as_ref_id()?, dimension)?;
-    v.is_finite().then(|| make(v))
+    let (measure, dimension, make): (_, _, fn(f64) -> Quantity) = match kind {
+        Kind::Volume => ("VOLUME_MEASURE", 3, Quantity::Volume),
+        Kind::Area => ("AREA_MEASURE", 2, Quantity::Area),
+        Kind::WettedArea => ("AREA_MEASURE", 2, Quantity::WettedArea),
+        Kind::SheetArea => ("AREA_MEASURE", 2, Quantity::SheetArea),
+        _ => return Err(bad()),
+    };
+    let Some(Param::Typed { name, value }) = value else {
+        return Err(bad());
+    };
+    let value = value.as_f64().filter(|_| name == measure).ok_or_else(bad)?;
+    let unit = unit.and_then(Param::as_ref_id);
+    let v = value
+        * unit
+            .and_then(|u| {
+                *scales
+                    .entry((u, dimension))
+                    .or_insert_with(|| scale(ex, u, dimension))
+            })
+            .ok_or(Unread::Unit(kind, unit))?;
+    if v.is_finite() {
+        Ok(make(v))
+    } else {
+        Err(bad())
+    }
+}
+
+/// The elements of derived unit `#id`, when it is one.
+fn elements(ex: &Exchange, id: u64) -> Option<&[Param]> {
+    let e = ex.get(id)?;
+    ["DERIVED_UNIT", "AREA_UNIT", "VOLUME_UNIT"]
+        .into_iter()
+        .find_map(|n| e.record(n)?.first()?.as_list())
 }
 
 /// The cubic or square millimetres in unit `#id`: a derived unit (`DERIVED_UNIT`, `AREA_UNIT`,
 /// `VOLUME_UNIT`) of length units whose whole-number exponents add up to `dimension`. `None` for
-/// any other unit.
+/// any other unit, or one of a length whose size the file does not state ([`length_mm`]).
 pub(crate) fn scale(ex: &Exchange, id: u64, dimension: i64) -> Option<f64> {
-    let e = ex.get(id)?;
-    let elements = ["DERIVED_UNIT", "AREA_UNIT", "VOLUME_UNIT"]
-        .into_iter()
-        .find_map(|n| e.record(n)?.first()?.as_list())?;
     let mut scale = 1.0;
     let mut sum = 0;
-    for element in elements {
+    for element in elements(ex, id)? {
         let p = ex
             .get(element.as_ref_id()?)?
             .record("DERIVED_UNIT_ELEMENT")?;
-        let (UnitKind::Length, mm) = unit_factor(ex, p.first()?.as_ref_id()?)? else {
-            return None;
-        };
+        let mm = length_mm(ex, p.first()?.as_ref_id()?)?;
         let exponent = p
             .get(1)?
             .as_i64()
@@ -273,7 +413,8 @@ pub struct Measured {
     pub volume: f64,
     /// Its surface area, every shell's (mm²).
     pub area: f64,
-    /// How many shells it has.
+    /// How many shells its material has: one, and one more for each cavity. (Those of a `Brep`'s
+    /// solid regions: [`Brep::shells`](scx_brep::Brep::shells) also has the outside's.)
     pub shells: usize,
     /// Its centre: of its volume, or of its area for an open body (mm).
     pub centroid: [f64; 3],
@@ -319,7 +460,7 @@ fn checked<'p>(stated: &[Stated], parts: &'p [PartBodies]) -> BTreeMap<u64, &'p 
 }
 
 /// The bodies [`check`] needs measured for `stated`: those of the parts its figures are about,
-/// in index order.
+/// in index order. ([`needed`] says which [`compare`] does.)
 #[must_use]
 pub fn covered(stated: &[Stated], parts: &[PartBodies]) -> Vec<usize> {
     let bodies: BTreeSet<usize> = checked(stated, parts)
@@ -334,7 +475,7 @@ pub fn covered(stated: &[Stated], parts: &[PartBodies]) -> Vec<usize> {
 pub enum Unchecked {
     /// A body item of its part did not come in.
     NotImported,
-    /// A body could not be measured, or measured to a number that is not finite.
+    /// A body could not be measured, or it, or the bodies' total with it, is not finite.
     Unmeasured,
     /// A solid came in as an open surface of the faces that read (for the solids' figures).
     Opened,
@@ -342,7 +483,8 @@ pub enum Unchecked {
 
 /// What a part's bodies of one kind (solids, or sheets) add up to.
 enum Totals {
-    Unchecked(Unchecked),
+    /// They cannot be added up, and the first body item at fault (entity id).
+    Unchecked(Unchecked, u64),
     /// Their volume and area, their volume- and area-weighted centres (sums, not yet divided),
     /// whether each has one shell, and whether there is any.
     Sum {
@@ -355,6 +497,15 @@ enum Totals {
     },
 }
 
+/// Whether body item `#item` is a solid; every other is a sheet.
+fn solid(ex: &Exchange, item: u64) -> bool {
+    ex.get(item).is_some_and(|e| {
+        e.records()
+            .iter()
+            .any(|r| SOLID_ITEMS.contains(&r.name.as_str()))
+    })
+}
+
 /// The totals of `part`'s solids (`sheets` false) or sheets, from `measured`.
 fn totals(
     ex: &Exchange,
@@ -364,10 +515,15 @@ fn totals(
 ) -> Totals {
     let (mut volume, mut area) = (0.0, 0.0);
     let (mut by_volume, mut by_area) = ([0.0; 3], [0.0; 3]);
-    let (mut single_shells, mut any, mut unmeasured, mut opened) = (true, false, false, false);
+    let (mut single_shells, mut any, mut unmeasured, mut opened) = (true, false, None, None);
+    let mut overflowed = None;
     for i in &part.items {
+        // A body of the other kind has no part in these totals, whatever became of it.
+        if solid(ex, i.item) == sheets {
+            continue;
+        }
         let Some(k) = i.body else {
-            return Totals::Unchecked(Unchecked::NotImported);
+            return Totals::Unchecked(Unchecked::NotImported, i.item);
         };
         let Some(m) = measured.get(&k).filter(|m| {
             [m.volume, m.area]
@@ -375,35 +531,33 @@ fn totals(
                 .chain(m.centroid)
                 .all(f64::is_finite)
         }) else {
-            unmeasured = true;
+            unmeasured = unmeasured.or(Some(i.item));
             continue;
         };
-        let solid = ex.get(i.item).is_some_and(|e| {
-            e.records()
-                .iter()
-                .any(|r| SOLID_ITEMS.contains(&r.name.as_str()))
-        });
-        match (solid, sheets) {
-            (true, false) if !m.closed => opened = true,
-            (true, false) | (false, true) => {
-                volume += m.volume;
-                area += m.area;
-                for (k, c) in m.centroid.iter().enumerate() {
-                    if let (Some(v), Some(a)) = (by_volume.get_mut(k), by_area.get_mut(k)) {
-                        *v += c * m.volume;
-                        *a += c * m.area;
-                    }
-                }
-                single_shells &= m.shells <= 1;
-                any = true;
-            }
-            _ => {}
+        if !sheets && !m.closed {
+            opened = opened.or(Some(i.item));
+            continue;
         }
+        volume += m.volume;
+        area += m.area;
+        for (k, c) in m.centroid.iter().enumerate() {
+            if let (Some(v), Some(a)) = (by_volume.get_mut(k), by_area.get_mut(k)) {
+                *v += c * m.volume;
+                *a += c * m.area;
+            }
+        }
+        // Finite bodies can add up to more than a number holds, and nothing compares with that.
+        let sums = [volume, area].into_iter().chain(by_volume).chain(by_area);
+        if !sums.into_iter().all(f64::is_finite) {
+            overflowed = overflowed.or(Some(i.item));
+        }
+        single_shells &= m.shells <= 1;
+        any = true;
     }
-    if unmeasured {
-        Totals::Unchecked(Unchecked::Unmeasured)
-    } else if opened {
-        Totals::Unchecked(Unchecked::Opened)
+    if let Some(item) = unmeasured.or(overflowed) {
+        Totals::Unchecked(Unchecked::Unmeasured, item)
+    } else if let Some(item) = opened {
+        Totals::Unchecked(Unchecked::Opened, item)
     } else {
         Totals::Sum {
             volume,
@@ -499,36 +653,89 @@ impl fmt::Display for Mismatch {
     }
 }
 
-/// The finding for a volume or an area, if past [`RELATIVE`].
-fn scalar(stated: f64, measured: f64) -> Option<Finding> {
-    ((measured - stated).abs() > RELATIVE * stated.abs())
-        .then_some(Finding::Differs { stated, measured })
+/// What comparing a figure with the bodies' totals says.
+enum Judged {
+    /// It is theirs.
+    Matches,
+    /// It differs.
+    Off {
+        /// The file's figure.
+        stated: Value,
+        /// The bodies'.
+        found: Value,
+    },
+    /// It was not compared.
+    Skipped(Why),
 }
 
-/// The finding for a centre, `weighted / w`, if past [`RELATIVE`] of `size` (none when the
-/// weight is not positive).
-fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64) -> Option<Finding> {
-    if w.is_nan() || w <= 0.0 {
-        return None;
+/// A volume or an area against the bodies', to [`RELATIVE`].
+fn scalar(stated: f64, measured: f64) -> Judged {
+    if (measured - stated).abs() > RELATIVE * stated.abs() {
+        Judged::Off {
+            stated: Value::Number(stated),
+            found: Value::Number(measured),
+        }
+    } else {
+        Judged::Matches
     }
-    let measured = weighted.map(|x| x / w);
-    let distance = measured
-        .iter()
-        .zip(stated)
+}
+
+/// How far apart two points are.
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter()
+        .zip(b)
         .map(|(a, b)| (a - b) * (a - b))
         .sum::<f64>()
-        .sqrt();
+        .sqrt()
+}
+
+/// A centre against the bodies', `weighted / w`, to [`RELATIVE`] of `size` (nothing to compare
+/// when the weight is not positive).
+fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64) -> Judged {
+    if w.is_nan() || w <= 0.0 {
+        return Judged::Skipped(Why::NoSize);
+    }
+    let measured = weighted.map(|x| x / w);
+    let distance = apart(stated, measured);
     // A distance or size that is not a number reads as past it, as the pin's.
-    (distance.is_nan() || size.is_nan() || distance > RELATIVE * size).then_some(Finding::Moved {
-        stated,
-        measured,
-        distance,
-    })
+    if distance.is_nan() || size.is_nan() || distance > RELATIVE * size {
+        Judged::Off {
+            stated: Value::Point(stated),
+            found: Value::Point(measured),
+        }
+    } else {
+        Judged::Matches
+    }
+}
+
+/// Figure `quantity` against the totals `sum` of the bodies it is of.
+fn judged(quantity: Quantity, sum: &Totals) -> Judged {
+    match *sum {
+        Totals::Unchecked(why, item) => Judged::Skipped(Why::Bodies { why, item }),
+        Totals::Sum { any: false, .. } => Judged::Skipped(Why::NoBodies),
+        Totals::Sum {
+            volume,
+            area,
+            by_volume,
+            by_area,
+            single_shells,
+            any: true,
+        } => match quantity {
+            Quantity::Volume(v) => scalar(v, volume),
+            Quantity::Area(a) | Quantity::SheetArea(a) => scalar(a, area),
+            Quantity::WettedArea(a) if single_shells => scalar(a, area),
+            Quantity::WettedArea(_) => Judged::Skipped(Why::InnerShells),
+            Quantity::Centre(c) => centre(c, by_volume, volume, cbrt(volume)),
+            Quantity::SheetCentre(c) => centre(c, by_area, area, area.sqrt()),
+        },
+    }
 }
 
 /// A [`Mismatch`] for each figure in `stated` that the bodies of `parts` do not match, and for
-/// each one that could not be checked because a body item of its part did not come in, could not
-/// be measured, or (a solid) came in open.
+/// each one that could not be checked because a body item of its part, of the kind it is of (a
+/// solid, or a sheet), did not come in, could not be measured, or (a solid) came in open. A
+/// figure not compared for another reason is passed over here; [`compare`] has an answer for
+/// every one.
 ///
 /// A part is checked at the first of `parts` that is its definition; an assembly is not
 /// ([`covered`] says which bodies that needs). `measured` holds the bodies measured in their
@@ -555,24 +762,22 @@ pub fn check(
         let sum = sums
             .entry((s.definition, sheets))
             .or_insert_with(|| totals(ex, part, sheets, measured));
-        let finding = match *sum {
-            Totals::Unchecked(why) => Some(Finding::Unchecked(why)),
-            Totals::Sum { any: false, .. } => None,
-            Totals::Sum {
-                volume,
-                area,
-                by_volume,
-                by_area,
-                single_shells,
-                any: true,
-            } => match s.quantity {
-                Quantity::Volume(v) => scalar(v, volume),
-                Quantity::Area(a) | Quantity::SheetArea(a) => scalar(a, area),
-                Quantity::WettedArea(a) if single_shells => scalar(a, area),
-                Quantity::WettedArea(_) => None,
-                Quantity::Centre(c) => centre(c, by_volume, volume, cbrt(volume)),
-                Quantity::SheetCentre(c) => centre(c, by_area, area, area.sqrt()),
-            },
+        let finding = match judged(s.quantity, sum) {
+            Judged::Off {
+                stated: Value::Number(stated),
+                found: Value::Number(measured),
+            } => Some(Finding::Differs { stated, measured }),
+            Judged::Off {
+                stated: Value::Point(stated),
+                found: Value::Point(measured),
+            } => Some(Finding::Moved {
+                stated,
+                measured,
+                distance: apart(stated, measured),
+            }),
+            Judged::Skipped(Why::Bodies { why, .. }) => Some(Finding::Unchecked(why)),
+            // Two values of one figure are of one form.
+            Judged::Matches | Judged::Skipped(_) | Judged::Off { .. } => None,
         };
         out.extend(finding.map(|finding| Mismatch {
             definition: s.definition,

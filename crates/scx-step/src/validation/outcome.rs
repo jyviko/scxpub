@@ -1,0 +1,312 @@
+// Written for solidcorex. Apache-2.0.
+//! What a comparison with a file's validation properties says ([`Report`]): one [`Answer`] per
+//! value, each with one of four [`Outcome`]s, so that a value nobody could check is never taken
+//! for one that passed.
+
+use std::fmt;
+use std::sync::Arc;
+
+use super::{Unchecked, apart};
+
+/// What a value is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum On {
+    /// A part: its `PRODUCT_DEFINITION` (entity id).
+    Part(u64),
+    /// Anything else a file states a value of (the entity its `PROPERTY_DEFINITION` names;
+    /// `None`: it names none). Its values are not compared.
+    Other(Option<u64>),
+}
+
+/// Which value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// The solids' volume.
+    Volume,
+    /// The solids' surface area, every shell's.
+    Area,
+    /// The area of the solids' outer shells.
+    WettedArea,
+    /// The surface models' area.
+    SheetArea,
+    /// The solids' centre.
+    Centre,
+    /// The surface models' centre.
+    SheetCentre,
+    /// A value of another name, which this crate does not compare ([`Why::Unsupported`]).
+    Other,
+}
+
+impl Kind {
+    /// The kinds a file's items have names for.
+    const NAMED: [Self; 6] = [
+        Self::Volume,
+        Self::Area,
+        Self::WettedArea,
+        Self::SheetArea,
+        Self::Centre,
+        Self::SheetCentre,
+    ];
+
+    /// The name of the item that states it.
+    const fn item(self) -> &'static str {
+        match self {
+            Self::Volume => "volume measure",
+            Self::Area => "surface area measure",
+            Self::WettedArea => "wetted area measure",
+            Self::SheetArea => "independent surface area measure",
+            Self::Centre => "centre point",
+            Self::SheetCentre => "surface centre point",
+            Self::Other => "",
+        }
+    }
+
+    /// The kind an item named `name` states, whatever its case and the spaces around it.
+    pub(super) fn of(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::NAMED
+            .into_iter()
+            .find(|k| name.eq_ignore_ascii_case(k.item()))
+    }
+
+    /// How a message names it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Volume => "volume",
+            Self::Area => "surface area",
+            Self::WettedArea => "outer surface area",
+            Self::SheetArea => "sheet area",
+            Self::Centre => "centre",
+            Self::SheetCentre => "sheet centre",
+            Self::Other => "value",
+        }
+    }
+
+    /// Whether its values are points.
+    pub(super) const fn is_point(self) -> bool {
+        matches!(self, Self::Centre | Self::SheetCentre)
+    }
+
+    /// The unit its values are given in here.
+    const fn unit(self) -> &'static str {
+        match self {
+            Self::Volume => " mm³",
+            Self::Area | Self::WettedArea | Self::SheetArea => " mm²",
+            Self::Centre | Self::SheetCentre => " mm",
+            Self::Other => "",
+        }
+    }
+}
+
+/// A value, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Value {
+    /// A volume (mm³) or an area (mm²).
+    Number(f64),
+    /// A point (mm).
+    Point([f64; 3]),
+}
+
+impl Value {
+    /// How far apart two values are: the distance of two points, the difference of two numbers.
+    /// `None` for values of two forms.
+    #[must_use]
+    pub fn distance(self, other: Self) -> Option<f64> {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => Some((a - b).abs()),
+            (Self::Point(a), Self::Point(b)) => Some(apart(a, b)),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(x) => write!(f, "{x:.6}"),
+            Self::Point([x, y, z]) => write!(f, "({x:.4}, {y:.4}, {z:.4})"),
+        }
+    }
+}
+
+/// Why a value was not checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Why {
+    /// The file gives it in a unit whose size this reader does not know, or in none.
+    Unit {
+        /// The unit (entity id; [`unit_name`](super::unit_name) has its name): the measure's own,
+        /// or for a point the representation context, which has no single length unit or one of
+        /// no stated size. `None`: the file names no unit.
+        unit: Option<u64>,
+    },
+    /// What the file writes there is not a value of this kind: another measure, no number, one
+    /// that is not finite, a reference to nothing, or for a representation something in its list of
+    /// items that is no reference.
+    Unreadable {
+        /// The entity that does not read.
+        entity: u64,
+    },
+    /// This crate does not compare values of the name the file's item has.
+    Unsupported,
+    /// It is not a value of a part ([`On::Other`]).
+    NotOfAPart,
+    /// The caller read no part of this definition.
+    NotRead,
+    /// It is a total over the parts an assembly places, which the import does not compose.
+    Assembly,
+    /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
+    Bodies {
+        /// What is wrong with them.
+        why: Unchecked,
+        /// The first body item at fault (entity id).
+        item: u64,
+    },
+    /// The part has no body of the kind the value is of (a solid, or a surface model).
+    NoBodies,
+    /// The bodies have no volume (or area) to have a centre of.
+    NoSize,
+    /// The value is of the outer shells alone, and a body has an inner one: only the area of all
+    /// the shells is measured.
+    InnerShells,
+    /// The file's validation properties list more items than it has entities, several times over:
+    /// the rest is not read.
+    TooMany,
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unit { unit: None } => f.write_str("the file gives it no unit"),
+            Self::Unit { unit: Some(unit) } => {
+                write!(f, "the size of its unit #{unit} is not known")
+            }
+            Self::Unreadable { entity } => write!(f, "#{entity} does not read as one"),
+            Self::Unsupported => f.write_str("scx does not compare values of that name"),
+            Self::NotOfAPart => f.write_str("it is not a value of a part"),
+            Self::NotRead => f.write_str("the part was not read"),
+            Self::Assembly => f.write_str("it is a total over an assembly"),
+            Self::Bodies { why, item } => {
+                let why = match why {
+                    Unchecked::NotImported => "was not imported",
+                    Unchecked::Unmeasured => "could not be measured",
+                    Unchecked::Opened => "came in as an open surface",
+                };
+                write!(f, "its body #{item} {why}")
+            }
+            Self::NoBodies => f.write_str("the part has no body it could be of"),
+            Self::NoSize => f.write_str("its bodies have no size"),
+            Self::InnerShells => f.write_str("a body has inner shells"),
+            Self::TooMany => f.write_str("the file lists too many"),
+        }
+    }
+}
+
+/// What a comparison of one value says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    /// The file states it, and what was built has it.
+    Matches,
+    /// The file states it, and what was built differs.
+    Differs {
+        /// The file's value.
+        stated: Value,
+        /// What was built.
+        found: Value,
+    },
+    /// The file states it, and it was not compared: neither a pass nor a difference.
+    NotChecked {
+        /// Why.
+        why: Why,
+    },
+    /// The file does not state it.
+    NotStated,
+}
+
+/// What the comparison says of one value.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Answer {
+    /// What the value is of.
+    pub on: On,
+    /// The name of that, trimmed (empty: it has none, or was not read).
+    pub name: Arc<str>,
+    /// Which value.
+    pub kind: Kind,
+    /// The `PROPERTY_DEFINITION` that states it (entity id); `None` where none does.
+    pub property: Option<u64>,
+    /// The `REPRESENTATION` it is stated in (entity id), whose context gives a point its unit;
+    /// `None` where none does.
+    pub representation: Option<u64>,
+    /// The item that states it (entity id); `None` where none does.
+    pub item: Option<u64>,
+    /// What the comparison says.
+    pub outcome: Outcome,
+}
+
+impl fmt::Display for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.on, &*self.name) {
+            (On::Part(_), "") => f.write_str("a part")?,
+            (On::Part(_), name) => write!(f, "part '{name}'")?,
+            (On::Other(Some(id)), _) => write!(f, "#{id}")?,
+            (On::Other(None), _) => f.write_str("the file")?,
+        }
+        let (what, unit) = (self.kind.name(), self.kind.unit());
+        match self.outcome {
+            Outcome::Matches => write!(f, ": its {what} is as the file states"),
+            Outcome::NotStated => write!(f, ": the file does not state its {what}"),
+            Outcome::NotChecked { why } => {
+                write!(f, ": its {what}")?;
+                if let (Kind::Other, Some(item)) = (self.kind, self.item) {
+                    write!(f, " #{item}")?;
+                }
+                write!(f, " the file states was not checked: {why}")
+            }
+            Outcome::Differs { stated, found } => {
+                write!(
+                    f,
+                    ": the file states its {what} as {stated}{unit}; it imported as {found}{unit}"
+                )?;
+                match (stated, stated.distance(found)) {
+                    (Value::Number(s), Some(d)) if s != 0.0 => {
+                        write!(f, " ({:.3}% off)", 100.0 * d / s.abs())
+                    }
+                    (Value::Point(_), Some(d)) => write!(f, ", {d:.4} mm away"),
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// What a comparison with a file's validation properties says ([`compare`](super::compare)).
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Report {
+    /// An answer for each value the file states, in the file's order, then one
+    /// ([`Outcome::NotStated`]) for each value the practice asks every file to state and this
+    /// one does not.
+    pub answers: Vec<Answer>,
+}
+
+impl Report {
+    /// The outcome for the whole file: the first that [`Differs`](Outcome::Differs); with none,
+    /// the first [`NotChecked`](Outcome::NotChecked); with none of those,
+    /// [`Matches`](Outcome::Matches) if the file states a value at all, and
+    /// [`NotStated`](Outcome::NotStated) if it states none. So `Matches` says that every value
+    /// the file states was checked and is right, and not that it states all it should: the
+    /// answers that are `NotStated` say what is missing.
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        let first = |is: fn(&Outcome) -> bool| self.answers.iter().map(|a| a.outcome).find(is);
+        first(|o| matches!(o, Outcome::Differs { .. }))
+            .or_else(|| first(|o| matches!(o, Outcome::NotChecked { .. })))
+            .or_else(|| first(|o| matches!(o, Outcome::Matches)))
+            .unwrap_or(Outcome::NotStated)
+    }
+}
