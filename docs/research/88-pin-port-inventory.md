@@ -161604,7 +161604,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   (`InnerPoles`). A march whose first step moves a rail by less than two such zones is the pin's sampled trace, as the other
   contracted ones are (`Tracer::steps_on_the_spot`, `Owed::TraceContraction`, BB1b). A round of a closed form is none of them: its
   rails are whole curves. The pin's `pt-b66d1ca16293d90b`, whose certified net fails `InnerPoles` (PF2287), is one: its first step
-  moves a rail by 6.3e-7.
+  moves a rail by 6.3e-7. The sampled round reads clean in the Full check, in 0.8 s where the net took 73, so it is off the checks' known
+  and slow lists; its proof under Prove is owed (`TraceContraction`).
   Between 1.95 and 1.98 the march can still be certified and slow, 13 to 52 s.
 - A net's seam ball is proved only where the proof's box lies in the seam's range and both supports' own domains, and meets no knot of
   full multiplicity, where the normal may jump (`whole`, review 1274L). A rational seam is declined
