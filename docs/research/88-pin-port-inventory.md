@@ -163469,7 +163469,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 of one occurrence, `material::products` the products that are materials and no parts; `write::Child::material` is written on the
 occurrence (maxwxyz). Research 74, "Materials that are products, and on one occurrence", has the rules.
 - An occurrence's material is never among `read`'s. A density that is no number above 0 refuses the file (`WriteError::ChildDensity`).
-- A material's name of over 4,096 bytes is not taken, where before it was; the writer writes it whole.
+- A material's name of over 4,096 bytes is not given, where before it was. `Stated::name_too_long` and the same of `OnOccurrence` say that
+  it is there, also where no density is; the density beside it is given, and a part with such a name takes nothing from a product. The
+  writer writes the name whole: left out or cut, the body or occurrence would seem to have another material.
 - Ours on top: `products` lists nothing with a shape or in an assembly, so leaving out what it lists loses no body and no component.
 - Ours: a casting that is ranked before every material leaves the part without one; before, the material ranked after it was taken.
 - Ours: the attribute reader lists an occurrence's material as `Reason::Material`, as a part's, and returns it no second time.

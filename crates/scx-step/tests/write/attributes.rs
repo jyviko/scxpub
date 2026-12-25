@@ -1150,6 +1150,7 @@ fn what_an_assembly_says_comes_back_in_every_edition() {
             target: Target::Definition(of_part(p)),
             name: Some(m.name.clone()),
             density: Some(m.density),
+            name_too_long: false,
         };
         assert_eq!(
             materials,
@@ -1207,6 +1208,7 @@ fn an_occurrence_keeps_its_own_material() {
         occurrence: links[1],
         name: Some("Brass".into()),
         density: Some(8.5),
+        name_too_long: false,
     };
     assert_eq!(material::occurrences(&ex), [on_second]);
     assert_eq!(attributes_of(&ex), []);
@@ -1319,5 +1321,59 @@ fn a_material_on_a_nested_occurrence_comes_back_at_each_placement() {
         assert_eq!(next, links.len());
         let w2 = run(|cx| write(&second, 0, &options, cx)).unwrap();
         assert!(text_of(&w2) == text_of(&w), "{edition:?}");
+    }
+}
+
+/// A material's name of any length is in the file. The reader gives one of up to 4,096 bytes; of a
+/// longer one, on a body, a part or an occurrence, it says that it is there, so none of them is
+/// taken for the material of another.
+#[test]
+fn a_long_name_of_a_material_is_written_and_never_lost_in_silence() {
+    let b = block([0.0; 3], [1.0; 3]);
+    for (bytes, given) in [(4096, true), (4097, false)] {
+        let of = |start: &str, density| Material {
+            name: format!("{start:x<bytes$}"),
+            density,
+        };
+        let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
+        let mut parts = two_pins(&b, &steel, &brass);
+        let (w, ex) = file(&parts, 0);
+        assert!(
+            [&steel, &brass]
+                .iter()
+                .all(|m| text_of(&w).contains(&m.name))
+        );
+        let name = |m: &Material| given.then(|| m.name.clone());
+        let own = material::read(&ex);
+        let [of_part] = &own[..] else {
+            panic!("{own:?}")
+        };
+        assert_eq!(
+            (&of_part.name, of_part.density, of_part.name_too_long),
+            (&name(&steel), Some(7.85), !given)
+        );
+        let on = material::occurrences(&ex);
+        let [of_place] = &on[..] else {
+            panic!("{on:?}")
+        };
+        assert_eq!(
+            (&of_place.name, of_place.density, of_place.name_too_long),
+            (&name(&brass), Some(8.5), !given)
+        );
+
+        // Two bodies of their own materials.
+        parts[1].bodies.push(Body {
+            material: Some(&brass),
+            ..Body::new("Cap", &b)
+        });
+        let (_, ex) = file(&parts, 0);
+        let own = material::read(&ex);
+        assert!(own.iter().all(|m| matches!(m.target, Target::Items { .. })));
+        let own: Vec<_> = own
+            .into_iter()
+            .map(|m| (m.name, m.density, m.name_too_long))
+            .collect();
+        let said = |m: &Material| (name(m), Some(m.density), !given);
+        assert_eq!(own, [said(&steel), said(&brass)]);
     }
 }

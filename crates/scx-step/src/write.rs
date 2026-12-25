@@ -262,8 +262,10 @@ pub struct Body<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// The material's name, written as both the id and the name of its
-    /// `DESCRIPTIVE_REPRESENTATION_ITEM`. It is written whole, however long; the readers of
-    /// [`crate::material`] take one of 4,096 bytes at most.
+    /// `DESCRIPTIVE_REPRESENTATION_ITEM`. It is written whole, however long: without it, or
+    /// cut, the file would say something else of the body. The readers of [`crate::material`] give
+    /// one of 4,096 bytes at most, and say of a longer one that it is there
+    /// ([`Stated::name_too_long`](crate::material::Stated::name_too_long)).
     pub name: String,
     /// Its density in grams per cubic centimetre: a finite number above 0, anything else is
     /// refused ([`BodyCause::Density`]).

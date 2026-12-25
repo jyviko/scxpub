@@ -269,6 +269,7 @@ fn the_assembly_reads_back_as_given() {
         target,
         name: Some("Steel".into()),
         density: Some(7.85),
+        name_too_long: false,
     };
     let materials = material::read(&ex);
     assert_eq!(materials.len(), 2);

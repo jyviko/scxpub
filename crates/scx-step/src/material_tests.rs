@@ -74,7 +74,8 @@ fn a_parts_material_and_density_are_read_in_grams_per_cubic_centimetre() {
         vec![Stated {
             target: Target::Definition(12),
             name: Some("Steel".into()),
-            density: Some(7.85)
+            density: Some(7.85),
+            name_too_long: false,
         }]
     );
 }
@@ -124,7 +125,8 @@ fn a_material_on_a_shape_aspect_is_about_its_solids() {
                 items: vec![22]
             },
             name: Some("Brass".into()),
-            density: Some(8.5)
+            density: Some(8.5),
+            name_too_long: false,
         }]
     );
 }
@@ -142,7 +144,8 @@ fn what_is_not_a_material_is_not_read() {
         vec![Stated {
             target: Target::Definition(12),
             name: Some("Oak".into()),
-            density: None
+            density: None,
+            name_too_long: false,
         }]
     );
 
@@ -173,7 +176,8 @@ fn what_is_not_a_material_is_not_read() {
         vec![Stated {
             target: Target::Definition(12),
             name: None,
-            density: Some(2.7)
+            density: Some(2.7),
+            name_too_long: false,
         }]
     );
 }
@@ -248,7 +252,8 @@ fn a_density_per_a_length_of_unknown_size_is_not_read() {
             vec![Stated {
                 target: Target::Definition(12),
                 name: Some("Steel".into()),
-                density: None
+                density: None,
+                name_too_long: false,
             }],
             "{units}"
         );
@@ -282,7 +287,8 @@ fn a_density_in_simple_units_is_read() {
             vec![Stated {
                 target: Target::Definition(12),
                 name: Some("Steel".into()),
-                density
+                density,
+                name_too_long: false,
             }],
             "{units}"
         );
@@ -305,7 +311,8 @@ fn a_material_stated_twice_is_the_lowest_ids_in_one_section_or_two() {
             vec![Stated {
                 target: Target::Definition(12),
                 name: Some("Steel".into()),
-                density: Some(7.85)
+                density: Some(7.85),
+                name_too_long: false,
             }],
             "{between}"
         );
@@ -324,6 +331,7 @@ fn stated(target: Target, name: Option<&str>, density: Option<f64>) -> Stated {
         target,
         name: name.map(str::to_owned),
         density,
+        name_too_long: false,
     }
 }
 
@@ -344,6 +352,7 @@ fn a_material_on_one_occurrence_is_that_ones() {
             occurrence: 73,
             name: Some("Brass".into()),
             density: Some(8.5),
+            name_too_long: false,
         };
         assert_eq!(occurrences(&ex), vec![brass], "{of}");
     }
@@ -611,6 +620,7 @@ fn complex_products_usages_and_shapes_read_as_the_simple_ones() {
         occurrence: 73,
         name: Some("Brass".into()),
         density: Some(8.5),
+        name_too_long: false,
     };
     // Without the category it is a material for its property alone.
     for ex in [part(&entities), part(&(entities.clone() + category))] {
@@ -686,29 +696,117 @@ fn a_shared_name_of_a_material_is_looked_through_once() {
         occurrence,
         name: Some("Steel".into()),
         density: None,
+        name_too_long: false,
     };
     assert_eq!(on_occurrences, ids().map(steel).collect::<Vec<_>>());
     let steel = |id| stated(Target::Definition(id), Some("Steel"), None);
     assert_eq!(on_parts, ids().map(steel).collect::<Vec<_>>());
 }
 
-/// A name past the limit is none, of a property as of a product: each part that shares it would
-/// keep it once more.
+/// A name past the limit is not given, and that it is there is said; the density beside it is given.
+/// A product with such a name goes by its id.
 #[test]
-fn a_name_past_the_limit_is_no_materials_name() {
+fn a_name_past_the_limit_is_said_and_not_given() {
     for (bytes, given) in [(4096, true), (4097, false)] {
         let name = "x".repeat(bytes);
-        let by_property = material(100, "#12", "", &name, "2700.", "#60") + KG_PER_M3;
-        let by_product = stock(&name, "raw material") + &made_from(90, 84, 1);
-        let expected = |density| {
-            let target = Target::Definition(12);
-            stated(target, given.then_some(&*name), density)
+        let by_property = |of| material(100, of, "", &name, "2700.", "#60") + KG_PER_M3;
+        let expected = Stated {
+            name_too_long: !given,
+            ..stated(Target::Definition(12), given.then_some(&*name), Some(2.7))
         };
-        assert_eq!(read(&part(&by_property)), vec![expected(Some(2.7))]);
-        let of_product = read(&part(&by_product));
-        // The product's id is left then.
-        let name = of_product[0].name.as_deref();
-        assert_eq!(name == Some("EN AW-6060"), !given, "{bytes}");
+        let ex = part(&by_property("#12"));
+        assert_eq!(read(&ex), vec![expected]);
+        // The attribute reader lists the property, unless all of it is here.
+        assert_eq!(super::given(&ex).contains(&100), given);
+        let ex = part(&(by_property("#73") + ASSEMBLY));
+        let on = OnOccurrence {
+            occurrence: 73,
+            name: given.then(|| name.clone()),
+            density: Some(2.7),
+            name_too_long: !given,
+        };
+        assert_eq!(occurrences(&ex), vec![on]);
+
+        let by_product = stock(&name, "raw material") + &made_from(90, 84, 1);
+        let id = if given { &*name } else { "EN AW-6060" };
+        let of_product = stated(Target::Definition(12), Some(id), None);
+        assert_eq!(read(&part(&by_product)), vec![of_product]);
+        // Without an id there is only the name.
+        let expected = Stated {
+            name_too_long: !given,
+            ..stated(Target::Definition(12), given.then_some(&*name), None)
+        };
+        let ex = part(&by_product.replace("'EN AW-6060'", "''"));
+        assert_eq!(read(&ex), vec![expected]);
+    }
+}
+
+/// The name `name` that a property states of `of`, without a density.
+fn name_alone(base: u64, of: &str, name: &str) -> String {
+    let n = |k: u64| base + k;
+    format!(
+        "#{}=PROPERTY_DEFINITION('material property','',{of});\n\
+         #{}=DESCRIPTIVE_REPRESENTATION_ITEM('','{name}');\n#{}=REPRESENTATION('',(#{}),#5);\n\
+         #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#{});\n",
+        n(0),
+        n(1),
+        n(2),
+        n(1),
+        n(3),
+        n(0),
+        n(2)
+    )
+}
+
+/// A part of steel, made from a product of aluminium as the file has it, never becomes one of
+/// aluminium because its own name is too long to give, nor does it take a later name.
+#[test]
+fn a_part_with_a_name_past_the_limit_takes_no_other_material() {
+    let of_product = stock("Aluminium", "raw material")
+        + &made_from(90, 84, 1)
+        + &material(100, "#84", "", "Aluminium", "2700.", "#60")
+        + KG_PER_M3;
+    let aluminium = stated(Target::Definition(84), Some("Aluminium"), Some(2.7));
+    for (bytes, given) in [(4096, true), (4097, false)] {
+        let name = format!("{:x<bytes$}", "Steel");
+        let own = |density| Stated {
+            name_too_long: !given,
+            ..stated(Target::Definition(12), given.then_some(&*name), density)
+        };
+        let ex = part(&(of_product.clone() + &name_alone(200, "#12", &name)));
+        assert_eq!(read(&ex), vec![aluminium.clone(), own(None)], "{bytes}");
+        let later = name_alone(200, "#12", &name) + &name_alone(300, "#12", "Aluminium");
+        let ex = part(&(of_product.clone() + &later));
+        assert_eq!(read(&ex), vec![aluminium.clone(), own(None)], "{bytes}");
+        let whole = material(200, "#12", "", &name, "7800.", "#60");
+        let ex = part(&(of_product.clone() + &whole));
+        assert_eq!(
+            read(&ex),
+            vec![aluminium.clone(), own(Some(7.8))],
+            "{bytes}"
+        );
+    }
+}
+
+/// A material's product whose own name is too long goes by the product's name, with the density
+/// that is stated of it; where that has none either, the part says that a name is there.
+#[test]
+fn a_products_name_stands_in_for_its_materials_that_is_too_long() {
+    let name = "x".repeat(4097);
+    let own = |of: &str| material(100, of, "", &name, "2700.", "#60") + KG_PER_M3;
+    let unnamed = |of| Stated {
+        name_too_long: true,
+        ..stated(Target::Definition(of), None, Some(2.7))
+    };
+    // In a material's category, or a material for its property alone.
+    for category in ["raw material", "detail"] {
+        let from = stock("Aluminium", category) + &made_from(90, 84, 1) + &own("#84");
+        let ex = part(&from);
+        let known = stated(Target::Definition(12), Some("Aluminium"), Some(2.7));
+        assert_eq!(read(&ex), vec![unnamed(84), known], "{category}");
+        assert_eq!(products(&ex), [84]);
+        let ex = part(&from.replace("'EN AW-6060','Aluminium'", "'',''"));
+        assert_eq!(read(&ex), vec![unnamed(84), unnamed(12)], "{category}");
     }
 }
 
@@ -727,6 +825,7 @@ fn a_complex_name_is_the_description_or_else_the_id() {
             target: Target::Definition(12),
             name: Some(name.to_owned()),
             density: None,
+            name_too_long: false,
         };
         assert_eq!(read(&ex), vec![stated]);
     }

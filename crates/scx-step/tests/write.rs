@@ -2052,7 +2052,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
         vec![Stated {
             target: Target::Definition(first(&ex, "PRODUCT_DEFINITION")),
             name: Some("Steel".into()),
-            density: Some(7.85)
+            density: Some(7.85),
+            name_too_long: false,
         }]
     );
     assert!(text.contains("POSITIVE_RATIO_MEASURE(7.85)"), "{text}");
@@ -2076,7 +2077,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
                     items: vec![solid_named(&ex, "A")]
                 },
                 name: Some("Steel".into()),
-                density: Some(7.85)
+                density: Some(7.85),
+                name_too_long: false,
             },
             Stated {
                 target: Target::Items {
@@ -2084,7 +2086,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
                     items: vec![solid_named(&ex, "B")]
                 },
                 name: Some("Brass".into()),
-                density: Some(8.5)
+                density: Some(8.5),
+                name_too_long: false,
             },
         ]
     );

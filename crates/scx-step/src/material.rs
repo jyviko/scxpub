@@ -91,10 +91,13 @@ pub enum Target {
 pub struct Stated {
     /// What it is about.
     pub target: Target,
-    /// The material's name; `None` when the file gives only a density.
+    /// The material's name; `None` when the file gives only a density, or the name is too long.
     pub name: Option<String>,
     /// Its density in grams per cubic centimetre; `None` when the file gives only a name.
     pub density: Option<f64>,
+    /// The file gives a name here of more than 4,096 bytes, which is not in [`Self::name`]. Which
+    /// material it is is not known, so what is missing here is not to be taken from elsewhere.
+    pub name_too_long: bool,
 }
 
 /// A material one occurrence of a part has, and no other.
@@ -102,10 +105,12 @@ pub struct Stated {
 pub struct OnOccurrence {
     /// Its `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (entity id), as [`Use::entity`](crate::Use::entity).
     pub occurrence: u64,
-    /// The material's name; `None` when the file gives only a density.
+    /// The material's name; `None` when the file gives only a density, or the name is too long.
     pub name: Option<String>,
     /// Its density in grams per cubic centimetre; `None` when the file gives only a name.
     pub density: Option<f64>,
+    /// As [`Stated::name_too_long`]: the part's own material does not stand in for it.
+    pub name_too_long: bool,
 }
 
 /// Every material the file states, one per target, in the order of the first
@@ -115,13 +120,16 @@ pub struct OnOccurrence {
 /// does not change which statement wins. The parts whose material is a product alone come last, in
 /// id order. A material of one occurrence is not among these ([`occurrences`]).
 ///
-/// Of the products a part can be made from, the one of the lowest ranking counts, of equal ones or
-/// ones without a ranking the first. Where a casting or another part is ranked before every
-/// material, the part has none from there: its material is the casting's, which is not followed.
+/// A part takes what its own properties do not state from the product it is made from. Of several
+/// the one of the lowest ranking counts; one without a ranking comes after all that have one. Of
+/// those ranked alike a material goes before a casting or another part, and among materials the
+/// usage of the lowest id counts. Where a casting is ranked before every material the part has none
+/// from there: its material is the casting's, which is not followed.
 ///
 /// Many aspects may share one long list of solids. So the lists of all aspects together are read
 /// up to four items for each entity of the file; the material of an aspect whose list goes past
-/// that is not given. Nor is a name of more than 4,096 bytes.
+/// that is not given. Nor is a name of more than 4,096 bytes: [`Stated::name_too_long`] says so, the
+/// density beside it is given, and the part takes nothing from a product.
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
     let all = ex.in_id_order();
@@ -136,29 +144,39 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
         })
         .collect();
     // The name of each product, looked through once: many parts may be made from it.
-    let mut names: BTreeMap<u64, Option<&str>> = BTreeMap::new();
+    let mut names: BTreeMap<u64, (Option<&str>, bool)> = BTreeMap::new();
     for (&part, &material) in &made_from.parts {
         let own = of_parts.get(&material).and_then(|&at| stated.get(at));
-        let name = own.and_then(|s| s.name.clone()).or_else(|| {
-            let product = product(ex, material)?;
-            let name = names
+        // The product's name is one of the same material as a name of its own that is too long.
+        let mut name = own.and_then(|s| s.name.clone());
+        let mut name_too_long = own.is_some_and(|s| s.name_too_long);
+        if name.is_none()
+            && let Some(product) = product(ex, material)
+        {
+            let (given, too_long) = *names
                 .entry(product)
                 .or_insert_with(|| product_name(ex, product));
-            name.map(str::to_owned)
-        });
+            name = given.map(str::to_owned);
+            name_too_long |= too_long;
+        }
+        name_too_long &= name.is_none();
         let density = own.and_then(|s| s.density);
         match of_parts.get(&part).and_then(|&at| stated.get_mut(at)) {
+            // For all that is known the part's own name is that of another material.
+            Some(s) if s.name_too_long => {}
             // Another material's density is not the part's.
             Some(s) if s.name.is_none() || s.name == name => {
+                s.name_too_long = s.name.is_none() && name_too_long;
                 s.name = s.name.take().or(name);
                 s.density = s.density.or(density);
             }
             Some(_) => {}
-            None if name.is_none() && density.is_none() => {}
+            None if name.is_none() && density.is_none() && !name_too_long => {}
             None => stated.push(Stated {
                 target: Target::Definition(part),
                 name,
                 density,
+                name_too_long,
             }),
         }
     }
@@ -192,10 +210,11 @@ pub fn occurrences(ex: &Exchange) -> Vec<OnOccurrence> {
     Gather::new(ex, |found, of| occurrence(found.ex, of))
         .stated()
         .into_iter()
-        .map(|(occurrence, name, density)| OnOccurrence {
+        .map(|(occurrence, m)| OnOccurrence {
             occurrence,
-            name,
-            density,
+            name: m.name,
+            density: m.density,
+            name_too_long: m.name_too_long,
         })
         .collect()
 }
@@ -300,12 +319,20 @@ fn product(ex: &Exchange, definition: u64) -> Option<u64> {
     next(formation, "PRODUCT_DEFINITION_FORMATION")
 }
 
-/// The name of `PRODUCT` `#product`, or its id where it has none or one past [`MAX_NAME`].
-fn product_name(ex: &Exchange, product: u64) -> Option<&str> {
-    let p = ex.get(product)?.record("PRODUCT")?;
-    let text = |at: usize| p.get(at).and_then(Param::as_str).map(str::trim);
-    let named = |at| text(at).filter(|t| (1..=MAX_NAME).contains(&t.len()));
-    named(1).or_else(|| named(0))
+/// The name of `PRODUCT` `#product`, or its id where it has none or one past [`MAX_NAME`]; and
+/// whether either is past it.
+fn product_name(ex: &Exchange, product: u64) -> (Option<&str>, bool) {
+    let p = ex.get(product).and_then(|e| e.record("PRODUCT"));
+    let text = |at: usize| {
+        p?.get(at)?
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    };
+    let texts = [text(1), text(0)];
+    let mut given = texts.into_iter().flatten();
+    let too_long = given.clone().any(|t| t.len() > MAX_NAME);
+    (given.find(|t| t.len() <= MAX_NAME), too_long)
 }
 
 /// The materials that properties state of parts and their solids, as [`read`] gives them.
@@ -313,18 +340,19 @@ fn properties(ex: &Exchange) -> Vec<Stated> {
     Gather::new(ex, Gather::part_or_solids)
         .stated()
         .into_iter()
-        .map(|(target, name, density)| Stated {
+        .map(|(target, m)| Stated {
             target,
-            name,
-            density,
+            name: m.name,
+            density: m.density,
+            name_too_long: m.name_too_long,
         })
         .collect()
 }
 
 /// The `PROPERTY_DEFINITION`s (entity ids) of which [`read`] or [`occurrences`] gives every value:
 /// each is its target's name or density, or says the same again. One with another name than the
-/// target's, a value that is neither, or a target that is none, or whose solids [`read`] does not
-/// come to, is not among them.
+/// target's or with one that is too long, a value that is neither, or a target that is none, or
+/// whose solids [`read`] does not come to, is not among them.
 pub(crate) fn given(ex: &Exchange) -> BTreeSet<u64> {
     let of_parts = Gather::new(ex, Gather::part_or_solids).given;
     let of_occurrences = Gather::new(ex, |found, of| occurrence(found.ex, of)).given;
@@ -335,10 +363,17 @@ pub(crate) fn given(ex: &Exchange) -> BTreeSet<u64> {
         .collect()
 }
 
+/// What the file states of a target.
+struct Material {
+    name: Option<String>,
+    density: Option<f64>,
+    name_too_long: bool,
+}
+
 /// What a target keeps of the values stated of it.
 #[derive(Default)]
 struct Kept {
-    /// The first item with its name.
+    /// The first item with its name, also with one that is too long: a later one is another's.
     name: Option<u64>,
     /// Its density.
     density: Option<f64>,
@@ -375,8 +410,10 @@ struct Gather<'a, T> {
     properties: BTreeMap<u64, Option<u64>>,
     /// Each entity a property is of to the place of its target.
     places: BTreeMap<u64, Option<usize>>,
-    /// Each name to the first item that gives it.
+    /// Each name to the first item that gives it, but for those past [`MAX_NAME`].
     names: BTreeMap<&'a str, u64>,
+    /// The items whose name is past [`MAX_NAME`].
+    too_long: BTreeSet<u64>,
     /// Each item to the item in `names` and to its density.
     values: BTreeMap<u64, (Option<u64>, Option<f64>)>,
     /// Each representation to what its items say; `None` when it is not one.
@@ -400,6 +437,7 @@ impl<'a, T: Ord> Gather<'a, T> {
             properties: BTreeMap::new(),
             places: BTreeMap::new(),
             names: BTreeMap::new(),
+            too_long: BTreeSet::new(),
             values: BTreeMap::new(),
             said: BTreeMap::new(),
             units: BTreeMap::new(),
@@ -417,9 +455,9 @@ impl<'a, T: Ord> Gather<'a, T> {
         out
     }
 
-    /// Each target of which something is stated, with its name and its density, in the order of
-    /// the first statement of each.
-    fn stated(self) -> Vec<(T, Option<String>, Option<f64>)> {
+    /// Each target of which something is stated, with its material, in the order of the first
+    /// statement of each.
+    fn stated(self) -> Vec<(T, Material)> {
         // The name each kept item gives, not looked through again for each target that has it.
         let names: BTreeMap<u64, &str> = self.names.into_iter().map(|(n, id)| (id, n)).collect();
         let mut stated: Vec<(usize, _)> = self
@@ -428,8 +466,12 @@ impl<'a, T: Ord> Gather<'a, T> {
             .filter_map(|(target, place)| {
                 let kept = self.kept.get(place)?;
                 let name = kept.name.and_then(|item| names.get(&item));
-                let name = name.map(|name| (*name).to_owned());
-                Some((kept.first?, (target, name, kept.density)))
+                let material = Material {
+                    name: name.map(|name| (*name).to_owned()),
+                    density: kept.density,
+                    name_too_long: kept.name.is_some_and(|item| self.too_long.contains(&item)),
+                };
+                Some((kept.first?, (target, material)))
             })
             .collect();
         stated.sort_unstable_by_key(|(first, _)| *first);
@@ -481,6 +523,7 @@ impl<'a, T: Ord> Gather<'a, T> {
             for item in items {
                 let (name, density) = item.as_ref_id().map_or((None, None), |id| self.value(id));
                 said.whole &= (name.is_some() || density.is_some())
+                    & name.is_none_or(|item| !self.too_long.contains(&item))
                     & keep(&mut said.name, name)
                     & keep(&mut said.density, density);
             }
@@ -507,7 +550,8 @@ impl<'a, T: Ord> Gather<'a, T> {
         place
     }
 
-    /// The name item `#id` gives, as the first item that gives it, and the density, in grams per
+    /// The name item `#id` gives, as the first item that gives it (itself, for one past
+    /// [`MAX_NAME`]), and the density, in grams per
     /// cubic centimetre: that of a `MEASURE_REPRESENTATION_ITEM` whose unit is a density
     /// ([`grams_per_cm3`]) and whose value is a finite number above 0.
     fn value(&mut self, id: u64) -> (Option<u64>, Option<f64>) {
@@ -515,7 +559,13 @@ impl<'a, T: Ord> Gather<'a, T> {
             return *value;
         }
         let ex = self.ex;
-        let name = material_name(ex, id).map(|name| *self.names.entry(name).or_insert(id));
+        let name = material_name(ex, id).map(|name| {
+            if name.len() > MAX_NAME {
+                self.too_long.insert(id);
+                return id;
+            }
+            *self.names.entry(name).or_insert(id)
+        });
         let density = measure(ex, id).and_then(|(value, unit)| {
             let size = self
                 .units
@@ -653,7 +703,7 @@ fn aspect_shapes(ex: &Exchange, all: &InIdOrder<'_>) -> BTreeMap<u64, Vec<u64>> 
 }
 
 /// The material name item `#id` gives: a `DESCRIPTIVE_REPRESENTATION_ITEM`'s description, else
-/// its name (the id), trimmed; `None` for anything else, a blank name or one past [`MAX_NAME`].
+/// its name (the id), trimmed; `None` for anything else or a blank name.
 fn material_name(ex: &Exchange, id: u64) -> Option<&str> {
     let e = ex.get(id)?;
     let item = e.record("DESCRIPTIVE_REPRESENTATION_ITEM")?;
@@ -666,7 +716,6 @@ fn material_name(ex: &Exchange, id: u64) -> Option<&str> {
         .into_iter()
         .filter_map(|p| Some(p?.as_str()?.trim()))
         .find(|t| !t.is_empty())
-        .filter(|name| name.len() <= MAX_NAME)
 }
 
 /// The value and the unit of `MEASURE_REPRESENTATION_ITEM` `#id`.

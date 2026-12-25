@@ -16457,10 +16457,12 @@ an import.
   attribute is lost, because the writer leaves out attributes of that name.
 - **As a product.** A `MAKE_FROM_USAGE_OPTION` from a part to a material's product gives the part that
   material (PDM schema usage guide 4.3, section 4.5.3; composite materials practice 4.4, section
-  3.1.3). Of several the lowest ranking counts, of equal ones the first. Where a part that is no
-  material, such as a casting, is ranked before every material, the part is made from that one and has
-  no material from there. Only the next product is looked at, not what that is made from. What a property states of the part itself goes before
-  it, and the product's density is taken only with its name.
+  3.1.3). Of several the lowest ranking counts; of equal ones, and of ones without a ranking,
+  a material goes before another part, then the lowest id. Where a part that is no material, such as a
+  casting, is ranked before every material, the part is made from that one and has no material from
+  there. Only the next product is looked at, not what that is made from. What a property states of the
+  part itself goes before it, also a name that is too long to give (`name_too_long`), and the product's
+  density is taken only with its name.
 - **Which product is a material.** `MAKE_FROM_USAGE_OPTION` also says that a part is made from a
   casting or a blank. So a product counts as a material only where a category says it (`raw material`
   and the seven stock materials of the composite practice), or where a part is made from it, a property

@@ -1229,6 +1229,7 @@ fn colour_layer_material_and_pmi_come_back_on_their_parts_body() {
                 target: material::Target::Definition(part.definition),
                 name: Some("Steel".into()),
                 density: Some(7.85),
+                name_too_long: false,
             }]
         );
 
