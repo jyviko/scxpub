@@ -150909,9 +150909,11 @@ touches the edge's own two faces only near one end, and scx, which looked at the
   at the pin's 16 cuts of its range, from the middle outward (`sides_wholly_off`, `tangent_rollover.rs`), before it goes onto a neighbour. In
   place of the quarter stations there and of a second probe in `run`. Where the plain trace before started the link elsewhere, it is kept from there: started afresh beside a
   link that trace had moved to their shared section, it was not moved with it (`Rib`, #23831's chamfers over the fold).
-- **What the stations do not prove** (`own_stretch_start`). A ball off at every station may touch between two. The run on the neighbour settles it:
-  its rail's exits are read all along (proved under Prove). Where it never leaves the neighbour the swap stands; where it leaves back over the seam, the
-  link starts in that stretch on its own faces, marched a second time. Cut 15 at 1.52 under
+  Only a middle that is no start lets the search begin: where a station is refused, the middle's own is solved again by the whole run's route (`middle_starts`), and
+  where it stands on both faces the refusal came later in the march and is the answer, with no other start and no swap.
+- **What the stations do not prove** (`own_stretch_start`). A ball off at every station may touch between two. The run on the neighbour says more:
+  its rail is read from the middle to its first exit each way (proved under Prove), and nothing past one. Where it leaves at neither end the swap stands; where it leaves back
+  over the seam at one end, the link starts in that stretch on its own faces, marched a second time; where it leaves at both, the run stands and the plan reads the two crossings. Cut 15 at 1.52 under
   Sample is such a case.
 - **A concave chain on its own faces across seams is built** (`insert.rs`, `across_seams`). Row PF5771's guard, kept for PF5830's peg, is gone, and
   with it `SeamsHeld::Concave`: the peg at 9 and 10 has solidcore's ten faces, and the ledge chain of `pin_move_pm1_8c` (r 1 first, then the concave edge and its arc), refused
@@ -150941,7 +150943,8 @@ both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6,
   refused at that size with the caps as asked; it built only with the caps scaled down too. solidcore's function reads such a pair as well (read, not run).
 - **hell.sc's F21** (three edges at 6.1 along the D59 chamfer, Sample) builds: 57 faces, 21.0315642 removed against the integral's 21.0315712. E136 alone is refused still, and
   the text says that its round ends at a blended face it cannot be cut by yet, where it named "operand 1" of an internal call.
-- Tests: the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
+- Tests: `rail_leaves_both_ends` (a plate's rim beside a rounded hole, its front link on the hole's round but for 0.3 at each end, against an integral);
+  `trace` `a_station_refused_past_a_middle_that_starts_is_not_started_elsewhere`; the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
   `the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over`; `trace` `a_link_is_tried_on_its_own_faces_from_its_middle_outward`; `corner`
   `a_crossing_lies_on_the_plane_to_rounding`.
 

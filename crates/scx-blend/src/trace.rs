@@ -2971,6 +2971,9 @@ trait Reach {
     /// Whether the ball is judged along the edge before the trace ([`ball_regular`], the
     /// pin's `refuse_irregular_balls`, row `PF1292`): only a whole run is.
     const JUDGES: bool = false;
+    /// Whether a trace that stops at its first station takes the whole run's route to it, on
+    /// the centre curve where that starts there (row `PF1087` (c)).
+    const CENTRES: bool = false;
     /// Whether the trace stops at its first station once solved ([`Self::solved`]), so the
     /// closed-form run, which tells its feet against the faces as it goes, is not tried.
     const SOLVED: bool = false;
@@ -3034,6 +3037,19 @@ struct FirstStation;
 
 impl Reach for FirstStation {
     type Out = ();
+    fn ran(_: Run) {}
+    fn first_on() -> Option<()> {
+        Some(())
+    }
+}
+
+/// [`FirstStation`] by the route a whole run takes from the link's middle, its centre curve
+/// included (row `PF7374`): whether the middle is a station the march starts from.
+struct MiddleStation;
+
+impl Reach for MiddleStation {
+    type Out = ();
+    const CENTRES: bool = true;
     fn ran(_: Run) {}
     fn first_on() -> Option<()> {
         Some(())
@@ -3469,6 +3485,12 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                     && ask.past.is_empty()
                     && matches!(outside, TraceError::Station { .. })) =>
         {
+            // a station refused further along says nothing of where the link starts: from a
+            // middle that is a start the refusal stands, with no other start and no swap.
+            // perf: such a refusal's middle is solved again to tell the two apart
+            if matches!(outside, TraceError::Station { .. }) && middle_starts(ask, budget)? {
+                return Err(outside);
+            }
             match started_on_its_own::<R, _>(ask, &outside, tv, was, &same, budget)? {
                 Some(s) => return Ok(Begun::Started(s)),
                 // perf: the middle's station is solved again, for the swap
@@ -3549,6 +3571,16 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                 off: None,
             })
         }),
+    }
+}
+
+/// Row `PF7374`: whether the march of the link of `ask` starts at its middle on the edge's own
+/// two faces: its first station is solved, and stands on both.
+fn middle_starts(ask: &LinkAsk<'_, '_>, budget: &mut Budget) -> Result<bool, TraceError> {
+    match ask.run_with::<MiddleStation>(None, false, [None; 2], false, budget) {
+        Ok(()) => Ok(true),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Err(_) => Ok(false),
     }
 }
 
@@ -3645,10 +3677,12 @@ fn own_stretch(run: &Run, own: &[FaceId], [ta, tb]: [f64; 2]) -> Option<f64> {
 /// Row `PF7374`: the link of `ask` started on its edge's own two faces where `run`, swapped
 /// onto a smooth neighbour of one, shows its ball back on both ([`own_stretch`]): its station
 /// and run, or `None` where `run` stands. The stations of [`started_on_its_own`] pick the swap
-/// and prove nothing between them; the run does, its rail's exits read all along the link (the
-/// march's own proof of them, or `ExitSamples`' sampled arm). A rail that never leaves the
-/// neighbour has the ball there the whole length; one that leaves back over the seam shows a
-/// stretch the stations stepped over, and the link starts in it, as from a station of theirs.
+/// and prove nothing between them; the run's exits say more: its rail on the neighbour is read
+/// from the middle to its first exit each way (the march's own proof of them, or `ExitSamples`'
+/// sampled arm). A rail that leaves at neither end has the ball there the whole length; one that
+/// leaves back over the seam at one end shows a stretch the stations stepped over, and the link
+/// starts in it, as from a station of theirs. Nothing is read past an exit, and one that leaves
+/// at both ends stands: the plan reads its two crossings.
 /// perf: marched a second time, only where there is such a stretch.
 fn own_stretch_start(
     ask: &LinkAsk<'_, '_>,
@@ -7688,7 +7722,7 @@ fn run<R: Reach>(
     let centre_start = first.is_none()
         && !centred
         && !R::SOLVED
-        && R::first_on().is_none()
+        && (R::CENTRES || R::first_on().is_none())
         && !matches!(size, DefSize::Chords(_));
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
         // a length a turn left of a proof does not say the curve is a fit (row PF8011)
@@ -9719,6 +9753,8 @@ fn march_run<R: Reach>(
     if let Some(out) = R::first_on() {
         return Ok(out);
     }
+    #[cfg(test)]
+    tests::march_begins(e)?;
     budget.charge(1)?;
     let mut start_joint = None;
     // the first station on a knot line, or within its rate probe of one: the march leaves
@@ -16203,6 +16239,86 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The marches begun past a first station accepted, counted for the one test that asks
+    /// ([`march_begins`]).
+    struct Marches {
+        /// The test's own thread: another test's marches are not counted.
+        of: std::thread::ThreadId,
+        begun: u32,
+        /// Whether each is refused at a later station.
+        refused: bool,
+    }
+
+    static MARCHES: std::sync::Mutex<Option<Marches>> = std::sync::Mutex::new(None);
+
+    /// Counts a march that begins on edge `e`, refused at a later station where the test asks.
+    pub(super) fn march_begins(edge: EdgeId) -> Result<(), TraceError> {
+        match MARCHES.lock().unwrap().as_mut() {
+            Some(m) if m.of == std::thread::current().id() => {
+                m.begun += 1;
+                if m.refused {
+                    return Err(TraceError::Station {
+                        edge,
+                        cause: StationError::ParamNotFinite { t: f64::NAN },
+                    });
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Row `PF7374` (review 1271J): a link whose middle is a start and whose march is refused
+    /// at a later station is refused there, in the plain trace and across seams: one march
+    /// begins, from no other station and on no neighbour. The disc's two links of the leaning
+    /// joint take one march each where nothing is refused. (The chain's own second trace, on its
+    /// centre conics, RD74, comes after this one and is not read here.)
+    #[test]
+    fn a_station_refused_past_a_middle_that_starts_is_not_started_elsewhere() {
+        let (body, disc, _) = lean_joint();
+        let chain = [disc.clone(), disc.iter().rev().copied().collect()]
+            .into_iter()
+            .find_map(|edges| Chain::new(&body, &edges).ok())
+            .unwrap();
+        assert_eq!(chain.links().len(), 2);
+        let (size, tol) = (Size::Radius(Length::from_mm(0.05)), Length::from_mm(5e-6));
+        for across in [false, true] {
+            let traced = |refused| {
+                *MARCHES.lock().unwrap() = Some(Marches {
+                    of: std::thread::current().id(),
+                    begun: 0,
+                    refused,
+                });
+                let got = trace_links(
+                    &body,
+                    &chain,
+                    &size,
+                    Section::Circle,
+                    tol,
+                    &[],
+                    None,
+                    across,
+                    false,
+                    None,
+                    [None; 2],
+                    &closed::Rims::new(&body),
+                    &mut false,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                let marches = MARCHES.lock().unwrap().take().map_or(0, |m| m.begun);
+                (got.map(drop), marches)
+            };
+            assert_eq!(traced(false), (Ok(()), 2), "across seams {across}");
+            let (got, marches) = traced(true);
+            assert!(
+                matches!(got, Err(TraceError::Station { .. })),
+                "across seams {across}: {got:?}"
+            );
+            assert_eq!(marches, 1, "across seams {across}");
+        }
+    }
 
     /// The room of an edge with nothing recorded on a body of the default resolution.
     const ROOM: Room = Room {
