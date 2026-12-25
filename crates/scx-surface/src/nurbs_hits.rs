@@ -3394,8 +3394,14 @@ impl<'a> Search<'a> {
             // ([`Self::clear_of_near`]); nearer, `delta` and the reach past the side are read first
             // (row PF2812: it was dropped wherever it reached past the uv coincidence, though
             // the curve passed within `tol` of a corner).
-            let beyond = !meets(&k, &job.clip) && !within(&k, &self.on_clip(job, job.clip));
-            let out = beyond && self.past_side(&k, &self.on_clip(job, self.clip));
+            // One within that coincidence that lies across a side between two patches misses the clip
+            // of both, and each took it for the other's: the run of a line along a knot line
+            // stopped short of the side's tolerance, and the answer was undecided (row PF8784). A
+            // side's patch reads it wherever it reaches the patch's own part of the side.
+            let on = self.on_clip(job, job.clip);
+            let clear = !meets(&k, &job.clip) && !within(&k, &on);
+            let out = clear && self.past_side(&k, &self.on_clip(job, self.clip));
+            let beyond = clear && (out || !meets(&k, &on));
             if beyond && (!out || self.clear_of_near(job, k)) {
                 if out {
                     self.exits.push(t);
