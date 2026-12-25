@@ -46,7 +46,7 @@
 //! The import check (`scx_check::check` under `Scope::Import`) is the caller's last step, after
 //! [`sew`] where the body was assembled face by face.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Scratch};
@@ -391,7 +391,9 @@ pub struct Assembler<'a> {
     left_to_fit: bool,
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
-    reoriented: std::collections::BTreeSet<usize>,
+    reoriented: BTreeSet<usize>,
+    /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
+    turned_over: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -439,6 +441,8 @@ pub struct Assembler<'a> {
     meridians: Vec<Meridian>,
     /// The faces as they were before the seam pass, for what lies beside each ([`seam`]).
     neighbours: seam::Neighbours,
+    /// The faces whose one rim the seam pass turned, by index: each is turned once.
+    turned_rims: BTreeSet<usize>,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -504,7 +508,8 @@ impl<'a> Assembler<'a> {
             proved_to,
             mode: Proofs::Prove,
             left_to_fit: false,
-            reoriented: std::collections::BTreeSet::new(),
+            reoriented: BTreeSet::new(),
+            turned_over: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -526,6 +531,7 @@ impl<'a> Assembler<'a> {
             pole_vertices: Vec::new(),
             meridians: Vec::new(),
             neighbours: seam::Neighbours::default(),
+            turned_rims: BTreeSet::new(),
             kept_past: None,
             split: Vec::new(),
             body: None,
@@ -2322,8 +2328,8 @@ impl<'a> Assembler<'a> {
             {
                 // A sphere's face whose side is settled has its loops right: it is the outside of
                 // them, and no seam was found for it. Turned over it would be laid over the faces
-                // beside it.
-                if self.neighbours.settled(fi) {
+                // beside it. One the seam pass turned over contradicts itself.
+                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
                     return Err(BuildError::Pending {
                         entity: f.entity,
                         waits: Waits::Seamless,

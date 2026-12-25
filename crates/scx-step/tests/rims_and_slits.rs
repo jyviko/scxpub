@@ -694,8 +694,14 @@ fn a_wall_between_two_balls_that_contradicts_one_is_refused() {
                     right.push((what, ex, 3, PI * (7.0 * 167.0 / 15.0 + 324.0)));
                 } else {
                     let got = solid(&ex);
+                    // It names the ball written backwards and the wall it contradicts.
+                    let ball = faces[if against == Some(0) { 1 } else { 2 }];
+                    let clash = format!(
+                        "the loops of face #{ball} contradict those of face #{} beside it",
+                        faces[0]
+                    );
                     let e = got.as_ref().err();
-                    assert!(e.is_some_and(|e| e.contains("Seamless")), "{what}: {got:?}");
+                    assert!(e.is_some_and(|e| e.contains(&clash)), "{what}: {got:?}");
                 }
             }
         }

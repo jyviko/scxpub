@@ -80,6 +80,21 @@ cut by a triangle-section coil groove, built from plain values), written by soli
 by the kernel; none of it comes from another program. Same licence as SolidCraft (MIT OR
 Apache-2.0).
 
+ball_screw_flank.step, ball_through_hole_and_flat_axes_turned.step,
+ball_through_hole_beside_flat_axes_turned.step, ball_through_hole_seams_in_two_and_three_edges.step,
+ball_two_flats_seam_runs_on_to_a_pole.step, ball_two_holes_one_touching_the_seam.step,
+bar_stepped_end_sloped.step, block_hole_two_half_arc_rims.step,
+block_hole_two_half_arc_rims_reversed.step, block_vertex_off_its_edges.step,
+elliptic_ring_ends_a_rounding_apart.step, elliptic_ring_seam_opposite_spline_start.step,
+elliptic_ring_seam_opposite_spline_start_above.step,
+elliptic_ring_stretched_ends_a_rounding_apart.step, elliptic_segment.step and
+thin_plate_spline_round.step are copied unchanged from
+https://github.com/tangency-labs/solidcraft, directory tests/step-regressions/, at commit
+2250e86ab238167d8fb2c69350ce2ed836cb950f (scx#417). Each is written entity by entity from formulas
+or by a script, or made and exported by SolidCraft itself, as that directory's README.md and
+SolidCraft's attribution records (attribution/pending/) say; none comes from another program.
+Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0.
+
 tiny_rounds_stepped_bar.step and rounded-cylinder-0.69.0.step are copied unchanged from
 https://github.com/tangency-labs/solidcraft at commit c72e97cac7, files
 tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity from formulas) and

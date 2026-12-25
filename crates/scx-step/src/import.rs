@@ -49,6 +49,12 @@ pub enum Waits {
     /// A face with a loop that winds round its surface and no seam edge (the writer
     /// needs a seam; adding one is a change to the file's topology).
     Seamless,
+    /// A face whose loops and a neighbour's contradict each other, or some further on, with no
+    /// plane, cylinder or cone to say which are written the wrong way round.
+    Contradicted {
+        /// The face beside it that runs an edge of theirs the same way, where one does.
+        beside: Option<u64>,
+    },
     /// A `VERTEX_LOOP` bound.
     VertexLoop,
     /// An edge with no closed-form pcurve on its face (BR9's fitter).
@@ -71,7 +77,7 @@ impl Waits {
             Self::Extrusion => "step_waits_extrusion",
             Self::OffsetSurface => "step_waits_offset_surface",
             Self::OtherSurface => "step_waits_other_surface",
-            Self::Seamless => "step_waits_seamless",
+            Self::Seamless | Self::Contradicted { .. } => "step_waits_seamless",
             Self::VertexLoop => "step_waits_vertex_loop",
             Self::PcurveFit => "step_waits_pcurve_fit",
             Self::NonManifold => "step_waits_non_manifold",
@@ -320,6 +326,21 @@ impl BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Pending {
+                entity,
+                waits: waits @ Waits::Contradicted { beside },
+            } => {
+                write!(f, "the loops of face #{entity} contradict those of ")?;
+                match beside {
+                    Some(beside) => write!(f, "face #{beside} beside it")?,
+                    None => f.write_str("the faces round it")?,
+                }
+                let name = waits.name();
+                write!(
+                    f,
+                    ", and no flat, cylinder or cone tells which are wrong ({name})"
+                )
+            }
             Self::Pending { entity, waits } => {
                 write!(f, "#{entity} needs {}, not built yet", waits.name())
             }

@@ -165580,3 +165580,56 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   out 27 owe `StripArea` (PF8523), 2 are past the accuracy (`acid_5_far_box/shell`,
   `acid_6_needle_ball/ring`) and 1 has no mass (`torus_box_corner/fold_16_5_r_0_75`).
 - **Cost** of the STEP write, 154 bodies: 1.01 in total, 1.03 at the median, 1.19 at the ninth decile, 1.56 at most.
+## PF8763 as built (2026-12-25): STEP faces whose rims alone say which side of them the face is
+
+- **The case.** A face on a torus between two circles with no seam edge, and a face on a sphere inside one, are the bend or the dome, or all
+  the rest of the torus or the ball, by the way the loops run. Written against their `same_sense` they came in as the rest, with no word:
+  a rod bent 90 degrees had 28424 mm3 for 9475, a rod with a dome 3167 for 1022. Bends with their seams were right since PF8051.
+- **From the faces further off** (`seam/told.rs`). Two faces of a closed shell run their shared edge against each other. From such a face
+  the shell is followed, across other faces, to the nearest flats, cylinders and cones whose own loops prove right, and they settle it.
+  A bend between bends is settled by the rod's ends.
+- **A closed ring** of bends has none. Its bands go round the torus once together; all the wrong way round, `n` go round `n - 1` times.
+- **Never guessed.** Where two right faces disagree about it, or the file contradicts itself and no right face is reached, a band or a face
+  of one whole circle is refused (`Seamless`). A patch of a sphere with corners is not: it is the inside of its loop as before.
+- **A file whose loops are right is not touched**: nothing is asked unless two faces of the shell run an edge the same way, or the shell is
+  bands of a torus alone.
+- **From the surface alone** (`seam/inside_out.rs`): a cone's rim that runs away from its tip, a loop through the tip that runs clockwise,
+  and a dome's seam that runs to the pole its rim does not name. Each face is then turned over and named (`TurnedFace`).
+  A loop through the tip is asked only where it is the face's one loop: beside a rim it is a hole and runs clockwise. A rim that says the face is
+  wrong beside such a hole that says it is right is refused, and no face is turned over twice (t2 1282F: a cone notched at its tip was
+  turned over and back without end). A line that stops short of the tip is bounded by what it adds there (`swing`).
+- **A whole ball bounded by one VERTEX_LOOP** anywhere on it, or two opposite each other, is the ball: its frame is turned to have a pole
+  there. It was refused off the frame's poles. A half ball with a stray VERTEX_LOOP is never the ball; two points on no axis are refused.
+- **solidcore** gives the wrong bodies: docs/12 `step-face-between-circles-unasked`.
+- Left: a cone with a notch that ends at its tip is refused (`PoleEdgeOffPole`), rightly written or not, as before.
+- Left: a band on a cylinder, a cone, a ball zone or a revolution with both its rims the wrong way round is refused, as before (#479).
+- pin-shape: none. sampled: none. retries: none. slow-downs: one pass over the edges of each body with a face on a sphere, a torus or a
+  revolution, and each torus band with no seam has its loops lifted twice. Not measured. splits: none.
+- Tests: `tests/bent_tube.rs`, `tests/bars/mod.rs`, `tests/tips/mod.rs` and `tests/tp_step.rs` (`a_ball_bounded_by_a_vertex_loop_anywhere_is_a_ball`), closed forms.
+
+## PF8919 as built (2026-12-25): the side of a ball or a ring when a plane is a hair off, rims are joined, or two of them meet (PR #496, scx#417 steps 1 and 2)
+
+- **The case.** A face on a sphere or a torus bounded only by rims is the patch inside them or all the rest. With a cut across the sphere's
+  axis it still came in as the wrong one, closed and with no finding: a ball of radius 5 cut at 3 was its cap, 54.454 for 469.145, where the
+  plane is written 1e-5 off the rim; two joined balls were their lens, 108.909 for 938.289; four files of SolidCraft's were wrong or refused.
+- **Rims joined by edges that lie in the face** (`seam/joined.rs`): the loop is taken apart, the edges are left out as an inner slit's are
+  (`Note::SlitDropped`), and they say which side of every rim the face is.
+- **A hair off** (`seam/near.rs`): a flat or an open spline whose edge lies off it within its proved gap is judged by its loops too, written on
+  a draft of these loops alone. Each edge's gap and each corner's distance is a bound.
+- **Another ball or ring beside the rim** settles it where the two are proved to cross along the whole of every edge they share, in enclosures, by
+  more than each may be off, and nothing contradicts either. Tangent ones say nothing. For a ring the allowance is over the smaller of its tube's radius and its hole's clearance.
+- **What tells, in order**: a wall between two rims proved apart (#479), the walk to the nearest plane, cylinder or cone (PF8763), then the
+  faces beside. Only faces with an edge in an exact plane, a cylinder or a cone turn a rim; a flat a hair off, a spline and a bulging wall confirm. Another
+  wall never ends the walk, though its own rims are right: a wall turned over as a whole is right in itself too.
+- **Refused by name** (`Waits::Contradicted`, still `step_waits_seamless`): faces that contradict each other with no plane, cylinder or cone to say
+  which is wrong, or two that disagree. The text names the two faces.
+- **Read as the file says**: one wrong `same_sense` can make, entity for entity, the right file of another body. A dome on a drum, its flat a hair off, reads as a
+  drum with a hollow ball, 1030.44 for 1554.04; one of two joined balls as scooped, 414.69 for 938.29; a round hollow in a rounded rim as a ball in
+  it, 1112.70 for 589.10. With the axis across, main read these three as meant, and so the right files of the other bodies wrong.
+- Left: a cylinder between a ball and a flat, its wall turned over as a whole, reads as the post with a dimple, 183.260 for 706.858, as on main (row PF8940).
+- Left (row PF8974): a ball written as a rational spline, its poles' axis at right angles to the cut's: of radius 5 cut at 3 it still comes in as its cap, 54.454 for
+  469.145, closed and with no finding, as on main. The seating and the faces beside are asked only of an exact sphere. Cut across its axis it is right.
+- pin-shape: none. sampled: none. retries: none. splits: none. slow-downs: a flat a hair off is judged again for every ball on it: 256 hollows in one take 2.98 s
+  for main's 1.78, 64 take 0.52 for 0.45. Charged to the budget. Not cached.
+- solidcore was not run on these bodies.
+- Tests: `tests/closed_surfaces/sides.rs`, closed forms; the four files and twelve that stay as they were are SolidCraft's (`NOTICE`).

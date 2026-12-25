@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
+- [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
 - [`step-sphere-face-round-a-pole-unasked`](#step-sphere-face-round-a-pole-unasked): a STEP sphere face whose loop is the wrong way round and goes round a pole of its sphere comes in as the rest of the sphere.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
@@ -7997,6 +7998,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - A ball of radius 5 in its eight octants, all reversed, is the same fault: 3665.191 for 523.599. Where the sphere's frame leans along (0.48, 0.6, 0.64), two octants hold a pole of it, and a loop round a pole is taken to run the right way: seven reversed (all but the one towards (1, 1, -1)) give -523.599, and one or two reversed, the one towards (-1, -1, -1) among them, are refused ("the repaired shell's volume sign is not certified").
 - scx (rows PF8051, PF8246): the ring, and the ball wherever its sphere's poles are. Before PF8051 scx gave the pin's volume for the ring.
 - Evidence: `crates/scx-step/tests/bent_tube.rs` `a_ring_in_patches_imports_whole_whichever_loops_disagree`, `tp_step.rs` `a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree`.
+- Row: none.
+
+### `step-face-between-circles-unasked`
+
+**A STEP face on a torus bounded by two circles, or on a sphere by one, with no seam edge, is read by the way the circles run alone: written the wrong way round it comes in as the rest of its torus or ball, whatever lies beside it.**
+- Input, every flat right: (a) a rod of radius 8 bent 90 degrees at radius 30, its torus face between its two circles with no seam, their loops clockwise about the normal its `same_sense` gives; (b) three bends of 30, 90 and 30 degrees, all so, or the first alone; (c) a cylinder of radius 6 and height 8, closed by a dome of radius 10 (its height 2) bounded by its rim alone, the rim so.
+- Truth: by Pappus (a) `960 pi^2`, 9474.820225, and (b) 5/3 of it, 15791.367042; (c) the cylinder and the cap, 1022.064810. Read the other way the face lies over the others, and the body is no solid.
+- solidcore (d917cbe37f, run through `read_solids_with`): (a) 28424.460675; (b) 97906.475659, and a body with no volume; (c) 3166.725395. All pass its own check, with no failure reported. With the loops right, and in (c) with the seam to the pole written, each reads right. `assembly/seams.rs` `seam_faces` joins the rims by the way they run and asks no face beside.
+- scx (row PF8763): right, each face turned named. Before the row, wrong bodies for all of them.
+- Evidence: `crates/scx-step/tests/bent_tube.rs` `a_rod_bent_between_circles_alone_imports_whole_whichever_loops_disagree`, and `bars/mod.rs` `a_bar_that_ends_in_a_point_or_a_dome_imports_whole_whichever_loops_disagree`.
 - Row: none.
 
 ### `step-sphere-face-round-a-pole-unasked`
