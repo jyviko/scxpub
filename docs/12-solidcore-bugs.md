@@ -135,6 +135,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`foot-round-over-drilled-strip-refused`](#foot-round-over-drilled-strip-refused): a concave round rolling over a drilled strip onto the next round is refused (TrimLeaks) though the part builds to a closed form.
 - [`law-corner-at-seam-zone-lost`](#law-corner-at-seam-zone-lost): a rolling-ball law round whose law corner falls on a closed edge's seam loses the corner ball's zone there (5 faces where the union of balls has 6).
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
+- [`concave-fill-in-a-tube-s-bore`](#concave-fill-in-a-tube-s-bore): a blend at a wall's foot fills the blind bore of a tube standing in it.
+- [`carried-fill-pit-over-a-boss`](#carried-fill-pit-over-a-boss): the round at a wall's foot over a low boss leaves a pit down to the boss's top.
 - [`kept-boss-below-support-plane-lost`](#kept-boss-below-support-plane-lost): a boss in a round's band that reaches below the plane it stands on is lost: the round is built as if it were not there.
 - [`law-round-on-closed-rim-invalid`](#law-round-on-closed-rim-invalid): a varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
@@ -1595,6 +1597,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 28077.256661176911 with 9 faces: the step and its fill alone, the hole's volume under the fill lost without a word. Its Offset Face keeps such a hole since #37081 (`keep_in_fills`), its fillet does not. A hole through the body that leans (16.3 degrees, three ways) or tapers under the fill is refused by its fillet (`trim_leaks`) and built by its Offset Face, straight up from the mouth (c72e97cac7, run 12-24).
 - scx: keeps the hole open through the fill of every kind of blend, straight up from its mouth (PF7469, PF7800; it refused until then, ruled 12-05). `crates/scx-blend/tests/keep_features.rs`, `a_blind_cut_in_a_concave_round_s_band_stays_open_through_the_fill`. `crates/scx-blend/tests/foot_features.rs`.
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built" and "blend-session4 port slice 1 as built".
+- Seen: current pin.
+
+### `concave-fill-in-a-tube-s-bore`
+
+**A blend at a wall's foot fills the blind bore of a tube standing in it.**
+
+- Input: the floor z = 0 and the wall y = 0 over it, 40 long; a tube of radius 0.5 about (10, -1.1), 3.5 high, with a blind bore of radius 0.25 from z = 0.5 up; the wall's foot chamfered 4.
+- Truth: the fill comes up to 2.9 at the tube's axis; the tube stands through it and its bore stays empty: 320 - 0.25 pi 2.9 = 317.722345 added, whatever the bore's depth.
+- solidcore: 317.840155 at a bore from 0.5, 317.310011 from 3.2, 318.331029 from -2, each a valid body: the tube is lost above the fill ([`concave-band-boss-lost`](#concave-band-boss-lost)) and its bore is filled. A bore through the part is refused (`TrimLeaks`).
+- scx: 317.722345 at every depth (rows PF9075, PF8695; until then it filled the bore, 0.471239 too much at 0.5). `crates/scx-blend/tests/tube_in_fill.rs`.
+- Evidence: a run of the pin (d917cbe37f).
+- Seen: current pin.
+
+### `carried-fill-pit-over-a-boss`
+
+**The round at a wall's foot over a low boss leaves a pit down to the boss's top.**
+
+- Input: the outline (-30, 0), (0, 0), (0, 22), (-5.2, 22), (-10, 10), (-30, 10) in y and z pulled 40 along x; a pin of radius 0.628 about (8.7405, -11.8487), its top at z = 10.0544; two bores of radius 0.1884 through all about x = 8.4265 and 9.0545, the same y; the wall's foot (y = -10, z = 10) rounded 3.672.
+- Truth: a concave round only adds material, so where its fill covers the pin the two are one solid, and the bores stay open: the round adds 44.165742 less 0.047685 the pin already takes and 0.001867 more over the bores, 44.116191 (one integral over each circle).
+- solidcore: its fillet refuses the part (`TrimLeaks`); asked by the application, it then carries the floor on past the pin (`carried_face.rs`), and the application's tests (#38336, #38410) ask for 44.07919, the fill less its whole column over the pin: on purpose, "nothing lies on top of it". An answer that differs by choice, not a slip. With no bore the fillet builds 44.09834, the pin's tip past the fill lost ([`concave-band-boss-lost`](#concave-band-boss-lost)); right is 44.118057.
+- scx: 44.116191 (PF8695; it refused the bored pin until then). `crates/scx-blend/tests/leaning_foot_features.rs`, `the_fill_over_a_bored_pin_s_top_is_not_lost`.
+- Evidence: the application's test of this part read, and a run of the pin's fillet with none, one and two bores (d917cbe37f, row PF8062).
 - Seen: current pin.
 
 ### `round-end-past-step-gains-volume`

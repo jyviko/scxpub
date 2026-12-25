@@ -166882,3 +166882,37 @@ others that built, and which ones moved with every change of rounding: 1.53125 w
 - **Left:** 2.98 along y is refused in both modes (`blend_rib`), before the loss too. Under Prove the round of 1.6625 leaves four places of the full check undecided;
   Sample builds it clean.
 - Tests: scx-blend `off_centre_rims.rs`, both modes; lab point `offset_xy_seam_touch` and its NURBS twin (known, PF6508).
+## PF8695, PF8696 as built (12-25): a bored pin and a hole that nicks the wall, under a foot's fill
+
+- Two causes, both in `keep_features`.
+- PF8695, a round 3.672 at the foot of a wall leaning back, over a pin r 0.628 that stands 0.0544 over the floor with two bores r 0.1884 through it and the
+  part: right is 44.11619. The blend was refused, `Consumed` (seen at main 178c12a7ab and a141f51a92); SolidCraft reported 44.07919 with no warning. By its code it carries the
+  floor on itself where scx refuses (`carried_faces`), and that body has no fill over the pin; not run here. A boss's faces are read from its foot across every edge; a bore through it led that reading out into the part, so the
+  boss was not kept as one and the fill over its top was lost. Now a boss's faces end at its bores' far mouths, and each bore in a flat face
+  of the boss other than its sides is a cut of its own: open straight up from its mouth through the fill, and down through what healed under it. A blind bore too.
+- PF8696, a chamfer 2 at the foot of a wall leaning 50 degrees over the floor, over a hole r 0.5 that nicks the wall: added 45.01176 with no warning (with PF8843 in too), right 45.02619. The nick is
+  a cut in the wall, and was opened by a prism of its own, square to the wall, across the hole and on through the fill on its far side (0.01443). Now a
+  cut whose mouth lies whole in the prism of a cut in the edge's other face is opened by that one and has none. The test is the plane Boolean of the two
+  mouths seen along that prism; where it does not answer the blend is refused, `KeepError::MouthNotTold`. The opening prism runs on past the cut it opens.
+- Mouths may lie so in a row (A in B's prism, B in C's, A not in C's): only a cut that keeps its own prism opens another, so B has none and A keeps its own. The choice goes from the last of
+  the row back and does not hang on the order the cuts are found in; a ring of them, which no geometry known gives, is refused, `MouthNotTold`.
+- What the deletion filled of a cut that goes out past its own prism is taken away before the prisms, as on main: after them, a cone 1.5e-5 off its prism was refused. Of a cut another
+  opens, after them: before them, a mouth across the round's contact line met the fill in a tangent curve. A request that holds both takes each kind's alone, at its own time, for one
+  deletion more.
+- With PF8843: a bore's two mouths are paired first; it is open along its own axis, so neither is asked whether another cut opens it, and the one that has no prism opens nothing. Each
+  cut's plug has one time (`Plug`): a paired mouth's goes with its owner's prism, or before the prisms where the cut goes out past it (a chamber behind the mouth).
+- A stepped cut whose lower bores lie inside its mouth is told to stay in its prism (`steps_inside`), so it needs no Booleans more.
+- Kept as it was: a cut in a boss's side below the fill is filled as far as the fill reaches; a nick only partly over the hole is opened by its own prism too; a floor or wall that is a NURBS
+  plane is refused; so is a boss whose stepped bore has NURBS walls.
+- Tests: `scx-blend` `leaning_foot_features.rs`, to integrals of the fill's height over each circle; `scx-lab` `step_edge_pocket` with `feature` "hole" and "bored pin".
+- sampled: none new. retries: none. slow-downs: for each bore of a boss an extrusion and two Booleans more, one plane Boolean for a cut's mouth that lies in another's box (`// perf:`).
+
+## PF9075 as built (12-25): the blind bore of a tube in a fill stays empty
+
+- A tube standing in the fill of a wall's foot, with a blind bore: the blend filled the bore up to the fill's own height, 0.471239 too much for a bore r 0.25 from 0.5 under a chamfer 4, with no
+  warning. The tube was put back on the filled body as a boss, and a union takes nothing out of its bore. It needs no hole beside it.
+- PF8695's cure covers it: each bore in a boss's top is a cut of its own, blind ones too. No code of its own here.
+- On main, of 47 bodies (bore depth, radius and place, tube's place and height, chamfers and rounds 1.2 to 6, a hole beside), 31 came out wrong with no warning, 7 were refused and 9 were right, the
+  same in both modes and with NURBS walls. With PF8695 all 47 are right in all four.
+- The pin has none of the tubes tried right (docs/12 `concave-fill-in-a-tube-s-bore`).
+- Tests: `scx-blend` `tube_in_fill.rs`, to integrals of the fill's height over each circle.
