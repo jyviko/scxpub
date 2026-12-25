@@ -354,7 +354,8 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
 ///
 /// [`InsertError::TooLarge`] where one chamfer takes the other's contact line on the face past the
 /// strip at one end or along it ([`Bevel::most`]): there nothing of that pick would be left, and the
-/// two make no ridge.
+/// two make no ridge. Of all such, the one furthest past its size is named, so the picks' order does
+/// not matter; no size is named where the wall's outline does not show that nothing is lost sooner.
 fn ridges(
     body: &Brep,
     wedges: &[Wedge],
@@ -363,6 +364,8 @@ fn ridges(
     tolerance: f64,
 ) -> Result<Vec<(usize, usize, FaceId)>, InsertError> {
     let mut out = Vec::new();
+    // the loss at the least part of the size asked, with that part
+    let mut lost: Option<(f64, InsertError)> = None;
     for (i, (a, pa)) in wedges.iter().zip(plans).enumerate() {
         for (j, (c, pc)) in wedges.iter().zip(plans).enumerate().skip(i + 1) {
             if a.vertices.iter().any(|v| c.vertices.contains(v)) {
@@ -380,6 +383,9 @@ fn ridges(
             {
                 continue;
             }
+            // each chamfer's size at the first loss, as a part of the size asked: shown, and unread
+            let mut shown: Option<(f64, EdgeId, f64)> = None;
+            let mut unread = f64::INFINITY;
             for (near, far) in [((a, one), (c, other)), ((c, other), (a, one))] {
                 let first = near.1.most(body, near.0, far, [[None; 2]; 2], tolerance);
                 if near.1.size < first.shown.min(first.unread) - tolerance {
@@ -389,23 +395,31 @@ fn ridges(
                 let stops =
                     [near.0, far.0].map(|w| stops_of(body, wedges, plans, w, size, tolerance));
                 let first = near.1.most(body, near.0, far, stops, tolerance);
-                // where the wall's outline there is not read, no size is named
-                if near.1.size < first.shown - tolerance || first.unread < first.shown {
-                    continue;
-                }
+                unread = unread.min(first.unread / near.1.size);
+                let part = first.shown / near.1.size;
                 // open: at the bound the other chamfer is a line, or ends in a point
-                let edge = near.0.edge;
+                if near.1.size >= first.shown - tolerance && shown.is_none_or(|s| part < s.0) {
+                    shown = Some((part, near.0.edge, first.shown));
+                }
+            }
+            if let Some((part, edge, fits)) = shown
+                && lost.as_ref().is_none_or(|l| part < l.0)
+            {
                 let accuracy = body
                     .edge(edge)
                     .map_or(tolerance, |e| crate::chain::accuracy(body, e));
-                let named = (first.shown - crate::plan::FIT_MARGIN * accuracy).max(0.0);
+                let named = if unread < part {
+                    0.0
+                } else {
+                    (fits - crate::plan::FIT_MARGIN * accuracy).max(0.0)
+                };
                 let site = crate::FitSite { face, at: None };
-                return Err(InsertError::too_large_at(edge, named, Some(site)));
+                lost = Some((part, InsertError::too_large_at(edge, named, Some(site))));
             }
             out.push((i, j, face));
         }
     }
-    Ok(out)
+    lost.map_or(Ok(out), |(_, e)| Err(e))
 }
 
 /// How much of the pick `w` the pick `o` lies beside, along `w`.
@@ -653,8 +667,9 @@ impl Bevel {
     /// The line is read on that face as it is bounded, so it ends on the face's own side edges
     /// wherever they lean and however they are split, and only between the `stops` of either
     /// chamfer along its edge. The plane reaches a point of the face at a size linear in the point, and
-    /// the line runs through it at a size linear in it too: the first of either is at the outline, or
-    /// where a stop crosses the line.
+    /// the line runs through it at a size linear in it too. So the points that are lost are the face cut
+    /// by a few straight lines, and the first of them is on the outline or where two of those lines
+    /// cross: a stop and the size's own line, or a stop of each chamfer.
     fn most(
         self,
         body: &Brep,
@@ -669,16 +684,15 @@ impl Bevel {
         let level = |from: Point3, by: Vec3, at: f64| Level { from, by, at };
         let reached = level(w.start, n * (1.0 / self.strip.dot(n)), 0.0);
         let deep = level(o.start, far.beyond, 0.0);
-        // the least of `size` where all of `held` hold, first where `on` is 0
-        let (size, on, mut held) = if (self.size - far.size).abs() <= tolerance {
+        // the least of `size` where all of `held` hold
+        let (size, mut held) = if (self.size - far.size).abs() <= tolerance {
             let on = reached.less(deep);
-            (deep, on, vec![on, level(o.start, -far.beyond, 0.0)])
+            (deep, vec![on, level(o.start, -far.beyond, 0.0)])
         } else {
             let on = level(o.start, far.beyond, -far.size);
             let back = level(o.start, -far.beyond, far.size);
-            (reached, on, vec![on, back])
+            (reached, vec![on, back])
         };
-        let own = held.len();
         for (w, [from, to]) in [w, o].into_iter().zip(stops) {
             held.extend(from.map(|x| level(w.start, -w.along, x)));
             held.extend(to.map(|x| level(w.start, w.along, -x)));
@@ -704,9 +718,10 @@ impl Bevel {
                 }
             }
         }
-        for stop in held.iter().skip(own) {
+        let pairs = held.iter().enumerate();
+        for (l, m) in pairs.flat_map(|(i, l)| held.iter().skip(i + 1).map(move |m| (l, m))) {
             // in the face, along `o`'s edge and square to it
-            let [a, b] = [&on, stop].map(|l| {
+            let [a, b] = [l, m].map(|l| {
                 let by = [l.by.dot(o.along), l.by.dot(far.beyond)];
                 (by, l.read(o.start))
             });
@@ -1180,6 +1195,10 @@ mod tests {
         for each in [[(p, 13.0), (q, 4.0)], [(q, 4.0), (p, 13.0)]] {
             assert!(planned(&b, each).is_ok(), "{each:?}");
         }
+        // at 14 the straight end shows the loss: refused, and still no size named
+        for each in [[(p, 14.5), (q, 4.0)], [(q, 4.0), (p, 14.5)]] {
+            assert_eq!(planned(&b, each), Err(0.0), "{each:?}");
+        }
     }
 
     /// The straight edge picked only up to `x` 5, the wall across leaning in by a half a unit down: the
@@ -1206,6 +1225,27 @@ mod tests {
                     (limit - 0.011..=limit).contains(&named),
                     "{each:?}: {named}, not {limit}"
                 );
+            }
+        }
+    }
+
+    /// Both chamfers stop, the straight edge's at `x` 5, the slanted one's at the square through
+    /// `(6.6, 8.68)`. On the wall that leans in the two stops cross at `z` -16.64, `(5, 0.68)`, inside it and
+    /// already past the straight chamfer's plane: from the size that brings the slanted one's contact
+    /// line there, `16.64 sqrt(1.29 / 1.04)`, a length of it is lost. Both orders name that size.
+    #[test]
+    fn two_chamfers_that_stop_name_the_loss_where_their_stops_cross() {
+        let b = split(&narrowing(0.5, 0.0), at(5.0, 0.0, 0.0));
+        let b = split(&b, at(6.6, 8.68, 0.0));
+        let (p, q) = (edge(&b, at(2.0, 0.0, 0.0)), edge(&b, at(8.0, 8.4, 0.0)));
+        let limit = 16.64 * (1.29_f64 / 1.04).sqrt();
+        for d in [18.4, 18.6, 19.99, 22.0, 35.0] {
+            for each in [[(p, d), (q, d)], [(q, d), (p, d)]] {
+                match planned(&b, each) {
+                    Ok(_) if d < limit => {}
+                    Err(named) if d > limit && (limit - 0.011..=limit).contains(&named) => {}
+                    got => panic!("{each:?}: {got:?}, limit {limit}"),
+                }
             }
         }
     }
