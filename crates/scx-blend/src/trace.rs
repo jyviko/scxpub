@@ -4071,6 +4071,11 @@ pub(crate) fn side_on(
     Ok(face.contains_uv(p).unwrap_or(UvSide::Near))
 }
 
+/// [`side_on`] where the region tells; `None` where it cannot.
+pub(crate) fn side_told(face: scx_brep::Face<'_>, uv: Point2) -> Option<UvSide> {
+    face.contains_uv(wrapped(face, Extent2d::from_point(uv)?, None).mid())
+}
+
 /// Where the whole of the uv box `cell` of `face`'s surface lies against the face's region
 /// ([`scx_brep::Face::side_of_cell`]), moved by whole periods of the surface toward the
 /// face's uv box first; [`UvSide::Near`] where the region cannot tell.

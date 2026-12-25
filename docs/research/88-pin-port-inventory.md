@@ -161640,3 +161640,29 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Not cured.** 64 of the 5,586 still differ by order in what is said of them (84 before): most in whether the Full check settles two loops, 15 in whether they build (10 of those with `dr` 4.4e-5 to 1e-4, refused `Loops` one way). In 49 both orders build and the volumes part by 1e-7 to 1.4e-3 mm3.
 - sampled: none new. retries: none. pin-shape: none.
 - perf: `window_within` makes one gap search where the stretch is within the resolution, up to four where it is not. Not measured.
+
+## PF7802 as built, slice 4 (12-24): a round rolls past a strip its ball does not touch (pin #31776, part of #36446)
+
+A tunnel that bends 13 degrees a hair before a wall leaning 3 degrees leaves a strip of its arch, 0.05 mm at the widest, beside the wall's rim, running out to a
+point where the crease meets the rim. Every round there was refused (`ViaSetback Turn(Mitre) NotPlanar`): at that point the chain's side changes face.
+
+- **This departs from the pin's method.** solidcore (`blend::contact_crossings`) blends once, is refused, solves the ball at 64 stations, splits the edges where a
+  contact crosses a smooth seam and blends again, its solvers told which creases count as smooth. Here the strip is taken off a copy first
+  (`scx_local::delete_faces`: the faces beyond run on to the wall) and the blend runs once (`passed_strip::ahead`, called where `split_support` takes out a split).
+  Why: the ball never touches the strip, so it lies in what the round takes and the body is the same; on the copy the smooth seam itself ends on the rim, so no
+  edge is split, no solver is told that a crease is smooth, and nothing is tried twice.
+- **Which strip goes is decided before the blend, by the pin's rule:** a crease that turns less than half as much as the asked edge may have the contact past
+  it. The ball is then solved on the copy at 65 sections of each edge (the pin's 64 spans). Each must be read, and there the ball must stand clear of the strip itself,
+  the whole face; the strip must end short of the contact; and the contact must be one the face beyond had before. Only a run at the edge's ends may touch past the
+  edge that ends the face beyond.
+- **Why the strip itself (review 1272F):** where the contact lies does not say that the ball clears the strip. A strip that widens stands farther into the corner than the
+  face beyond run on: with a flat roof 0.98 + 0.01 x wide before a slope of 20 degrees the ball of radius 1 touches the slope all along, and at x = 28 stands 0.03 above the
+  flat part, so the round would add material. Such a body is left to the blend as it is.
+- **Not taken:** chains of lines and circles alone (`crate::crease` runs them past a crease in closed form), smooth far edges (`tangent_roll`), blends with setbacks or
+  edge turns, a strip whose deletion is refused. The blend then answers on the body as it is.
+- **Truth:** the tunnel made without the bend, blended with no strip there. r 0.1, 0.2 and 0.3, the hollow mould and the NURBS twin agree with it to 1e-7 mm3. The strip is
+  `tan 3` wide where the contact is `r / tan 46.5` from the rim: 1.01 times the radius at which the two are equal rolls past, 0.99 times is refused.
+- **Left (#36446):** a tunnel that also turns 12 degrees aside (two strips) is refused in the trace of the copy's side link (`Rail Order`, an empty run); the whole
+  arch is refused because `delete_faces` finds no meet for the strip beside a half-turn net (`GapDoesNotClose NoMeet`).
+- Tests: `passed_strip`. sampled: `RollSections` (142) at one more site, pending. retries: none. slow-downs: a face deletion and 65 ball sections an edge where a strip is found, a look
+  at the edges beside each asked edge where one is no line or circle; not measured.
