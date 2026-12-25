@@ -161557,3 +161557,37 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+## PF8592 as built (12-25)
+
+- What was wrong: an edge kept its record when a Boolean had it bound a face on another surface than the one it was made on.
+  A cut's edge proved to 1.0e-7 on a bowed top, that top merged into a plane 4.5e-6 below, still stated a certified 1.0e-7 and
+  the crossing of its walls.
+- Now `standing::restate` (scx-boolean) reads the edge's certified gap from the new surface, and the record becomes one of the
+  walls the edge has, by the rule of PF8506 (`standing::farther`, moved there from `build/lens.rs`): the larger of the two bounds,
+  claimed of each wall and not of their crossing. Asked before the uses are written, at four places:
+  - `build::merge`: the edges of a face absorbed onto a surface that is not its own;
+  - `build::drop_lenses`: the edge kept for the lens's two (no test of its own: no body with a recorded edge there is known);
+  - `Build::restate` in imprint: an operand's edge that lies in a face of the other operand, and one that stands for the other's
+    edge, for the faces of that edge.
+- `standing::restated` decides from the gap's bracket. Proved within what the record is of, or past it and bounded within the
+  edge's reach: certified, by the gap's own upper end, never less (a gap inside the rounding of copies too). Proved past it with a
+  wide bracket: the resolution, owing the proof. Proved past the reach (the writer's to refuse, or to record as a straight run)
+  or undecided (common on nets, whose searches run out): the length as it was, owing the proof. The debt is `Owed::OtherWallGap`;
+  older debts stay beside it, and a certificate of the walls the edge had goes.
+- The first form raised every undecided length to the resolution: seven scx-blend tests on nets (`crossed_bores_lean`,
+  `net_runoff`, `capped_foot_twin`) then refused. An undecided length is an estimate until row PF8795 bounds it.
+- An edge that states no length is left alone (within the resolution, which the loops writer holds it to), and so is a record of
+  the edge's ends alone.
+- Tests (`nurbs`): `an_edge_of_a_face_merged_into_another_states_how_far_it_stands_off_it`,
+  `an_edge_lying_in_another_wall_states_how_far_it_stands_off_it`,
+  `an_edge_standing_for_anothers_states_how_far_it_stands_off_its_walls`; all three fail with `restate` switched off.
+  `standing::tests`: the decisions above, each bracket by its figures.
+- sampled: `Owed::OtherWallGap` (`pending`). retries: none.
+- slow-downs: one gap search per such face of an edge that states a length (`// perf:`). A union alone, best of five
+  (instructions:u, optimized test build, the search on and off): a comb of 40 ribs lying in a net wall, 41 searches on the net,
+  1,976M against 1,837M (+7.6 %, about 3.4M a search); of 5 ribs, 6 searches, 274M against 256M. The same comb's top merged into
+  a plane, 81 searches at 40 ribs: 68M against 77M (why less was not traced). Linear in the edges to 60 ribs. The pin was not
+  measured.
+- pin-shape: none.

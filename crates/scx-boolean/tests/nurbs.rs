@@ -22,7 +22,7 @@ use scx_check::Contacts;
 use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Claim, Owed};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -2262,4 +2262,110 @@ fn without_promotion_a_union_of_nurbs_blocks_keeps_its_nets() {
     .unwrap()
     .value;
     assert!((v - 1180.0).abs() < 1e-6, "volume {v}");
+}
+
+/// What the recorded edges of `got` and their uses on its plane faces state under their distance
+/// from the plane, said in `bad` as `what`: a length, a proof's own bound, or a proof that a curve
+/// off one of its walls is their crossing. How many of the records stand over 1e-6 off.
+fn short_of_planes(got: &Brep, what: &str, bad: &mut Vec<String>) -> usize {
+    let mut off = 0;
+    for (f, u) in got.faces().flat_map(|f| f.uses().map(move |u| (f, u))) {
+        let (Surface::Plane(p), EdgeShape::Curve { curve, interval }) =
+            (f.surface(), u.edge().shape())
+        else {
+            continue;
+        };
+        let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        let far = (0..=16).fold(0.0_f64, |far, i| {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+            far.max((curve.point(t) - o).dot(n).abs())
+        });
+        for (of, r) in [("use", u.bound()), ("edge", u.edge().accuracy())] {
+            let Some(r) = r else { continue };
+            off += usize::from(far > 1e-6);
+            let mut stated = r.acc.length().mm();
+            if let Basis::Certified(c) = r.basis {
+                stated = stated.min(c.bound.mm());
+                if far > 1e-6 && c.claim == Claim::CurveToIntersection {
+                    bad.push(format!("{what}: the {of} claims the crossing"));
+                }
+            }
+            if far > stated + 1e-13 {
+                let e = u.edge().id();
+                bad.push(format!(
+                    "{what} {e:?}: {far:e} off, the {of} states {stated:e}"
+                ));
+            }
+        }
+    }
+    off
+}
+
+/// A block 12 by 12 whose top is bowed by 1e-7 about `z`, cut across at `x`: the cut's edge is
+/// proved to 1e-7.
+fn bowed_and_cut(z: f64, x: f64, doc: Document) -> Brep {
+    let long = cuboid([20.0, 15.0, 0.0], [32.0, 27.0, z], doc);
+    let end = cuboid([x, 10.0, -5.0], [40.0, 30.0, 20.0], doc);
+    run(&bulged(&long, 1e-7), &end, BooleanOp::Subtract, doc).unwrap()
+}
+
+/// A block whose top stands a little higher than its neighbour's, bowed and cut across, united with
+/// it: one plane top, the cut's edge up to the step off it (PF8592).
+#[test]
+fn an_edge_of_a_face_merged_into_another_states_how_far_it_stands_off_it() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    for step in [0.0, 2e-6, 4.5e-6] {
+        for x in [26.0, 27.0] {
+            let first = cuboid([0.0; 3], [26.0, 15.0, 10.0], doc);
+            let third = bowed_and_cut(10.0 + step, x, doc);
+            for (a, b, order) in [(&first, &third, "ab"), (&third, &first, "ba")] {
+                let got = run(a, b, BooleanOp::Union, doc).unwrap();
+                off += short_of_planes(&got, &format!("{step:e} {x} {order}"), &mut bad);
+            }
+        }
+    }
+    assert!(off > 0, "no recorded edge stands off its merged face");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The bowed and cut block united with a taller one whose wall stands `gap` off the cut: the cut's
+/// edge lies in that wall and bounds it (PF8592).
+#[test]
+fn an_edge_lying_in_another_wall_states_how_far_it_stands_off_it() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    for gap in [-4e-6, 4e-6] {
+        let low = bowed_and_cut(10.0, 26.0, doc);
+        let tall = cuboid([26.0 + gap, 12.0, -3.0], [35.0, 30.0, 20.0], doc);
+        for (a, b, order) in [(&low, &tall, "ab"), (&tall, &low, "ba")] {
+            let got = run(a, b, BooleanOp::Union, doc).unwrap();
+            off += short_of_planes(&got, &format!("{gap:e} {order}"), &mut bad);
+        }
+    }
+    assert!(off > 0, "no recorded edge stands off the wall it lies in");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The bowed and cut block with a wedge on it, whose leaning side starts `gap` off the cut: one edge
+/// stands for both, the cut's or the wedge's, and bounds the other's side too (PF8592).
+#[test]
+fn an_edge_standing_for_anothers_states_how_far_it_stands_off_its_walls() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    let (s, c) = (0.5, 0.75_f64.sqrt());
+    for gap in [-4e-6, 4e-6] {
+        let low = bowed_and_cut(10.0, 26.0, doc);
+        let on = cuboid([20.0, 15.0, 10.0], [32.0, 27.0, 18.0], doc);
+        let lo = [26.0 + gap + 20.0 * s, 10.0, 10.0 - 20.0 * c];
+        let side = frame(lo, [-s, 0.0, c], [c, 0.0, s]);
+        let past = made::block(&side, [30.0, 20.0, 50.0].map(mm), &doc);
+        let wedge = run(&on, &past.unwrap().body, BooleanOp::Subtract, doc).unwrap();
+        for (a, b, order) in [(&low, &wedge, "ab"), (&wedge, &low, "ba")] {
+            let got = run(a, b, BooleanOp::Union, doc).unwrap();
+            off += short_of_planes(&got, &format!("{gap:e} {order}"), &mut bad);
+        }
+    }
+    assert!(off > 0, "no recorded edge stands off the other's side");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
 }

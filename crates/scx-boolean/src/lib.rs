@@ -101,6 +101,7 @@ mod seam_strip;
 mod section;
 mod split;
 mod split_faces;
+mod standing;
 pub mod stop;
 mod strip_crossing;
 mod tangent_along;
