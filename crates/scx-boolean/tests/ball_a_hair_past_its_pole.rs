@@ -88,24 +88,26 @@ fn answer(slab: &Brep, ball: &Brep, op: BooleanOp, proofs: Proofs) -> Result<(),
     }
 }
 
-/// Seams whose crossing stands beside the circle's point nearest the pole: at 1.1 and 2.0 the
-/// block came back whole, at 4.4 the whole ball was taken from it. Each cut is right, or refused
-/// as the crossing it lost.
+/// Seams whose crossing stands beside the circle's point nearest the pole (1.1 and 2.0 at 2e-5
+/// gave the block whole), and ones a little nearer and farther, which were refused.
 #[test]
-fn a_ball_whose_seam_crosses_beside_its_pole_is_never_lost_in_silence() {
+fn a_ball_whose_seam_crosses_beside_its_pole_still_cuts() {
     let slab = slab();
     let mut wrong = Vec::new();
-    for (tilt, turn) in [(2e-5, 1.1), (2e-5, 2.0), (2.05e-5, 4.4)] {
+    for (tilt, turn) in [
+        (2e-5, 1.1),
+        (2e-5, 2.0),
+        (2e-5, 0.4),
+        (2.05e-5, 4.4),
+        (1.5e-5, 0.8),
+    ] {
         let ball = ball(tilt, turn);
         for op in [BooleanOp::Subtract, BooleanOp::Union] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                match answer(&slab, &ball, op, proofs) {
-                    Err(e) if e != "refused open_section" => {
-                        wrong.push(format!(
-                            "tilt {tilt:e}, seam {turn}, {op:?}, {proofs:?}: {e}"
-                        ));
-                    }
-                    _ => {}
+                if let Err(e) = answer(&slab, &ball, op, proofs) {
+                    wrong.push(format!(
+                        "tilt {tilt:e}, seam {turn}, {op:?}, {proofs:?}: {e}"
+                    ));
                 }
             }
         }

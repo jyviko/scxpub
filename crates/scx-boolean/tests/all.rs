@@ -43,6 +43,7 @@ mod cross_proof;
 mod crossed_cylinders;
 mod crossing_operand;
 mod crown_touch;
+mod cube_corner_beside_pole;
 mod cusp_fold;
 mod cut_on_a_joint;
 mod cylinder_ball_meshes;

@@ -160609,7 +160609,7 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 ### PF8419 as built (12-24): a crossing that ends at nothing is no longer dropped in silence
 
 The block [-2.5, 2.5]^2 x [-5, 0] less a ball of radius 0.975 about the origin, its axis tilted `2e-5` off the block's top, its seam at 1.1 or 2.0: the block came back uncut and checked clean,
-and the union was as much too large (1.9412 mm3). The pin (d917cbe37f) is right. It is now refused by name (`open_section`); PF8331 builds it.
+and the union was as much too large (1.9412 mm3). The pin (d917cbe37f) is right. It builds since PF8331, and a cut lost that way is refused by name (`open_section`).
 
 - **The cause.** The circle on the top passes the pole `1.95e-5` off, inside the zone, and the seam crosses it `2.19e-5` off, outside. `pole_points` made the circle's nearest point as a second
   merged point, `9.9e-6` from the seam's crossing. No edge is that short, so the circle was left open between the two, and `Build::trace` dropped both its halves from both faces as dangling.
@@ -161208,3 +161208,21 @@ one clean, the volume the closed form's to 1e-12 (cone) and 1e-7 (ball, the test
 2535.539212. The pin (d917cbe37f) refuses both moves there and builds the cut pinched. Not taken: the PR's opening along a straight contact,
 which has no sole-link question (two posts over a wedge trough, 234, end `Defect(Build)`), and its exception in `mouth.rs`, which main does not
 need. A net's rims are not opened.
+
+### PF8331 as built (12-24): a cube's corner just past a ball's pole
+
+A ball of radius 1 about (0, 0, 1), poles on z, and the cube 0..2 turned by `1.03e-5` to `2e-5` about an axis through the origin. The cube's corner stands a little over two zones from the
+pole and its two walls pass the pole within two zones, `1e-10` under the cube's top edges. The intersection came out empty, or as the whole ball, by where the seam lay, and checked clean.
+
+- **The cause.** `pole_points` (`scx-boolean` `faceface.rs`) cut each wall's circle where it passes the pole, at a point on the wall alone. The point stands on the cube's top edge too. The
+  rest of the circle, from there to the corner, was given to that edge, which had no vertex at the point. Both circles ended at nothing, were dropped from both faces as dangling, and the
+  ball, one piece, took the class of one point.
+- **The cure.** A pole point within coincidence of a boundary edge is made on that edge at its certified foot, and seeds the next pass, as `branches` does for a branch point.
+- **Where a cut is made.** The check asks a pass for a vertex within the zone of a pole only (PF2707), and reads a use's end at the pole within its reach and the zone. `pole_points` and
+  `beside_pole` still took the second for both. They now use each for what the check does. A vertex the check does not ask for left a top edge `1.8e-5` long that it read as a `DogLeg`.
+  The check takes a use at the zone to a rounding as a pass, so the cut is asked for within the zone and a point's rounding (`pass_zone`; a ball less a strip one zone wide each side, PF6288).
+  A seam is no such boundary edge: the face goes on past it (the same strip about y, PF6281).
+- **Open.** The seam at +x with the turn about (0.48, -0.36, 0.8): the wall crosses the seam at (0.88, 0, 1.47), a hair's angle, and no merged point is made there, so the ball's loop winds
+  (`pcurve_loop_winds`, refused). Cube less ball is refused `TouchUnshared` where the pole touches the top inside the face.
+- Tests: `scx-boolean` `cube_corner_beside_pole`. retries: none. sampled: none. pin-shape: none.
+- slow-downs: a second pass of stage 4 where a pole point is on an edge; one foot per edge near a pole point.

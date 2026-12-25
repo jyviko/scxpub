@@ -8391,15 +8391,26 @@ fn pairs<'o>(
                 (mark_within, reach, res.zone().mm() + reach),
             );
         if !marks_pole {
-            pole_points(
+            let on_rims = pole_points(
+                ops,
+                &ix,
                 &of,
                 &found_here.curves,
-                res.zone().mm() + reach,
+                (res.zone().mm(), reach, worst),
                 (&found.points, added),
                 &mut near,
                 budget,
                 stop,
             )?;
+            // One on a boundary edge cuts that edge too, for every pair through it: a merged
+            // point and the next pass's seed, as a branch point on an edge is (PF8331).
+            for end in on_rims {
+                let i = found.points.len() + added.len();
+                ix.add(i, &end.point);
+                near.push(i);
+                added.push(end.point.clone());
+                made.push(end);
+            }
         }
         // An opened mouth's edge from the pole runs inside the mouth to the mouth's edge
         // (PF2787, [`mouth_ends`]): opened with the plane's piece there, no contact.
@@ -9236,31 +9247,52 @@ fn merged([found, added]: [&[Point]; 2], i: usize) -> Option<&Point> {
         .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
 }
 
-/// The points where a pair's curves pass a pole of either face's surface within `zone`
-/// (the pole zone of the body's check, the use's reach plus the edge's) at no merged point
-/// `near` lists: each the curve's point nearest the pole, a new merged point (no anchor,
-/// on both faces) pushed to `added` and to `near` when inside both faces (`BO33b`). A use
+/// The points where a pair's curves pass a pole of either face's surface within `zone` (the
+/// resolution's, within which the body's check reads a pass; one farther off keeps its `u`
+/// all along it, PF2707) with no merged point `near` lists within `zone` and `reach` of the
+/// pole (the check's reach of a use's end there): each the curve's point nearest the pole, a
+/// new merged point (no anchor, on both faces) pushed to `added` and to `near` when inside
+/// both faces (`BO33b`). A use
 /// lifting that near a pole is at the pole there, so the body's check holds an edge that
 /// passes it to end there (`PoleNotVertex`): the sections cut each curve at the point, and
 /// the pieces end at a vertex beside the pole as a seam crossing there already ends them.
 /// A pole within coincidence of the other face is a merged point already, and its curve
-/// is cut there.
+/// is cut there. So is a curve within `reach` of a merged point where it passes the pole: a
+/// second point there would stand beside the first with no edge between them.
+///
+/// A point within coincidence of a boundary edge of its face is on that edge, whichever side
+/// of it its foot reads, as a branch point is ([`branches`]): returned, on the edges at their
+/// certified feet ([`rim_edges`]), for the caller to make a merged point and the next pass's
+/// seed. Made on the face alone it cut the section and not the edge: the section's rest runs
+/// along the edge and was dropped for it, the edge had no vertex there, and the section, its
+/// end reached by nothing, bounded no piece and was left out of both faces (PF8331: a cube's
+/// corner on a ball `2.4e-5` from its pole, the corner's two walls passing `1.4e-5` and
+/// `1.9e-5` from the pole, `1e-10` under the cube's top edges: both sections were lost, and the
+/// ball was read as wholly inside the cube or wholly out of it). Not one beside a seam alone: the
+/// face goes on past its seam, so the section there is inside the face, and a seam that stands
+/// between two walls is on neither (PF6281).
+// perf: one foot per boundary edge whose box holds the point, for each point made; a second
+// pass of the stage only where one is on an edge.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn pole_points(
+    ops: Operands<'_>,
+    ix: &Index,
     of: &[Of<'_>; 2],
     curves: &[(IntersectionCurve, bool)],
-    zone: f64,
+    (zone, reach, acc): (f64, f64, Option<Accuracy>),
     (found, added): (&[Point], &mut Vec<Point>),
     near: &mut Vec<usize>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), BooleanError> {
+) -> Result<Vec<EdgeEnd>, BooleanError> {
+    let mut on_rims: Vec<EdgeEnd> = Vec::new();
     let poles: Vec<Point3> = of.iter().flat_map(|o| poles(o.face.surface())).collect();
     for (c, _) in curves {
         let cuts = Cuts::new(&c.curve, &c.span);
         for &pole in &poles {
             let taken = near.iter().any(|&i| {
                 merged([found, added.as_slice()], i)
-                    .is_some_and(|q| q.at.distance(pole) <= zone + q.gap)
+                    .is_some_and(|q| q.at.distance(pole) <= zone + reach + q.gap)
             });
             if taken {
                 continue;
@@ -9270,13 +9302,39 @@ fn pole_points(
             if matches!(c.curve, Curve::Nurbs(_)) {
                 budget.charge(1)?;
             }
-            let Some(t) = cuts.at(pole, zone) else {
+            let Some(t) = cuts.at(pole, pass_zone(of, pole, zone)) else {
                 continue;
             };
             let p = c.curve.point(t);
+            let made = |q: &Point| q.at.distance(p) <= reach + q.gap;
+            if near
+                .iter()
+                .filter_map(|&i| merged([found, added.as_slice()], i))
+                .chain(on_rims.iter().map(|e| &e.point))
+                .any(made)
+            {
+                continue;
+            }
             let mut on: [Vec<On>; 2] = Default::default();
             let mut gap = 0.0_f64;
+            let mut owed: Vec<(Side, EdgeId)> = Vec::new();
+            let mut rimmed = false;
             for (o, slot) in of.iter().zip(&mut on) {
+                let (rim, by, feet) = rim_edges(ops, ix, *o, p, acc, budget, stop)?;
+                let edges: Vec<(EdgeId, f64)> = rim
+                    .iter()
+                    .filter_map(|on| match *on {
+                        On::Edge { edge, .. } => Some((edge, by)),
+                        _ => None,
+                    })
+                    .collect();
+                if !seams_only(ops, *o, &edges) {
+                    rimmed = true;
+                    gap = gap.max(by);
+                    owed.extend(feet.into_iter().map(|e| (o.side, e)));
+                    *slot = rim;
+                    continue;
+                }
                 let foot = face_foot(o.face, o.side, p, budget, stop)?;
                 if foot.side != Some(UvSide::Inside) {
                     break;
@@ -9290,8 +9348,7 @@ fn pole_points(
             if on.iter().any(Vec::is_empty) {
                 continue;
             }
-            near.push(found.len() + added.len());
-            added.push(Point {
+            let point = Point {
                 at: p,
                 anchor: None,
                 gap,
@@ -9299,10 +9356,24 @@ fn pole_points(
                 tangent: false,
                 banded: false,
                 crossed: 0.0,
-            });
+            };
+            if rimmed {
+                ix.feet
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(owed);
+                on_rims.push(EdgeEnd {
+                    point,
+                    spans: Vec::new(),
+                    faces: (*of).map(|o| o.face.id()),
+                });
+                continue;
+            }
+            near.push(found.len() + added.len());
+            added.push(point);
         }
     }
-    Ok(())
+    Ok(on_rims)
 }
 
 /// What a weld's circle is cut at on one face ([`weld_seams`]).
@@ -10719,7 +10790,7 @@ fn sections(
                 let tangent = [i, j]
                     .into_iter()
                     .any(|k| merged(points, k).is_some_and(|q| q.tangent));
-                let pole = beside_pole(of, &curve, &t, ops.a.resolution().zone().mm() + reach);
+                let pole = beside_pole(of, &curve, &t, ops.a.resolution().zone().mm(), reach);
                 let crease = of
                     .iter()
                     .find(|o| o.side != side)
@@ -10754,7 +10825,7 @@ fn sections(
                 }
             }
             Verdict::Keep => {
-                if beside_pole(of, &curve, &t, ops.a.resolution().zone().mm() + reach) {
+                if beside_pole(of, &curve, &t, ops.a.resolution().zone().mm(), reach) {
                     return Err(BooleanError::Unsupported(
                         BooleanUnsupported::SectionBesidePole { faces },
                     ));
@@ -11622,18 +11693,26 @@ pub(crate) fn poles(s: &Surface) -> Vec<Point3> {
 }
 
 /// Whether the kept piece `t` of `curve` passes within `zone` of a pole of either face's
-/// surface while neither of its ends is that near (`BO33b`). `zone` is the pole zone of the
-/// body's check, the use's reach plus the edge's: a pcurve point lifting that near a pole
-/// is at the pole there, so a use passing it must end at it. A piece cut at the pole (a
-/// pole vertex within coincidence of the other face is a merged point) ends there and
-/// passes. The nearest point is the curve's inversion (closed form for conics), as for the
+/// surface while neither of its ends is within `zone` and `reach` of it (`BO33b`). They are the
+/// body's check's own: a use's end is at the pole within the use's reach and the edge's, and a
+/// use with no end there passes the pole where it comes within the resolution's zone of it
+/// (PF2707), so it must end there. A piece cut at the pole (a pole vertex within coincidence
+/// of the other face is a merged point) ends there and passes. The nearest point is the curve's inversion (closed form for conics), as for the
 /// cuts.
-fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool {
+fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64, reach: f64) -> bool {
     let cuts = Cuts::new(curve, t);
     of.iter().flat_map(|o| poles(o.face.surface())).any(|p| {
-        let near = |s: f64| curve.point(s).distance(p) <= zone;
-        !near(t.min()) && !near(t.max()) && cuts.at(p, zone).is_some()
+        let near = |s: f64| curve.point(s).distance(p) <= zone + reach;
+        !near(t.min()) && !near(t.max()) && cuts.at(p, pass_zone(of, p, zone)).is_some()
     })
+}
+
+/// How near `pole` a curve of the pair passes it: `zone`, and the rounding of a point there.
+/// The body's check takes a use as passing unless its box is proved farther off than `zone`,
+/// rounded toward the pole, so a curve at the zone to a rounding is one it asks a vertex of (a
+/// ball less a strip whose walls stand one zone each side of its poles, PF6288).
+fn pass_zone(of: &[Of<'_>; 2], pole: Point3, zone: f64) -> f64 {
+    zone + crate::guard::feet_rounding((*of).map(|o| o.face), pole)
 }
 
 /// Whether a traced `pcurve` of the piece `t` of `curve` on a NURBS `surface` ends beside a
