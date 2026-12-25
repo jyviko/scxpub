@@ -2575,9 +2575,9 @@ fn rests_on_rim(
     };
     let (foot, t) = rim_foot(curve, interval, p, reach)?;
     let off = p - foot;
-    let wall = match other.face(g)?.surface() {
-        Surface::Plane(w) => Vec3::from(w.frame().z()),
-        Surface::Cone(w) => {
+    let wall = match (other.face(g)?.surface(), curve) {
+        (Surface::Plane(w), Curve::Line(_)) => Vec3::from(w.frame().z()),
+        (Surface::Cone(w), Curve::Circle(_)) => {
             // Its radius climbs by `slope` along `z`.
             let z = w.frame().z().as_vec() * w.sense().sign();
             let from = foot - w.frame().origin();
