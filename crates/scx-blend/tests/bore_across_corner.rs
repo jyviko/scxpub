@@ -667,6 +667,14 @@ fn beside_the_slot(d: f64) -> f64 {
     0.5 * d * d * w[1] * 40.0 - taken
 }
 
+/// `b` standing another way; its edges keep their names.
+fn turned(b: &Brep) -> Brep {
+    let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    draft.transform(&turn, &doc).unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
 fn not_carried(e: &InsertError) -> bool {
     matches!(
         e,
@@ -755,15 +763,24 @@ fn a_slot_whose_spline_side_is_two_nets_is_right_or_refused() {
                 .unwrap();
             let done = draft.finish(&doc);
             let b = done.map_err(|u| u.cause).unwrap().0;
-            for d in [1.0, 2.0, 2.3, 2.5, 2.8, 3.0, 4.0] {
-                let what = format!("{what}, from z {low:.2}, {d}");
-                let builds = d < 2.37 && (straight || *low > 0.0);
-                match with_cx(|cx| blend(&b, &[ask(&b, -4.0, d, false)], cx)) {
-                    Ok(o) => {
-                        assert!(builds, "{what} builds");
-                        near(&what, vol(&o.done.body) - vol(&b), beside_the_slot(d));
+            let turned = turned(&b);
+            let (sizes, few) = ([1.0, 2.0, 2.3, 2.5, 2.8, 3.0, 4.0], [2.0, 3.0, 4.0]);
+            for (how, part, proofs, sizes) in [
+                ("as drawn", &b, Proofs::Prove, &sizes[..]),
+                ("as drawn", &b, Proofs::Sample, &few),
+                ("turned", &turned, Proofs::Prove, &few),
+                ("turned", &turned, Proofs::Sample, &few),
+            ] {
+                for &d in sizes {
+                    let what = format!("{what}, from z {low:.2}, {d}, {how}, {proofs:?}");
+                    let builds = d < 2.37 && (straight || *low > 0.0);
+                    match under(proofs, |cx| blend(part, &[ask(&b, -4.0, d, false)], cx)) {
+                        Ok(o) => {
+                            assert!(builds, "{what} builds");
+                            near(&what, vol(&o.done.body) - vol(part), beside_the_slot(d));
+                        }
+                        Err(e) => assert!(!builds && not_carried(&e), "{what}: {e:?}"),
                     }
-                    Err(e) => assert!(!builds && not_carried(&e), "{what}: {e:?}"),
                 }
             }
         }
@@ -871,25 +888,18 @@ fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
     let one = |tool: &Brep| op(&bar(-4.0), tool, BooleanOp::Subtract);
     let (below, above) = (one(&floor), one(&wall));
     let both = op(&below, &wall, BooleanOp::Subtract);
-    let turned = {
-        let (doc, mut draft) = (Document::default(), both.clone().into_draft());
-        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
-        draft.transform(&turn, &doc).unwrap();
-        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
-    };
-    for d in [2.0, 3.0, 4.0] {
-        let adds = |b: &Brep| {
-            let what = format!("{d}, {} faces", b.faces().count());
-            added(&what, b, &[ask(b, -4.0, d, false)], Proofs::Sample).0
-        };
-        near(
-            &format!("both, {d}"),
-            adds(&both),
-            adds(&below) + adds(&above) - adds(&bar(-4.0)),
-        );
-        // the same part, standing another way
-        let asks = [ask(&both, -4.0, d, false)];
-        let (got, _) = added(&format!("turned, {d}"), &turned, &asks, Proofs::Sample);
-        near(&format!("turned, {d}"), got, adds(&both));
+    let turned = turned(&both);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for d in [2.0, 3.0, 4.0] {
+            let adds = |b: &Brep, asks: BlendAsk| {
+                let what = format!("{d} {proofs:?}, {} faces", b.faces().count());
+                added(&what, b, &[asks], proofs).0
+            };
+            let alone = |b: &Brep| adds(b, ask(b, -4.0, d, false));
+            let want = alone(&below) + alone(&above) - alone(&bar(-4.0));
+            near(&format!("both, {d} {proofs:?}"), alone(&both), want);
+            let got = adds(&turned, ask(&both, -4.0, d, false));
+            near(&format!("turned, {d} {proofs:?}"), got, want);
+        }
     }
 }
