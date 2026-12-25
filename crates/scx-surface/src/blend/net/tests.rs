@@ -28,9 +28,10 @@ use super::super::{
     Blend, Fullness, KnotLine, Law, LawRound, Measure, Section, Side, Size, SmoothOrder, Support,
 };
 use super::{
-    BlendNet, Folding, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
+    BlendNet, Folding, Hom, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
     SpanProof, Undecided,
     forward::{End, keep_forward, regular},
+    meet_at_end,
 };
 use crate::{Cylinder, Plane, Surface};
 
@@ -3502,6 +3503,30 @@ fn feet_at_one_point_or_past_its_rounding_are_left_as_solved() {
     }
 }
 
+/// Row `PF8632`: a row whose control points differ in their last places only is stored as one
+/// point: one control point and one weight, to the bit. A row a tenth of the effective zero wide,
+/// and one whose middle weight is an arc's, stay as solved.
+#[test]
+fn a_row_that_is_one_point_to_its_last_places_is_one_exactly() {
+    let at = [3.535_533_905_932_73, -3.535_533_905_932_73, 20.0];
+    let row = |off: f64, w: f64| -> Vec<Hom<f64>> {
+        let end = [at[0] + off, at[1], at[2], 1.0];
+        vec![
+            [at[0], at[1], at[2], 1.0],
+            [at[0] * w, at[1] * w, at[2] * w, w],
+            end,
+        ]
+    };
+    let mut q = row(4.0 * f64::EPSILON, 1.0 + 15.0 * f64::EPSILON);
+    meet_at_end(&mut q, 1e-5);
+    assert_eq!(q, vec![[at[0], at[1], at[2], 1.0]; 3]);
+    for kept in [row(1e-13, 1.0), row(0.0, 0.9)] {
+        let mut q = kept.clone();
+        meet_at_end(&mut q, 1e-5);
+        assert_eq!(q, kept);
+    }
+}
+
 /// Where the rails' run starts in [`rails_that_meet_at_an_end_end_at_one_point`].
 const AT: f64 = 30.0;
 
@@ -5096,7 +5121,7 @@ fn run_on(lift: f64, straight_last: bool, at: Vec3) -> Blend {
 fn plane_bends(n: &BlendNet) -> [f64; 2] {
     let laid: Vec<Laid> = n.laid().collect();
     let i = laid.iter().position(|l| l.t[0] == 1.0).unwrap();
-    let foot = |r: &Vec<super::Hom<f64>>| {
+    let foot = |r: &Vec<Hom<f64>>| {
         let [x, y, _, w] = *r.last().unwrap();
         Vec2::new(x / w, y / w)
     };

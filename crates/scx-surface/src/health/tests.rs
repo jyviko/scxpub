@@ -37,10 +37,13 @@ fn cubic_in_u(x: [f64; 4]) -> NurbsSurface<3> {
 
 /// `dS/du . (1, 0, 0)` at `(u, 0.5)`.
 fn dx_du(s: &NurbsSurface<3>, u: f64) -> f64 {
-    s.jet::<1>([u, 0.5], [Approach::Above; 2])
-        .unwrap()
-        .get(1, 0)
-        .unwrap()[0]
+    ds_du(s, u)[0]
+}
+
+/// `dS/du` at `(u, 0.5)`.
+fn ds_du(s: &NurbsSurface<3>, u: f64) -> [f64; 3] {
+    let j = s.jet::<1>([u, 0.5], [Approach::Above; 2]).unwrap();
+    j.get(1, 0).unwrap()
 }
 
 #[test]
@@ -1284,12 +1287,49 @@ fn a_strip_that_turns_back_before_it_runs_out_to_a_point_is_flagged() {
     assert!(dx_du(&s, 0.49) > 0.0 && dx_du(&s, 0.51) < 0.0);
     let flaws = nurbs_health(&s).flaws;
     assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
-    // in the strip at the point: its speed at its middle is 6 (10 - 28 + 16) / 4
+    // in the strip at the point, along one line: its speed at its middle is 6 (10 - 28 + 16) / 4
     let x = [0.0, 6.0, 13.0, 20.0, 30.0, 16.0, 32.0];
-    let s = run_out(x, x.map(|x| 0.1 * x + 0.01 * x * x), half);
+    let s = run_out(x, x.map(|x| 0.1 * x), half);
     assert!(dx_du(&s, 0.75) < 0.0);
     let flaws = nurbs_health(&s).flaws;
     assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+}
+
+/// The last strip off its line has a normal everywhere, and is no fold; with its turns brought to
+/// one place it folds, and is flagged. Each is read alike run out to the point and 3 wide all along.
+///
+/// **Truth.** The strip is `(x(u), (2 v - 1) h(u), z(u))`, `h > 0` short of the point, so its normal
+/// is along `(-z', 0, x')` and vanishes only where `x'` and `z'` do together. In the first span the
+/// control values of `x` rise, 0, 6, 13, 20, so `x' > 0`. In the second they are 20, 30, 16, 32: `x'` is a
+/// multiple of `10 (1-t)^2 - 28 t (1-t) + 16 t^2 = 54 t^2 - 48 t + 10`, zero at `t = 1/3` and `5/9`
+/// alone. For `z = 0.1 x + 0.01 x^2`, control value by control value, `z'` is the same multiple of
+/// `30.96 t^2 - 27.68 t + 6`, which is 0.21333 and 0.17778 there: no common zero. At the point
+/// itself, the zero of `h` divided out, `x'` is a multiple of 16. For `z = 0.1 x` the two vanish
+/// together, and with `1e-9 x^2` added (at most 1e-6) the strip is within the zone of that one.
+#[test]
+fn a_strip_that_bends_round_and_back_is_no_fold_and_one_that_doubles_back_is() {
+    let x = [0.0, 6.0, 13.0, 20.0, 30.0, 16.0, 32.0];
+    let run_out_or_not = [[3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0], [3.0; 7]];
+    for half in run_out_or_not {
+        let s = run_out(x, x.map(|x| 0.1 * x + 0.01 * x * x), half);
+        assert!(net_turns_back(&s));
+        // the second span is u = (1 + t) / 2: a speed there is 6 times the form above
+        for (t, dz) in [(1.0 / 3.0, 0.64 / 3.0), (5.0 / 9.0, 1.6 / 9.0)] {
+            let [dx, _, z] = ds_du(&s, 0.5 + 0.5 * t);
+            assert!(dx.abs() < 1e-12, "{half:?} at {t}: {dx}");
+            assert!((z - 6.0 * dz).abs() < 1e-12, "{half:?} at {t}: {z}");
+        }
+        // it does run back between them
+        assert!(dx_du(&s, 0.72) < 0.0);
+        let flaws = nurbs_health(&s).flaws;
+        assert!(!flaws.contains(&Flaw::Folds), "{half:?}: {flaws:?}");
+        for bend in [0.0, 1e-9] {
+            let s = run_out(x, x.map(|x| 0.1 * x + bend * x * x), half);
+            assert!(dx_du(&s, 0.72) < 0.0);
+            let flaws = nurbs_health(&s).flaws;
+            assert!(flaws.contains(&Flaw::Folds), "{half:?}, {bend}: {flaws:?}");
+        }
+    }
 }
 
 /// Row `PF8632`: a strip that turns back on its way to the point where none of its control lines

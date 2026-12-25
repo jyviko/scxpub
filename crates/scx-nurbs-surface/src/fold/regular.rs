@@ -602,11 +602,12 @@ impl NurbsSurface<3> {
                 ParamAxis::U => p.band() == (u0, u1),
                 ParamAxis::V => p.band() == (v0, v1),
             };
-            let forms = if let Some(p) = poles.iter().find(on_band) {
-                Forms::new_pole(&p.factor().bernstein_over(b)?, p, within)
-            } else if let Some((across, high)) = point(patch.span) {
+            // a side the caller names as a point is read as one, smooth pole or not
+            let forms = if let Some((across, high)) = point(patch.span) {
                 point_divided_out(patch, (across, high), within)
                     .and_then(|(q, w)| Forms::beside(&q, w.as_ref(), across, high))
+            } else if let Some(p) = poles.iter().find(on_band) {
+                Forms::new_pole(&p.factor().bernstein_over(b)?, p, within)
             } else {
                 Forms::new(patch, within)
             };

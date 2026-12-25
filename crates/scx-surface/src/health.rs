@@ -762,12 +762,13 @@ fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool
         .is_ok_and(|r| r == Regularity::Regular)
 }
 
-/// The sides of `s` that are one point, as numbers ([`NurbsSurface::one_point_exactly`]), with no
-/// smooth pole's factor, which the proof reads by: a direction and its low end or, where true, its
-/// high one. A round runs out so where its edge fades, its two rails meeting in a point. None in a
-/// direction that closes. A side a rounding off one point is none, and a flag on it stays.
+/// The sides of `s` that are one point, as numbers ([`NurbsSurface::one_point_exactly`]): a
+/// direction and its low end or, where true, its high one. A round runs out so where its edge
+/// fades, its two rails meeting in a point. None in a direction that closes. A side a rounding off
+/// one point is none, and a flag on it stays. Whether the surface leaves the point in one plane, a
+/// smooth pole's factor, is not asked: a round's tip does so but for rounding, and of four rounds
+/// alike one read as a pole and was not proved by its factor (row `PF8632`).
 fn sides_at_a_point(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> Vec<(ParamAxis, bool)> {
-    let poles = s.pole_factors();
     let mut out = Vec::new();
     for (axis, along, closed) in [
         (ParamAxis::U, ParamAxis::V, closed_u),
@@ -775,8 +776,7 @@ fn sides_at_a_point(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> Vec<
     ] {
         let ends = s.knot_vector(axis).domain();
         for (high, end) in [(false, ends.min()), (true, ends.max())] {
-            let smooth = || poles.iter().any(|p| p.across() == axis && p.end() == end);
-            if !closed && s.one_point_exactly(along, end) && !smooth() {
+            if !closed && s.one_point_exactly(along, end) {
                 out.push((axis, high));
             }
         }

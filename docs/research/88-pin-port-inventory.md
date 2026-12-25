@@ -163768,7 +163768,17 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
   the strip out and read its net (t2 1278E: a strip may double back by millimetres under control lines that do not).
 - **Only for a side that is one point as numbers** (`one_point_exactly`, on the stored `w P` and `w`; t2 1279Y): a side off one point by `d` may turn back beside it, as `(35 + u, v (1 - u - d u), 0)` does.
   The nets within the zone may move the point too, and the bound of `Q` counts that.
-- **So the two loft points keep their flag.** The last row of each of their rounds is off one point by 4.4e-16 mm (weights 1 and 1 + 3.3e-15), a rounding of the net's making, not of the check's.
+- **The net's end row** (12-25, area-lab-law-bend-8). The last row of each of these rounds was off one point by 6.3e-16 mm (weights 1 and 1 + 3.3e-15), a rounding of
+  the net's making. `meet_within` now stores a row whose control points agree to their last places (16 eps of the coordinates) as exactly one: its first control point and
+  weight throughout. Wider rows are treated as before. The elbow whose trims such a move once lost (PF2122) builds as it did (scx-blend `elbow`, 15 tests).
+- A side that is one point is read as a point also where its leaving directions happen to lie in one plane to rounding, which a round's tip does but for rounding: of the four
+  rounds one read as a smooth pole, and its factor proved nothing.
+- **The mesher and an exact point** (12-25, area-lab-law-net-1). A side that is one point exactly made scx-tess keep every C0 knot line of the face as a crease (PF1817's exception, for the turn
+  bound beside a pole), also where no angle bound is set and no pole is read. `cov-junction-tee-equal-round` call 3, chord share 0.02: face 7 (net 7x3, the point at u = pi) had 1 crease where a side
+  a rounding wide has none, on the same lattice (2 x 1 cells, `delta` 0.01056), and kept one triangle of 0.0505 rad across the strip at u = 3.082. `Grid::on` now asks for poles only where
+  it reads them; the face has no crease and no triangle under the 0.2 rad asked, as before. Test: scx-tess `grid::tests::an_exact_apex_is_meshed_as_one_a_rounding_wide`.
+- A strip that bends round and back beside its point is not flagged: its normal is along `(-z', 0, x')`, and `x'` and `z'` have no common zero (closed form in
+  `health::tests::a_strip_that_bends_round_and_back_is_no_fold_and_one_that_doubles_back_is`). With the two zeros brought together, to 1e-6 mm or exactly, the same strip is flagged.
 - The eight `TrimShape` points are PF6126's: its branch solves the rate at a rail's knots from the station's own system, and all eight are clean there, at the same volumes.
 - Tests: scx-surface `health::tests::a_strip_that_slows_down_and_runs_out_to_a_point_does_not_fold`, `..._turns_back_before_it_runs_out_to_a_point_is_flagged`,
   `..._doubles_back_under_control_lines_that_do_not_is_flagged` (both axes), `..._with_a_point_at_both_ends_is_asked_of_the_line_between`.
