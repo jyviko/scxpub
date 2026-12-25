@@ -406,6 +406,7 @@ impl Corner {
                 how: Removal::Rounded,
                 area,
                 bound: 0.0,
+                owed: None,
             }
         } else {
             // the patch between the feet; the balls stand within `moved` of the one that takes
@@ -417,6 +418,7 @@ impl Corner {
                     * Ivl::from(r).square()
                     * Ivl::from(at.moved))
                 .hi,
+                owed: None,
             }
         };
         Ok(Some(CornerFace {
