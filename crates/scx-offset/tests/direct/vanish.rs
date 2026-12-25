@@ -76,6 +76,19 @@ fn says_rim(out: &Done<Moved>, lost: usize, after: f64) -> Vec<FaceId> {
     first
 }
 
+/// How far each face `out` left standing is over the moved one, to 1e-6, and its other warnings.
+pub(super) fn left_and_rest(out: &Done<Moved>) -> (Vec<f64>, Vec<Warning>) {
+    let mut left = Vec::new();
+    let mut rest = Vec::new();
+    for w in &out.report.warnings {
+        match w.kind {
+            WarningKind::LeftStanding { above, .. } => left.push((above.mm() * 1e6).round() / 1e6),
+            _ => rest.push(*w),
+        }
+    }
+    (left, rest)
+}
+
 #[test]
 fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
     let d = Document::default();
@@ -247,7 +260,11 @@ fn the_sides_of_a_boss_pulled_into_its_stock_are_said_once() {
             assert_eq!(out.report.warnings, []);
             continue;
         }
-        let [w] = &out.report.warnings[..] else {
+        // 2 past it, the cube's top is left standing over the pocket (row PF8520).
+        let (left, used) = left_and_rest(&out);
+        let want: &[f64] = if down > 5. { &[2.] } else { &[] };
+        assert_eq!(left, want);
+        let [w] = &used[..] else {
             panic!("{down}: {:?}", out.report.warnings)
         };
         let WarningKind::FaceUsedUp {

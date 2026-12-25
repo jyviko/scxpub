@@ -63,6 +63,7 @@ mod fans;
 mod feet;
 mod grown;
 mod junction;
+mod left_standing;
 mod loops;
 mod motion;
 mod net_check;
@@ -119,6 +120,7 @@ pub use extend::{
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
 pub use junction::{remove_crossing_pair, remove_round_junction};
+pub use left_standing::{Goes, say_left_standing};
 pub use loops::nurbs_spans;
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,

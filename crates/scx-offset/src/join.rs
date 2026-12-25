@@ -109,8 +109,9 @@ impl scx_brep::op::NoSkips for Offset {
 /// grows a solid there), joined by `join` (module docs).
 ///
 /// The work in the report is the replacement's intersections plus the reach's units. A face
-/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`); the shells
-/// and thickens made of the same steps say nothing of it. An offset that leaves nothing is
+/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
+/// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`); the shells
+/// and thickens made of the same steps say nothing of either. An offset that leaves nothing is
 /// refused, read off the body it made whatever route made it (row `PF8394`).
 ///
 /// # Errors
@@ -137,7 +138,10 @@ pub fn offset_faces(
 ) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
-    Ok(done.say_used_up(body, &picked))
+    let done = done.say_used_up(body, &picked);
+    let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
+    let goes: Vec<_> = asks.iter().map(goes).collect();
+    Ok(scx_local::say_left_standing(done, body, &goes, cx))
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
