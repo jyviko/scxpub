@@ -13,17 +13,21 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, CreaseError, EdgeOverflow, InsertError, RollWhy, Size, blend,
+    blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceRecord, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve2, Line2};
 use scx_num::budget::Stop;
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -397,6 +401,112 @@ fn a_kept_round_ends_square_where_the_side_turns_out_a_little() {
                 assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
                 assert!(!says_past(&done), "{what}");
                 sound(&what, &done.done.body);
+            }
+        }
+    }
+}
+
+/// `body` with every other trim of its net face with a corner at each of `at` moved over by 2e-8 of the
+/// face's parameters, 4e-7 mm at most here: no two trims of the face end at one point, so its normal
+/// is not read at its corners.
+fn corners_unread(body: &Brep, at: [[f64; 3]; 2]) -> Brep {
+    let near = |p: Point3, q: [f64; 3]| p.distance(Point3::new(q[0], q[1], q[2])) < 1e-6;
+    let face = body
+        .faces()
+        .find(|f| {
+            at.iter()
+                .all(|&q| f.uses().any(|u| near(u.start().point(), q)))
+        })
+        .unwrap();
+    let size = face.uv_box().unwrap().size();
+    let by = Vec2::new(2e-8 * size.x, 2e-8 * size.y);
+    let mut draft = body.edit();
+    let moved = |rec: &mut FaceRecord| {
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses).step_by(2) {
+            let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                panic!("a trim that is a point");
+            };
+            *curve = match &*curve {
+                Curve2::Line(l) => {
+                    Curve2::Line(Line2::new(l.point(0.0) + by, l.direction()).unwrap())
+                }
+                Curve2::Nurbs(n) => {
+                    let points = n.points().iter().map(|[x, y]| [x + by.x, y + by.y]);
+                    let weights = n.weights().map(<[f64]>::to_vec);
+                    let knots = n.knot_vector().clone();
+                    let moved = NurbsCurve::new(knots, points.collect(), weights);
+                    Curve2::Nurbs(Arc::new(moved.unwrap()))
+                }
+                other => panic!("{other:?}"),
+            };
+        }
+    };
+    draft.edit_face(face.id(), moved).unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// Row PF9250, review 1299Z: a side whose normal is not read at the edge's end is not taken as turned
+/// out. Its two edges there and the face beside them tell: out by 5 degrees the kept round ends square,
+/// in by 5 it is what it is beside the side as read. With that face not read either, neither is shown,
+/// and the round kept is refused by name; rolled past it does not ask.
+#[test]
+fn a_side_not_read_at_the_edges_end_is_never_taken_as_turned_out() {
+    let r = 11.0_f64;
+    let round = |body: &Brep, edge_overflow, s: &Settings| {
+        let asks = [BlendAsk {
+            edges: vec![edge_at(body, [0.0, 5.0, 20.0])],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        with_cx(s, |cx| blend_with(body, &asks, &opts, cx)).map(|m| vol(body) - vol(&m.done.body))
+    };
+    for leave in [5.0_f64, -5.0] {
+        let a = leave.to_radians();
+        let far = [-6.0 * fmath::sin(a), 10.0 + 6.0 * fmath::cos(a)];
+        let read = twin(&side_out(leave));
+        let side = corners_unread(&read, [[0.0, 10.0, 20.0], [far[0], far[1], 0.0]]);
+        let both = corners_unread(&side, [[0.0, 0.0, 0.0], [0.0, 10.0, 20.0]]);
+        for (how, s) in settings() {
+            let what = format!("{leave} out, {how}");
+            let want = round(&read, EdgeOverflow::KeepEdges, &s).unwrap();
+            // 254.9616 square, 393.05 carried on along the side turned in
+            assert_eq!(want < 260.0, leave > 0.0, "{what}: {want}");
+            let gone = round(&side, EdgeOverflow::KeepEdges, &s).unwrap();
+            assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
+            let said = round(&both, EdgeOverflow::KeepEdges, &s);
+            assert!(
+                matches!(
+                    said,
+                    Err(InsertError::KeptEdge {
+                        cause: CreaseError::SideUnread { .. },
+                        ..
+                    })
+                ),
+                "{what}: {said:?}"
+            );
+            // with promotion off a round rolled past on nets is refused, read or not (`TracedWall`)
+            let want = round(&read, EdgeOverflow::RollPast, &s);
+            let gone = round(&both, EdgeOverflow::RollPast, &s);
+            match (gone, want) {
+                (Ok(gone), Ok(want)) => {
+                    assert!((gone - want).abs() < 1e-3, "{what}: {gone} for {want}");
+                }
+                (gone, want) => {
+                    let traced = |x: &Result<f64, InsertError>| {
+                        matches!(
+                            x,
+                            Err(InsertError::Unrolled {
+                                why: RollWhy::TracedWall { .. },
+                                ..
+                            })
+                        )
+                    };
+                    assert!(traced(&gone) && traced(&want), "{what}: {gone:?}, {want:?}");
+                }
             }
         }
     }

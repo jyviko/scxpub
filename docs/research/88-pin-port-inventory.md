@@ -156527,7 +156527,8 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
   round rolled past by default; the wider ones ask for `RollPast` now, their sizes unchanged.
 - A side past the edge's end that turns out from it by up to 10 degrees does not end the kept round (row PF9250, 12-25): it ends square at the vertex, on
   planes and nets. Since this row a net side there was read as an end wall and the round cut on its plane: on an edge 10 long and a top 10 wide, 11 took 37.77 at 5
-  degrees and 67.80 at 10, for 254.9616, the check clean. On planes the strip was put before the side in place of behind it, and refused (`KeptEdge`). Turned in, or in line, is as it was.
+  degrees and 67.80 at 10, for 254.9616, the check clean. On planes the strip was put before the side in place of behind it, and refused (`KeptEdge`). Turned in, or in line, is as it was. A side whose normal is not read at the
+  vertex is told by its two edges there and the outward side of the face beside them; where neither shows its turn the round kept is refused (`SideUnread`).
 
 
 ## PF7889 as built, first landing (2026-12-24): a pole a face passes twice is one pole
