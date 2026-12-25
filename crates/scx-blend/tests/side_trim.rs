@@ -18,12 +18,13 @@ use scx_boolean::{Tool, split_faces};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Rho, Section, SmoothOrder};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 use crate::sc::{
-    Where, blended, block, chamfer, classify, cut, edge_at, mm, sound, union, vol, with_cx,
+    Where, blended, block, chamfer, classify, common, cut, edge_at, mm, round, sound, union, vol,
+    with_cx,
 };
 
 /// A block of 400 on the side of the plane through `at` that its normal `up` leaves, one of its
@@ -570,4 +571,188 @@ fn a_chamfer_between_two_walls_is_cut_to_both_or_refused() {
             assert!((got - want).abs() < 1e-6, "takes {got}, not {want}");
         }
     }
+}
+
+/// What a round of `r` takes beside [`shelved`]'s shelf, `to` along: at each place of the section
+/// between the arc and the corner, the stations its plane has left; past the shelf, all of it.
+fn round_takes(t: f64, s: f64, to: f64, r: f64) -> f64 {
+    let n = 30000;
+    let mut sum = 0.0;
+    for i in 0..n {
+        // (y = r u^2, for the arc comes down to the bottom upright there)
+        let u = (f64::from(i) + 0.5) / f64::from(n);
+        let y = r * u * u;
+        let top = r - (y * (2.0 * r - y)).sqrt();
+        // over z in 0..top: the stations past (z + s y) / t, of `to`
+        let clear = (to * t - s * y).clamp(0.0, top);
+        let beside = clear * (to * t - s * y) - clear * clear / 2.0;
+        sum += (beside / t + (60.0 - to) * top) * 2.0 * r * u / f64::from(n);
+    }
+    sum
+}
+
+/// The bottom's edge beside the shelf rounded by `r`, against its closed section.
+fn rounded(t: f64, s: f64, r: f64, way: f64) -> Result<(), String> {
+    let what = format!("t {t} s {s} way {way} round {r}");
+    let body = shelved(t, s, 40.0, way);
+    let out = round(&body, &[edge_at(&body, [way * 50.0, 0.0, 0.0])], r)
+        .map_err(|e| format!("{what}: {e:?}"))?;
+    sound(&what, &out);
+    let (got, want) = (vol(&body) - vol(&out), round_takes(t, s, 40.0, r));
+    if (got - want).abs() >= 1e-4 {
+        return Err(format!("{what}: takes {got}, not {want}"));
+    }
+    for (x, y) in [
+        (1.0, 0.02),
+        (20.0, 0.1),
+        (39.9, 0.2),
+        (40.1, 0.2),
+        (59.0, 0.1),
+    ] {
+        for z in [0.02, 0.1, 0.3] {
+            let (y, z) = (y * r, z * r);
+            let past = scx_num::fmath::hypot(r - y, r - z) - r;
+            let above = if x < 40.0 { z + s * y - t * x } else { -1.0 };
+            if past.abs() < 1e-3 || above.abs() < 1e-3 {
+                continue;
+            }
+            let inside = classify(&out, [way * x, y, z]) == Where::Inside;
+            if inside != (past < 0.0 || above > 0.0) {
+                return Err(format!("{what}: the point ({x}, {y}, {z}) is wrong"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A round beside the shelf at a slope of 0.3, its plane falling 1, 4 and 10 in for each 1, was cut
+/// off on a plane square to the side (12.71633 for 12.0771 and 11.1184 at 1).
+#[test]
+fn a_round_beside_a_steep_shelf_stops_on_the_shelf_s_own_plane() {
+    assert!((round_takes(0.3, 4.0, 40.0, 1.0) - 12.0771).abs() < 1e-4);
+    assert!((round_takes(0.3, 10.0, 40.0, 1.0) - 11.1184).abs() < 1e-4);
+    let mut wrong = Vec::new();
+    for way in [1.0, -1.0] {
+        for (t, s) in [
+            (0.3, 1.0),
+            (0.3, 4.0),
+            (0.3, 10.0),
+            (0.15, 4.0),
+            (0.05, 10.0),
+        ] {
+            for r in [0.1, 0.5, 1.0, 1.5, 3.0] {
+                wrong.extend(rounded(t, s, r, way).err());
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A round as high as the shelf's foot is where the shelf ends took the whole round over all 60
+/// (57.9 and more for 23.7583 at t 0.05, s 4), and one 0.001 higher was refused: what it takes runs
+/// on through the size.
+#[test]
+fn a_round_as_high_as_the_shelf_s_foot_ends_is_no_special_size() {
+    assert!((round_takes(0.05, 4.0, 40.0, 2.0) - 23.7583).abs() < 1e-3);
+    assert!((round_takes(0.15, 10.0, 40.0, 6.0) - 178.4935).abs() < 1e-3);
+    let mut wrong = Vec::new();
+    for t in [0.05, 0.1, 0.15] {
+        for s in [4.0, 10.0] {
+            for off in [
+                -0.1, -0.02, -0.01, -5e-3, -1e-3, -1e-6, 0.0, 1e-6, 1e-5, 3e-5, 1e-4, 1e-3, 6e-3,
+                0.01, 0.02, 0.5,
+            ] {
+                wrong.extend(rounded(t, s, 40.0 * t + off, 1.0).err());
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A round of another section takes that section less the shelf's material: against the plain
+/// block's own round, cut by the shelf's plane over the shelf's stations, at 1 and as high as the
+/// foot ends.
+#[test]
+fn a_round_of_any_section_beside_the_shelf_stops_on_its_plane() {
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let plain = block([0.0, 0.0, 0.0], [40.0, 30.0, 20.0]);
+    let along = edge_at(&plain, [20.0, 0.0, 0.0]);
+    let mut wrong = Vec::new();
+    for section in [Section::Conic(Rho::new(0.6).unwrap()), g2] {
+        for (t, s, r) in [
+            (0.3, 4.0, 1.0),
+            (0.3, 10.0, 1.0),
+            (0.1, 4.0, 3.9),
+            (0.1, 4.0, 4.0),
+            (0.1, 4.0, 4.001),
+        ] {
+            let what = format!("{section} t {t} s {s} by {r}");
+            let size = Size::Radius(mm(r));
+            let own = blended(&plain, &[along], size.clone(), section).unwrap();
+            let under = behind(
+                Point3::ORIGIN,
+                Vec3::new(-t, s, 1.0),
+                Vec3::new(1.0, 0.0, t),
+            );
+            let beside = vol(&common(&plain, &under)) - vol(&common(&own, &under));
+            let want = beside + 0.5 * (vol(&plain) - vol(&own));
+            let body = shelved(t, s, 40.0, 1.0);
+            let edge = edge_at(&body, [50.0, 0.0, 0.0]);
+            match blended(&body, &[edge], size, section) {
+                Err(e) => wrong.push(format!("{what}: {e:?}")),
+                Ok(out) => {
+                    sound(&what, &out);
+                    let got = vol(&body) - vol(&out);
+                    if (got - want).abs() >= 1e-4 {
+                        wrong.push(format!("{what}: takes {got}, not {want}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A shelf 14 long whose plane is still in the section where it ends: past there the whole section
+/// goes, not what the shelf's plane carried on would leave of it.
+#[test]
+fn a_blend_deeper_than_the_shelf_is_long_keeps_nothing_past_it() {
+    let mut wrong = Vec::new();
+    for (t, s, sizes) in [(0.3, 4.0, [1.5, 3.0]), (0.3, 2.0, [2.5, 4.0])] {
+        let body = shelved(t, s, 14.0, 1.0);
+        let edge = [edge_at(&body, [50.0, 0.0, 0.0])];
+        for d in sizes {
+            // the chamfer's removal by its section `y < d - z`, the round's under its arc
+            let n = 20000;
+            let h = d / f64::from(n);
+            let chamfered: f64 = (0..n)
+                .map(|i| {
+                    let y = (f64::from(i) + 0.5) * h;
+                    let (top, lift) = (d - y, 14.0 * t - s * y);
+                    let clear = lift.clamp(0.0, top);
+                    ((clear * lift - clear * clear / 2.0) / t + 46.0 * top) * h
+                })
+                .sum();
+            for (what, got, want) in [
+                ("chamfer", chamfer(&body, &edge, d), chamfered),
+                ("round", round(&body, &edge, d), round_takes(t, s, 14.0, d)),
+            ] {
+                let what = format!("t {t} s {s}, {what} {d}");
+                match got {
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    Ok(out) => {
+                        sound(&what, &out);
+                        let got = vol(&body) - vol(&out);
+                        if (got - want).abs() >= 1e-4 {
+                            wrong.push(format!("{what}: takes {got}, not {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

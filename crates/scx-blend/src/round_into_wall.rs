@@ -4182,6 +4182,7 @@ fn all_into_walls(
         if cut_bands.iter().zip(&holds).zip(&picked).any(cuts_in) {
             return Ok(None);
         }
+        let given = back.len();
         // what the part has in the box below, given back after the blend: a refused
         // intersection is the route not taken, never a part without it (t2's 1218zzAE)
         match given_back(start, &boxed, &stood_faces, cx)? {
@@ -4293,6 +4294,33 @@ fn all_into_walls(
                 (Gave::Empty, _) => {}
                 (Gave::Refused, _) => return Ok(None),
             }
+        }
+        // beside a wall read to cover the edge from its end ([`crate::side_trim`]) the wall and its
+        // material carried on through the face are given back as one: they share the face's plane,
+        // and the wall alone would meet a round as high as its foot ends along no more than the
+        // edge of a gap narrower than the zone (row PF8927)
+        // perf: PF8927: the same number of Booleans, one of them here on smaller bodies
+        let covers = |r: &Reached| {
+            let ends_it = |w: &EndWall| w.pick == r.pick && w.plane.is_some();
+            r.side == column.face
+                && column.feet.contains(&r.foot)
+                && column.ends.iter().any(ends_it)
+        };
+        if stood_faces.is_empty() && judged.iter().any(covers) {
+            let mut one: Option<Brep> = None;
+            for (piece, _) in back.drain(given..) {
+                one = Some(match one {
+                    None => piece,
+                    Some(so_far) => {
+                        let Some(joined) = op(&so_far, &piece, BooleanOp::Union, cx)? else {
+                            return Ok(None);
+                        };
+                        work += joined.report.work;
+                        joined.body
+                    }
+                });
+            }
+            back.extend(one.map(|one| (one, Vec::new())));
         }
         aboves.push(above);
     }

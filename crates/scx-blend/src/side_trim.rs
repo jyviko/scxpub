@@ -1,25 +1,24 @@
 // Written for solidcorex. Apache-2.0.
 //! Which part of a picked edge the wall beside its end covers (row `PF8917`, with row `PF6516`'s
-//! walls): the one reading by which a chamfer's end and [`crate::round_into_wall`] agree on
+//! walls): the one reading by which a blend's end and [`crate::round_into_wall`] agree on
 //! where the wall's material is kept.
 //!
 //! At an end of a straight picked edge a wall can stand over one of its faces: the face's next
 //! edge there is the wall's concave foot. Each point of the foot lies at a station of the picked
 //! edge, its distance from the end back along the edge. Where the foot runs back over the edge
-//! the wall stands beside the chamfer's sections at those stations, and what each may take is
-//! its triangle less the wall's material carried on along the wall's own plane. A foot that
-//! leaves square to the edge or past its end stands beside no section: the chamfer there is
-//! the whole triangle, and it ends as it would without this reading.
+//! the wall stands beside the blend's sections at those stations, and what each may take is
+//! its whole section less the wall's material carried on along the wall's own plane. A foot that
+//! leaves square to the edge or past its end stands beside no section: the blend there is
+//! whole, and it ends as it would without this reading.
 //!
 //! The end's cap may lie in that plane already. Where it does not ([`apart`]) the blend refuses the
-//! corner before anything is built, and [`crate::round_into_wall`] builds the chamfer into the
+//! corner before anything is built, and [`crate::round_into_wall`] builds the blend into the
 //! wall read here ([`reached`]). Neither asks how steeply the foot leaves the edge.
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::Budget;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
 
 use crate::carry_on::concave_edge;
 use crate::corner::Cap;
@@ -77,7 +76,7 @@ fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
 }
 
 /// The walls that cover part of the picked edge of `ask` that ends at `v`, at most one on each of
-/// the edge's faces. Empty for a round, a size by a law, a curved edge or foot, and a wall that is
+/// the edge's faces. Empty for a size by a law, a curved edge or foot, and a wall that is
 /// no plane: those ends are left as they are.
 ///
 /// # Errors
@@ -92,7 +91,7 @@ pub(crate) fn covering(
     cx: &Cx<'_>,
 ) -> Result<Vec<Covering>, InsertError> {
     let mut found = Vec::new();
-    if ask.section != Section::Chord || matches!(ask.size, Size::Law(_)) {
+    if matches!(ask.size, Size::Law(_)) {
         return Ok(found);
     }
     let tol = body.resolution().approx().mm();
@@ -143,8 +142,8 @@ pub(crate) fn covering(
 /// edge's own face, keeps no other cap: what the wall holds of the section there can reach as far as
 /// the section does.
 ///
-/// The cap is a triangle of its plane through the vertex, where every wall's plane passes, so its
-/// two spokes' feet tell its distance from the plane.
+/// The cap lies in the triangle of the vertex and its two spokes' feet, and every wall's plane
+/// passes the vertex, so the feet tell its distance from the plane.
 pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
     walls.iter().any(|w| {
         let (at, out) = w.plane;
@@ -157,8 +156,8 @@ pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
     })
 }
 
-/// The walls a chamfer refused at its end `v` is built into: every one that covers part of its
-/// edge there, for the cap that parts from one of them ends the chamfer on none. Empty where none
+/// The walls a blend refused at its end `v` is built into: every one that covers part of its
+/// edge there, for the cap that parts from one of them ends the blend on none. Empty where none
 /// does.
 ///
 /// # Errors
@@ -187,4 +186,37 @@ pub(crate) fn reached(
     }
     cx.scratch.note_charged(budget.used());
     found
+}
+
+/// The walls that cover part of `pick`, refused as too large or as running into the material, from
+/// an end where another edge runs on from it: the first such end's that has any. An end where none
+/// does is cut on its end face, as at a corner refused there, and its wall is not built into.
+///
+/// # Errors
+///
+/// As [`covering`].
+pub(crate) fn beside_refused(
+    body: &Brep,
+    ask: &BlendAsk,
+    pick: EdgeId,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Reached>, InsertError> {
+    let mut found = Vec::new();
+    for v in body.edge(pick).into_iter().flat_map(scx_brep::Edge::ends) {
+        let runs_on = body.vertex(v).is_some_and(|x| {
+            x.edges()
+                .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
+        });
+        if !runs_on {
+            continue;
+        }
+        let mut budget = cx.budget();
+        let walls = covering(body, ask, pick, v, &mut budget, cx);
+        cx.scratch.note_charged(budget.used());
+        found.extend(walls?.iter().map(|w| w.reached));
+        if !found.is_empty() {
+            break;
+        }
+    }
+    Ok(found)
 }

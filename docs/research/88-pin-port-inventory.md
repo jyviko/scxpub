@@ -163456,3 +163456,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - pin: d917cbe37f gives the wrong figures too (docs/12 `chamfer-ends-on-the-foot-not-the-wall`).
 - Tests: scx-blend `side_trim`, each by its volume and by points either side of the planes in six sections.
 - sampled: none new. retries: none new; these chamfers no longer owe `PinRetry`, their route being chosen.
+
+## PF8927 and PF8928 as built (12-25, area-lab-side-trim-3): a round beside a wall that covers part of its edge stops on that wall's own plane
+
+- Cases, on PF8917's shelf (`z = t x - s y`, 40 of the edge's 60). PF8928: at `t` 0.3 a round of 1 took 12.71633 for
+  12.0771 (`s` 4) and 11.1184 (`s` 10). PF8927: a round as high as the shelf's foot is where the shelf ends (`r = 40 t`)
+  took the whole round over all 60; 0.001 higher it was refused as too large.
+- Causes: PF8928 is PF8917's held plane. PF8927's ends had no cap, and were left to the crease trim, which cuts a round
+  leaving its face by its section through the vertex and does not see the wall.
+- Rule: PF8917's reading (`side_trim::covering`) is asked for every section but a size by a law, before the corner is built.
+  A round refused as too large or as running into the material is read the same way at those of its edge's ends where
+  another edge runs on from it; at any other end the round is cut on the end's own face, and the later routes stay.
+- No bend is read before a foot is seen to run back over the edge, so a plain box's edge costs nothing more.
+- Open: an end cut on the wall's own face is carried on past a shelf shorter than the section is deep (`t` 0.6, `s` 2,
+  shelf to 14, chamfer 6: 900 for 906.48), as before.
+- Just over contact, to `sqrt(2 r zone)`, the arc lies within the zone of the side along the shelf's end, and the shelf
+  given back alone met the rounded part along an edge of four faces. Beside a covering wall the shelf and its material
+  carried on through the face are given back as one body.
+- pin: d917cbe37f is wrong on PF8928 too (docs/12 `chamfer-ends-on-the-foot-not-the-wall`); at `t` 0.05 to 0.15 it is right
+  at `s` 4 and refuses most of `s` 10.
+- Tests: scx-blend `side_trim`: the contact sizes to 0.5 over and 0.1 under, both ways round, conic and smooth
+  sections against the plain block's own round, and shelves shorter than the section is deep.
+- sampled: none new. retries: none new.

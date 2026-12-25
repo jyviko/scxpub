@@ -5230,9 +5230,9 @@ fn blend_uncut(
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
-            // a chamfer's end beside a wall that covers part of its edge (row PF8917): built into
-            // that wall, the route the reading chose; where it builds nothing the refusal is the
-            // answer, never a later route's cut under the wall
+            // a blend's end beside a wall that covers part of its edge (rows PF8917, PF8927,
+            // PF8928): built into that wall, the route the reading chose; where it builds nothing
+            // the refusal is the answer, never a later route's cut under the wall
             let covering = match &refused {
                 InsertError::Corner {
                     vertex,
@@ -5245,7 +5245,12 @@ fn blend_uncut(
                         walls
                     }
                 }
-                _ => Vec::new(),
+                // a round past the height the wall's foot ends at, whose contact line leaves the
+                // side there: the section it has where the wall stands is the same
+                _ => match round_too_large(asks, &refused) {
+                    Some((ask, edge)) => crate::side_trim::beside_refused(body, ask, edge, cx)?,
+                    None => Vec::new(),
+                },
             };
             if !covering.is_empty() {
                 let made = crate::round_into_wall::blend_into_walls(
@@ -5443,6 +5448,18 @@ const fn smooth_end_refused(e: &InsertError) -> Option<VertexId> {
     }
 }
 
+/// The constant round of any section, and its edge, that `e` refuses as too large or as running into
+/// the material.
+fn round_too_large<'a>(asks: &'a [BlendAsk], e: &InsertError) -> Option<(&'a BlendAsk, EdgeId)> {
+    let (InsertError::IntoMaterial { edge, .. } | InsertError::TooLarge { edge, .. }) = *e else {
+        return None;
+    };
+    let ask = asks.iter().find(|a| a.edges.contains(&edge))?;
+    (matches!(ask.size, crate::Size::Radius(_))
+        && ask.section != scx_surface::blend::Section::Chord)
+        .then_some((ask, edge))
+}
+
 /// The contact of a constant round refused as too large or as running into the material (`e`),
 /// where the foot of the wall its edge ends on draws back from that wall's plane inside the
 /// round's band ([`WallBand::draws_back`], row PF6593): the round into the walls ends it on the
@@ -5457,20 +5474,14 @@ fn round_draws_back(
     e: &InsertError,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
-    let (InsertError::IntoMaterial { edge, .. } | InsertError::TooLarge { edge, .. }) = *e else {
-        return Ok(None);
-    };
-    let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
-        return Ok(None);
-    };
-    let (crate::Size::Radius(r), scx_surface::blend::Section::Circle) = (&ask.size, ask.section)
-    else {
+    let circle = |(a, _): &(&BlendAsk, EdgeId)| a.section == scx_surface::blend::Section::Circle;
+    let Some((ask, edge)) = round_too_large(asks, e).filter(circle) else {
         return Ok(None);
     };
     let Some(picked) = body.edge(edge).filter(|e| e.start().id() != e.end().id()) else {
         return Ok(None);
     };
-    let (size, tol) = (r.mm(), cx.doc.resolution().approx().mm());
+    let (size, tol) = (ask.size.scale().mm(), cx.doc.resolution().approx().mm());
     let mut budget = cx.budget();
     let mut flats = crate::flat::Flats::default();
     let mut found = Ok(None);
@@ -14654,12 +14665,13 @@ fn chamfer_pair_halted(h: crate::mixed::chamfer_pair::Halt) -> InsertError {
     }
 }
 
-/// Refuses a chamfer's end at a smooth vertex where a wall covers part of its edge there and the
-/// end's cap would not lie in that wall's plane (row `PF8917`, [`crate::side_trim`]): the cap holds
+/// Refuses a blend's end at a smooth vertex where a wall covers part of its edge there and the
+/// end's cap would not lie in that wall's plane (rows `PF8917`, `PF8927`,
+/// `PF8928`, [`crate::side_trim`]): the cap holds
 /// the wall's foot, but otherwise stands square to the edge, and would cut past the wall's plane or
-/// short of it. [`crate::round_into_wall`] builds that chamfer, chosen by this reading.
+/// short of it. [`crate::round_into_wall`] builds that blend, chosen by this reading.
 ///
-/// perf: PF8917: at such an end of a chamfer only: the bends of the edges beside it and, where a
+/// perf: PF8917: at such an end only: the bends of the edges beside it and, where a
 /// wall covers the edge, the end's cap once more.
 ///
 /// # Errors
