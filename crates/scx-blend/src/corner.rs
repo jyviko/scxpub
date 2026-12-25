@@ -5666,15 +5666,15 @@ pub(crate) fn cap_by(
         // round of 132 at V88, its rail on F54 at F54's corner with the next chamfer), as the
         // pin's End finds its rail ends on its plane (`create_end_cap_patch`)
         let plane_n = along.map_or(out, |(m, _)| m);
-        let ran_out = run.ends().get(k).and_then(|ends| {
-            ends.iter()
-                .filter_map(|x| match x {
-                    TraceEnd::RunsOut { t: te } => Some(*te),
-                    _ => None,
-                })
-                .filter(|&te| (rail(te) - point).dot(plane_n).abs() <= tol)
-                .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
-        });
+        // the trace's end at this vertex alone: the plane through an arc's end holds its axis, and
+        // meets a rail about it again half a turn on, where the other end's trace may stop (row
+        // PF4311)
+        let traced = *run.ends().get(k)?.get(usize::from(!at_start))?;
+        let ran_out = match traced {
+            TraceEnd::RunsOut { t: te } => Some(te),
+            _ => None,
+        }
+        .filter(|&te| (rail(te) - point).dot(plane_n).abs() <= tol);
         let t = match along {
             _ if let Some(te) = ran_out => te,
             // on the plane square to the edge, where the round's section at the vertex leans

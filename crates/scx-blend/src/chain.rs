@@ -461,6 +461,16 @@ struct Tangent {
 /// of the pin's tolerances, so this is the pin's default, fixed.
 pub(crate) const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
 
+/// Whether two unit directions stand within [`TANGENCY_TOL`] of each other, that angle itself
+/// included (row `PF8740`): it is measured to [`ROUNDING`], so that two edges drawn 10 degrees
+/// apart are read the same whatever the size of the part and wherever it stands, and not by the
+/// last bits of their tangents. The pin compares without the margin: at just 10 degrees it ends
+/// square for most shapes, and for a few by the size of the part.
+pub(crate) fn within_tangency(a: Vec3, b: Vec3) -> bool {
+    let (sin, cos) = (a.cross(b).length(), a.dot(b));
+    cos > 0.0 && fmath::atan2(sin, cos) <= TANGENCY_TOL + ROUNDING
+}
+
 /// How much two blended edges' tangents may turn at their joint and the edges still run on into
 /// each other: the pin's `sm_TestG1Continuity` (solidcore `fillet_corner/g1.rs`
 /// `test_g1_continuity`), the angle between the end tangents under [`TANGENCY_TOL`], whatever
@@ -485,11 +495,10 @@ impl Turns {
     /// How `b` runs on from `a`: `Some(false)` parallel to rounding, `Some(true)` turned within
     /// [`TANGENCY_TOL`], `None` where it does not run on.
     fn joint(self, a: Tangent, b: Tangent) -> Option<bool> {
-        let (sin, cos) = (a.unit.cross(b.unit).length(), a.unit.dot(b.unit));
-        if cos > 0.0 && a.parallel(b) {
+        if a.unit.dot(b.unit) > 0.0 && a.parallel(b) {
             Some(false)
         } else {
-            (cos > 0.0 && self.blended && fmath::atan2(sin, cos) < TANGENCY_TOL).then_some(true)
+            (self.blended && within_tangency(a.unit, b.unit)).then_some(true)
         }
     }
 }
@@ -2057,16 +2066,17 @@ mod tests {
     }
 
     /// The pin's `sm_TestG1Continuity` at its default tolerance: a blended joint runs on under
-    /// 10 degrees, whatever the size, and not at or over it, nor where the next edge turns back.
+    /// 10 degrees, whatever the size, and not over it, nor where the next edge turns back; at 10
+    /// degrees it runs on ([`within_tangency`]).
     /// With no blend only a parallel joint runs on.
     #[test]
     fn a_blended_joint_runs_on_under_the_pin_s_ten_degrees() {
         let blended = Turns::of(Some(Length::from_mm(2.0)));
-        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999] {
+        for deg in [0.0, 1e-9, 4.4e-2, 1.0, 9.999, 10.0, 10.0 + 1e-9] {
             let (a, b) = apart(deg);
             assert!(blended.joint(a, b).is_some(), "{deg}");
         }
-        for deg in [10.0001, 10.01, 45.0, 170.0, 180.0] {
+        for deg in [10.000_001, 10.0001, 10.01, 45.0, 170.0, 180.0] {
             let (a, b) = apart(deg);
             assert!(blended.joint(a, b).is_none(), "{deg}");
         }

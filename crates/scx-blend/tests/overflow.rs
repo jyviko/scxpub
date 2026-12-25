@@ -1154,3 +1154,75 @@ fn a_wall_and_ledge_round_at_a_step_with_only_the_ledge_past_its_face() {
         }
     }
 }
+
+/// A block notched from the side. Round the bottom edge of the notch, then
+/// chamfer the concave arc where the round meets the standing wall. The arc is
+/// a quarter circle on a square wall and a quarter ellipse on a leaning one.
+fn chamfer_notch_arc(lean: f64, d: f64) -> (Brep, Brep) {
+    let doc = Document::default();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let block = cuboid([20.0; 3]);
+    let frame = Frame::new(
+        p(12.0, 12.0, -2.0),
+        Vec3::new(-lean, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, lean),
+    )
+    .unwrap();
+    let tool = made::block(&frame, [mm(25.0); 3], &doc).unwrap().body;
+    let body = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let edge = edge_at(&body, p(16.0 - lean, 12.0, 0.0));
+    let rounded = run(&body, edge, 0.15).unwrap().done.body;
+    let arc = rounded
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| (v.point() - p(12.0, 12.0, 0.0)).length() < 0.5)
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![arc],
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let got = blend(&rounded, &[ask], &mut cx).unwrap();
+    assert_eq!(got.made.len(), 1);
+    assert_eq!(got.made[0].edge(), arc);
+    let out = got.done.body;
+    assert_eq!(out.faces().len(), rounded.faces().len() + 1);
+    let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    sound(&out);
+    (rounded, out)
+}
+
+#[test]
+fn an_open_circle_chamfer_keeps_the_wall_loop_simple() {
+    let (r, d) = (0.15, 0.3);
+    let (before, after) = chamfer_notch_arc(0.0, d);
+    // Added quarter annulus of radii r and r + d - x at distance x from the wall.
+    close(vol(&after) - vol(&before), PI * d * d * (r + d / 3.0) / 4.0);
+}
+
+#[test]
+fn an_open_ellipse_chamfer_keeps_both_rails_on_one_turn() {
+    let (before, after) = chamfer_notch_arc(0.06, 0.4);
+    // The fill between the wall, the round and the chamfer's lines, each 0.4 from the arc along
+    // the wall and along the round in the plane square to the arc, integrated outside the kernel
+    // (its last three refinements lie within 4e-8 of each other). The body may miss it by the
+    // resolution over the chamfer's face, no larger than d by the square root of 2 wide and a
+    // quarter turn of the outer foot's circle long.
+    let truth = 0.035_541_32;
+    let (r, d) = (0.15, 0.4);
+    let face = d * 2.0_f64.sqrt() * 0.5 * PI * (r + d);
+    let room = Document::default().resolution().zone().mm() * face;
+    let added = vol(&after) - vol(&before);
+    assert!(
+        (added - truth).abs() <= room,
+        "{added} is not {truth} within {room}"
+    );
+}
