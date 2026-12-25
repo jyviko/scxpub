@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_p21::product::{Definition, ProductStructure};
+use scx_p21::product::{Definition, ItemKind, ProductStructure};
 use scx_p21::{Exchange, Param};
 
 use crate::products::ProductTree;
@@ -39,11 +39,16 @@ pub struct PartShape {
 /// The shapes marked alternatives: the `PRODUCT_DEFINITION` and the representation of each.
 pub(crate) type Alternatives = BTreeSet<(u64, u64)>;
 
-/// The alternatives of `ex`.
-pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> Alternatives {
+/// The alternatives of `ex`, and the `NAME_ATTRIBUTE`s that mark them.
+pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> (Alternatives, BTreeSet<u64>) {
     // Only a part of two shapes or more has one beside its main shape.
-    if ps.definitions.iter().all(|d| d.shapes.len() < 2) {
-        return Alternatives::new();
+    let several = ps.definitions.iter().filter(|d| d.shapes.len() > 1);
+    let given: Alternatives = several
+        .flat_map(|d| d.shapes.iter().map(move |&s| (d.entity, s)))
+        .filter_map(|(d, s)| Some((d, ps.representations.get(s)?.entity)))
+        .collect();
+    if given.is_empty() {
+        return Default::default();
     }
     let marked = |p: &[Param]| {
         let value = p.first()?.as_str()?.trim();
@@ -54,11 +59,70 @@ pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> Alternatives
         let p = p.record("SHAPE_DEFINITION_REPRESENTATION")?;
         let shape = ex.get(p.first()?.as_ref_id()?)?;
         let definition = shape.record("PRODUCT_DEFINITION_SHAPE")?.get(2)?;
-        Some((definition.as_ref_id()?, p.get(1)?.as_ref_id()?))
+        Some((definition.as_ref_id()?, p.get(1)?.as_ref_id()?)).filter(|of| given.contains(of))
     };
     ex.instances()
-        .filter_map(|(_, e)| marked(e.record("NAME_ATTRIBUTE")?))
-        .collect()
+        .filter_map(|(id, e)| Some((marked(e.record("NAME_ATTRIBUTE")?)?, id)))
+        .unzip()
+}
+
+/// `alternatives` without the first that lists a body of each part whose main shape lists none,
+/// itself or through mapped items: that one is of the main shape too, so that a part the file
+/// gives a body is not placed without one. A part that others are components of has its shape
+/// from them, so its alternatives stay.
+pub(crate) fn beside_bodies(
+    ps: &ProductStructure,
+    plain: &[Vec<usize>],
+    mut alternatives: Alternatives,
+) -> Alternatives {
+    if alternatives.is_empty() {
+        return alternatives;
+    }
+    let apart = apart(ps, plain, &alternatives);
+    // The representations that map each, and those that list a body.
+    let mut mapped_by: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
+    let mut has = vec![false; ps.representations.len()];
+    let mut todo = Vec::new();
+    for (rep, r) in ps.representations.iter().enumerate() {
+        for item in &r.items {
+            match item.kind {
+                ItemKind::Body(_) => todo.push(rep),
+                ItemKind::Mapped { map, .. } => {
+                    let of = ps.maps.get(map).map(|m| m.representation);
+                    if let Some(by) = of.and_then(|of| mapped_by.get_mut(of)) {
+                        by.push(rep);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    while let Some(rep) = todo.pop() {
+        match has.get_mut(rep) {
+            Some(has) if !*has => *has = true,
+            _ => continue,
+        }
+        todo.extend(mapped_by.get(rep).into_iter().flatten());
+        let related = plain.get(rep).into_iter().flatten();
+        todo.extend(related.filter(|&&r| apart.get(r) == apart.get(rep)));
+    }
+    let marked: BTreeSet<u64> = alternatives.iter().map(|&(d, _)| d).collect();
+    let assemblies: BTreeSet<usize> = ps.occurrences.iter().map(|o| o.parent).collect();
+    for (at, d) in ps.definitions.iter().enumerate() {
+        if !marked.contains(&d.entity) || assemblies.contains(&at) {
+            continue;
+        }
+        let mut with = given(ps, d, plain, &alternatives);
+        with.retain(|g| has.get(g.rep) == Some(&true));
+        if with.iter().any(|g| !g.alternative) {
+            continue;
+        }
+        let first = with.first().and_then(|g| ps.representations.get(g.root));
+        if let Some(r) = first {
+            alternatives.remove(&(d.entity, r.entity));
+        }
+    }
+    alternatives
 }
 
 /// A representation of a part's shape (indices into [`ProductStructure::representations`]).

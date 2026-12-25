@@ -103,6 +103,13 @@ pub enum ImportWarning {
         /// How many ([`Imported::meshes`](crate::Imported::meshes)).
         meshes: usize,
     },
+    /// The file gives a part in further shapes that it marks alternatives, with bodies of their
+    /// own. They are placed in [`ProductTree::alternatives`](crate::ProductTree::alternatives),
+    /// not among the bodies of the main shapes.
+    AlternativeBodies {
+        /// How many are placed there.
+        placed: usize,
+    },
     /// A context lists several different uncertainties; the largest was taken.
     SeveralUncertainties {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
@@ -264,6 +271,11 @@ impl core::fmt::Display for ImportWarning {
                     "the file lists no body, only tessellated geometry ({meshes})"
                 )
             }
+            Self::AlternativeBodies { placed } => write!(
+                f,
+                "bodies of alternative shapes of parts are kept apart from the main shapes \
+                 ({placed} placed)"
+            ),
             Self::SeveralUncertainties {
                 representation: Some(r),
             } => write!(

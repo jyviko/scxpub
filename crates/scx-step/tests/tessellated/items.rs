@@ -4,11 +4,11 @@
 use scx_brep::Document;
 use scx_mesh::{MeshError, MeshRefusal};
 use scx_num::vector3d::Vec3;
-use scx_step::ReadOptions;
 use scx_step::tessellated::{
     Counted, ImportedMesh, MAX_ITEMS, Malformed, MeshKind, Reader, Tessellated, TessellatedError,
     TessellatedMesh, tessellated,
 };
+use scx_step::{ImportWarning, ReadOptions};
 
 use crate::fixture::*;
 use crate::placed::styled;
@@ -391,7 +391,8 @@ fn curves_and_points_have_no_mesh_to_weld() {
 
 #[test]
 fn what_has_no_triangles_leaves_the_points_to_the_next() {
-    // A list as long as the limit is of curves and points only; the set #14 has a face too.
+    // A list as long as the limit is of curves and points only; the set #14 has a face too, and is
+    // read by the import alone.
     let points = vec!["(0. ,0. ,1. )"; 1_000_000].join(" , ");
     let data = loose(
         MM,
@@ -413,9 +414,9 @@ fn what_has_no_triangles_leaves_the_points_to_the_next() {
         Err(e) => panic!("{e}"),
     };
     let got: Vec<_> = got.iter().map(|t| (t.entity, triangles(t))).collect();
-    let none = [10, 11, 12, 13].map(|id| (id, None));
-    assert_eq!(got[..4], none);
-    assert_eq!(got[4..], [(14, Some(1)), (15, Some(1))]);
+    let none = [10, 11, 12, 13, 14].map(|id| (id, None));
+    assert_eq!(got[..5], none);
+    assert_eq!(got[5..], [(15, Some(1))]);
 }
 
 #[test]
@@ -632,4 +633,25 @@ fn the_corners_of_all_polylines_together_have_a_limit() {
             left: 0
         })
     );
+}
+
+#[test]
+fn what_a_set_that_is_read_has_is_not_unused() {
+    // The set #10 has a wire of an edge and a set of a placed curve set; nothing has #17.
+    let data = format!(
+        "#10=TESSELLATED_GEOMETRIC_SET('',(#11,#13));#11=TESSELLATED_WIRE('',(#12),$);\
+         #12=TESSELLATED_EDGE('',#30,$,(1,2));#13=TESSELLATED_GEOMETRIC_SET('',(#14));\
+         #14=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#15)\
+         REPRESENTATION_ITEM('')TESSELLATED_CURVE_SET(#30,((1,2)))TESSELLATED_ITEM());\
+         #15=AXIS2_PLACEMENT_3D('',#16,$,$);#16=CARTESIAN_POINT('',(0.,0.,5.));\
+         #17=TESSELLATED_POINT_SET('',#30,(1));{SQUARE}"
+    );
+    let got = read(&loose(MM, "#10", &data));
+    assert_eq!(got.meshes[0].mesh.as_ref().unwrap().curves.len(), 2);
+    let warnings = got.read.report.warnings.iter();
+    let unused = warnings.filter_map(|w| match w {
+        ImportWarning::Unused { what, count, first } => Some((what.as_str(), *count, *first)),
+        _ => None,
+    });
+    assert_eq!(unused.collect::<Vec<_>>(), [("tessellated shapes", 1, 17)]);
 }

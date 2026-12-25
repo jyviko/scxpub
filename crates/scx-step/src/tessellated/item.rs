@@ -166,17 +166,20 @@ fn representations(ex: &Exchange) -> Vec<Representation<'_>> {
     all.iter().filter_map(read).collect()
 }
 
-/// What a read of `meshes` answers for: each of a kind that is read, and the faces, edges and
-/// vertices a shell or solid of them lists.
+/// What a read of `meshes` answers for: each of a kind that is read, and the tessellated items a
+/// solid, shell, wire or set of them has, itself or in a set.
 pub(crate) fn parts(ex: &Exchange, meshes: &[ListedMesh]) -> BTreeSet<u64> {
     let read = meshes
         .iter()
         .filter(|m| !matches!(m.kind, MeshKind::Other(_)));
+    let mut todo: Vec<u64> = read.map(|m| m.entity).collect();
     let mut parts = BTreeSet::new();
-    for m in read {
-        parts.insert(m.entity);
-        let listed = ex.get(m.entity).map_or_default(items_of);
-        parts.extend(listed.iter().filter_map(Param::as_ref_id));
+    while let Some(id) = todo.pop() {
+        if let Some(e) = ex.get(id).filter(|e| is_item(e))
+            && parts.insert(id)
+        {
+            todo.extend(items_of(e).iter().filter_map(Param::as_ref_id));
+        }
     }
     parts
 }

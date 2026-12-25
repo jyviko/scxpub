@@ -253,7 +253,7 @@ pub(crate) fn tree<'a>(
     lengths: &Lengths,
     meshes: &BTreeMap<u64, u64>,
     holders: &mut Holders,
-    alternatives: &Alternatives,
+    alternatives: Alternatives,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -303,6 +303,7 @@ pub(crate) fn tree<'a>(
             }
         }
     }
+    let alternatives = &shapes::beside_bodies(ps, &plain, alternatives);
     let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {
@@ -409,6 +410,11 @@ pub(crate) fn tree<'a>(
             }),
             parent: node.parent,
             world,
+        });
+    }
+    if !others.is_empty() {
+        reach.say(ImportWarning::AlternativeBodies {
+            placed: others.len(),
         });
     }
     Ok((

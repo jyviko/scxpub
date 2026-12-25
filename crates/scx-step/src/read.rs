@@ -420,9 +420,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             warnings.push(unknown_prefix(ex, Some(representation), unit, mm));
         }
     }
-    let alternatives = shapes::alternatives(ex, &products);
+    let (alternatives, marks) = shapes::alternatives(ex, &products);
     let (products, left_out) =
-        products::tree(&products, &lengths, &read_in, &mut holders, &alternatives)?;
+        products::tree(&products, &lengths, &read_in, &mut holders, alternatives)?;
     warnings.extend(left_out);
     if holders.short() {
         warnings.push(ImportWarning::FacesNotCompared {
@@ -440,7 +440,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
-    let read = tessellated::parts(ex, &meshes);
+    let mut read = tessellated::parts(ex, &meshes);
+    read.extend(marks);
     warnings.extend(unused::warnings(ex, &taken, &read));
     Ok(Imported {
         bodies,

@@ -153,6 +153,7 @@ fn an_exact_alternative_is_kept_apart_from_the_placed_bodies() {
     near(volumes(&got, &tree.alternatives)[2], 3_000.0 * PI, 1e-5);
     let shape = &tree.shapes[tree.alternatives[0].shape];
     assert_eq!((&*shape.name, shape.alternative), ("Simplified", true));
+    assert_eq!(said(&got), [4]);
 }
 
 #[test]
@@ -173,13 +174,82 @@ fn a_mesh_of_the_main_shape_and_an_alternative_is_in_both() {
 }
 
 #[test]
-fn a_part_of_alternatives_only_has_the_first_as_its_main_shape() {
-    // By the order of their definitions: #81, the mesh, before #91, the exact body.
+fn a_part_of_alternatives_only_has_the_first_with_a_body_as_its_main_shape() {
+    // Not #81, the mesh, though its definition is before #91, the exact body.
     let both = format!("{COARSE}{MARK}#83=NAME_ATTRIBUTE('Alternative Shape Representation',#91);");
     let got = peg(&both);
-    assert_eq!(shapes(&got), [(80, "LOD_1", false), (90, "Peg", true)]);
+    assert_eq!(shapes(&got), [(90, "Peg", false), (80, "LOD_1", true)]);
     let tree = &got.read.products;
-    assert_eq!((tree.placed.len(), tree.alternatives.len()), (0, 2));
+    assert_eq!((tree.placed.len(), tree.alternatives.len()), (2, 0));
+}
+
+/// `peg` with an exact shape #80 beside the main shape #90, marked an alternative, and what
+/// `main` lists in that one.
+fn beside(main: &str, more: &str) -> Import {
+    let main = format!("SHAPE_REPRESENTATION('Peg',({main}),#2)");
+    read(&format!(
+        "{}{CYLINDER}{HEXAGON}#80=ADVANCED_BREP_SHAPE_REPRESENTATION('LOD_1',(#92,#1000),#2);\
+         #81=SHAPE_DEFINITION_REPRESENTATION(#304,#80);{MARK}{more}",
+        pair(MM, &main)
+    ))
+}
+
+/// How many bodies the import says are of alternative shapes.
+fn said(got: &Import) -> Vec<usize> {
+    let warnings = got.read.report.warnings.iter();
+    warnings
+        .filter_map(|w| match w {
+            ImportWarning::AlternativeBodies { placed } => Some(*placed),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_alternative_that_alone_has_a_body_is_placed_as_the_part() {
+    // The main shape has nothing, only a mesh, or a copy of a shape that has nothing.
+    let empty = "#70=SHAPE_REPRESENTATION('',(#92),#2);#71=REPRESENTATION_MAP(#92,#70);\
+        #72=MAPPED_ITEM('',#71,#92);";
+    for (main, more) in [("#92", ""), ("#92,#10", ""), ("#92,#72", empty)] {
+        let got = beside(main, more);
+        let tree = &got.read.products;
+        for v in volumes(&got, &tree.placed) {
+            near(v, 3_000.0 * PI, 1e-5);
+        }
+        assert_eq!(
+            (tree.placed.len(), tree.alternatives.len()),
+            (2, 0),
+            "{main}"
+        );
+        assert!(shapes(&got).contains(&(80, "LOD_1", false)), "{main}");
+        assert_eq!(said(&got), [], "{main}");
+    }
+    // One whose body is in what it copies.
+    let full = "#70=SHAPE_REPRESENTATION('',(#92,#1000),#2);#71=REPRESENTATION_MAP(#92,#70);\
+        #72=MAPPED_ITEM('',#71,#92);";
+    let got = beside("#92,#72", full);
+    let tree = &got.read.products;
+    assert_eq!((tree.placed.len(), tree.alternatives.len()), (2, 2));
+    assert_eq!(said(&got), [2]);
+}
+
+#[test]
+fn a_mark_that_is_read_is_not_unused() {
+    let unused = |got: &Import| {
+        let warnings = got.read.report.warnings.iter();
+        warnings
+            .filter_map(|w| match w {
+                ImportWarning::Unused { what, first, .. } => Some((what.to_string(), *first)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unused(&peg(&format!("{COARSE}{MARK}"))), []);
+    // Any other name is said to be unused, as the shape is not kept apart for it.
+    let other = peg(&format!(
+        "{COARSE}#82=NAME_ATTRIBUTE('alternative shape',#81);"
+    ));
+    assert_eq!(unused(&other), [("names and identifiers".to_owned(), 82)]);
 }
 
 #[test]
