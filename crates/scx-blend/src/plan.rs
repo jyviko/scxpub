@@ -7378,12 +7378,18 @@ enum Past {
 /// ([`crate::free_cap::ledge_sides`]: a block's end and a log's end disc on one plane, left two
 /// faces). `F` meets the continuation, not the support, so the rail runs on over the support beside
 /// `F`, and leaves it wherever that face happens to stop. The end is `F`'s surface carried on
-/// ([`crate::runout::end_shape`]): where the rail crosses it before it leaves, the leave is behind
-/// the end, whether or not the trace got so far.
+/// ([`crate::runout::end_shape`]): where the rail is found to cross it before it leaves, the leave
+/// is behind the end, whether or not the trace got so far.
+///
+/// The crossing is the first one detected: a change of side between two of the 32 steps from the
+/// edge's middle to the leave, or, where there is none, a dip through the surface at the rail's
+/// nearest approach beside the least of them ([`crate::runout::end_surface_dip`]). One not read is
+/// none: the leave stays, and a chamfer's end is refused there
+/// ([`crate::free_cap::follows_past_split`]).
 ///
 /// # Errors
 ///
-/// The budget's and the stop's; a crossing not read is none, and the leave stays.
+/// The budget's and the stop's.
 fn past_split(
     body: &Brep,
     asks: &[BlendAsk],
@@ -7432,7 +7438,7 @@ fn past_split(
         return Ok(false);
     }
     let span = [interval.mid(), inside];
-    match crate::runout::end_surface_crossing(run, l.rail(), body, end, span, budget, stop) {
+    match crate::runout::end_surface_dip(run, l.rail(), body, end, span, budget, stop) {
         Ok(found) => Ok(found.is_some()),
         Err(crate::runout::Missed::Exhausted(x)) => Err(PlanError::Exhausted(x)),
         Err(crate::runout::Missed::Stopped) => Err(PlanError::Stopped),

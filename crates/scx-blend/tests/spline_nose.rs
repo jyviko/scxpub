@@ -1687,6 +1687,60 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
     assert!(off.is_empty(), "{off:#?}");
 }
 
+/// The support split at the vertex, a chamfer's rail across it that all but grazes the end (rows
+/// PF7673 and PF7884, t2 1283Q): over a wider block the rail comes down 20 off the log's axis less a
+/// hair, crosses the log carried on and is back out of it 1.3 to 0.03 further, less than a step of
+/// the search. Missed, the end was a flat one, 7603.489651 at 29.99 for 9615.476389. At 31 the rail
+/// misses the log: refused, as where the support is one face.
+#[test]
+fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
+    let p = |y: f64, z: f64| Point2::new(y, z);
+    let block = along_x(vec![
+        Segment::line(p(-10.0, -30.0), p(50.0, -30.0)),
+        Segment::line(p(50.0, -30.0), p(50.0, 40.0)),
+        Segment::line(p(50.0, 40.0), p(-10.0, 40.0)),
+        Segment::line(p(-10.0, 40.0), p(-10.0, -30.0)),
+    ]);
+    let log = with_cx(|cx| {
+        scx_make::cylinder(&x_frame(), mm(20.0), mm(100.0), cx)
+            .unwrap()
+            .body
+    });
+    let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let doc = Document::default();
+    let (mut scratch, stop, set) = (Scratch::new(), Stop::new(), twin_settings());
+    let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+    let b = boolean(&twin(&block), &twin(&log), BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let e = edge_at(&b, [100.0, -10.0, 0.5 * (300.0_f64.sqrt() + 40.0)]);
+    let mut off = Vec::new();
+    for d in [16.0, 29.9, 29.99, 29.999_99, 31.0] {
+        let n = 200_000;
+        let want: f64 = (0..n)
+            .map(|i| {
+                let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                (d - u) * (40.0 - (400.0 - (u - 10.0).powi(2)).sqrt()) * d / f64::from(n)
+            })
+            .sum();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let set = Settings::new().with_proofs(proofs);
+            let out = chamfer_edge(&set, &b, e, d, SurfaceExtension::Follow);
+            // the log is 20 wide off its axis: past 30 the rail misses it, and nothing ends the blend
+            if d > 30.0 {
+                let refused = |k| matches!(k, ErrorKind::Refused | ErrorKind::Unsupported);
+                if !matches!(&out, Err(e) if refused(e.kind())) {
+                    let took = out.map(|o| vol(&b) - vol(&o));
+                    off.push(format!("chamfer {d} {proofs:?}: {took:?}, not refused"));
+                }
+                continue;
+            }
+            off.extend(against(&b, out, want).map(|m| format!("chamfer {d} {proofs:?}: {m}")));
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
 /// A block on a log that sticks out under it, its end face or its wall split along a line from the
 /// foot of the rounded edge up across it: the support is two faces on one plane that part at the
 /// vertex, and the log is there under the whole round. A round of 16 across a split end lands on the

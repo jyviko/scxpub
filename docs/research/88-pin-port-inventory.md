@@ -161625,11 +161625,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   that follows was refused from 6 up; both were right to 5. The rail on the block's end runs on beside the log's end face, and from 6 up its
   trace got as far as the block's lower edge and left there onto the log's disc; that leave made the end a crowded one. The end is the log's
   surface, which the rail crosses first: `plan::past_split` lets such a leave go wherever the support is split at the vertex
-  (`free_cap::ledge_sides`) and the crossing is found before it, and the rail runs out as at the small sizes. A chamfer at a split support is classed
-  `Ledge::Follows`, so no flat cap closes it if the crossing is not found. Chamfers of 3, 9 and 16 take 99.705681, 866.708520 and 2680.175275,
+  (`free_cap::ledge_sides`) and a crossing is detected before it, and the rail runs out as at the small sizes. Detected is a change of side
+  between two of 32 steps from the edge's middle to the leave, else at the rail's nearest approach beside the least of them
+  (`runout::end_surface_dip`): a chamfer of 29.99 on a wider block all but grazes the log, and the steps alone missed it (7603.489651, a flat end,
+  for 9615.476389; t2 1283Q). A point not read leaves the leave in place. A chamfer at a split support is classed `Ledge::Follows`, so no flat
+  cap closes it if no crossing is found (31 there, refused), but for a nose square to the edge at the vertex, whose flat end is its own. Chamfers of 3, 9 and 16 take 99.705681, 866.708520 and 2680.175275,
   rounds that follow 43.110723, 378.161019 and 1171.188883: the integrals, and the pin's figures on the solids.
 - PF8272 (2026-12-25): a curved spoke's chords (`Bow::along`) and an edge's hull (`curve_hull`) are enclosed from the curve's own weighted points and
-  knots too (`hull_points`), not read off the curve cut to the piece.
+  knots too (`hull_points`), not read off the curve cut to the piece. A spoke along a circle or another conic is read as it stands
+  (`conic_chord`): its ends enclosed, its stray from the chord by its second derivative. Written as a spline first, a circle of radius 2^40
+  beside the origin lost 3.05e-5 mm at its end with no word of it (t2 1283Q).
 - The wall's edge may be a curve that stays in the tangent plane (row PF7662's plate), under either choice: `Tangent` ends on the flat, `Follow` on
   the lower round carried on. `free_cap::stays_on` encloses each piece's height over that plane from the curve's own weighted points and
   knots. A curve cut to the piece first can lose the terms of its greatest weights, and was certified without them (t2 1252Z).

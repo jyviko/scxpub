@@ -834,7 +834,8 @@ fn crossing_owing(
             exit.at()
         } else {
             let fs = continued(body, f, net.written, budget, stop)?;
-            on_surface(s, &fs, [start, reached], budget, stop)?
+            let deep = body.resolution().approx().mm();
+            dips_through(s, &fs, [start, reached], deep, budget, stop)?
         };
         let q = s.surface().point(s.rail().point(t));
         // within the round's section there of the vertex: the rails' chord at the vertex
@@ -1552,6 +1553,50 @@ fn on_surface(
     Err(Missed::NoCrossing)
 }
 
+/// [`on_surface`], and where it finds no crossing, the first of two within one step of its scan
+/// (row `PF7884`: a chamfer past a split support that all but grazes the end). The side is read where
+/// the rail comes nearest to `fs` beside the scan's least sample ([`least`]); a dip through `fs` by
+/// more than `deep` is a crossing, one within it a graze, which ends nothing.
+///
+/// For the leaves and the ends of [`crate::plan`]'s split support alone: the other searches take a
+/// rail that starts on `fs` and stays by it for no crossing, and choose their end by that.
+fn dips_through(
+    s: &Support,
+    fs: &Surface,
+    [a, b]: [f64; 2],
+    deep: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Missed> {
+    match on_surface(s, fs, [a, b], budget, stop) {
+        Err(Missed::NoCrossing) => {}
+        found => return found,
+    }
+    let side = |t: f64, budget: &mut Budget| side_of_surface(s, fs, t, budget, stop);
+    let at = |i: usize| a + (b - a) * (i as f64 / SCAN as f64);
+    let first = side(a, budget)?.ok_or(Missed::NoCrossing)?;
+    let mut nearest = (0, first.abs());
+    for i in 1..=SCAN {
+        let g = side(at(i), budget)?.ok_or(Missed::NoCrossing)?.abs();
+        if g < nearest.1 {
+            nearest = (i, g);
+        }
+    }
+    let positive = first > 0.0;
+    let from = at(nearest.0.saturating_sub(1));
+    let t = least(
+        [from, at((nearest.0 + 1).min(SCAN))],
+        positive,
+        side,
+        budget,
+    )?;
+    let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+    if (g > 0.0) == positive || g.abs() <= deep {
+        return Err(Missed::NoCrossing);
+    }
+    bisect(positive, [from, t], side, budget)
+}
+
 /// Whether rail `k` of `run` crosses end face `f`'s surface, continued past the face, over
 /// `[a, b]` of its trace: the pin's search for the rail's end on that surface
 /// (`rail_crossing_nearest`), whose failure is the corner's vertices failing.
@@ -1588,6 +1633,34 @@ pub(crate) fn end_surface_crossing(
         Err(_) => return Ok(None),
     };
     match on_surface(s, &fs, [a, b], budget, stop) {
+        Ok(t) => Ok(Some(t)),
+        Err(Missed::NoCrossing) => Ok(None),
+        Err(m) => Err(m),
+    }
+}
+
+/// [`end_surface_crossing`] by [`dips_through`]: a dip through the surface within one step of the
+/// scan is a crossing too.
+pub(crate) fn end_surface_dip(
+    run: &Run,
+    k: usize,
+    body: &Brep,
+    f: FaceId,
+    span: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(None);
+    };
+    let written = run.end_sheet(usize::from(span[0] < span[1]));
+    let fs = match continued(body, f, written, budget, stop) {
+        Ok(fs) => fs,
+        Err(m @ (Missed::Exhausted(_) | Missed::Stopped)) => return Err(m),
+        Err(_) => return Ok(None),
+    };
+    let deep = body.resolution().approx().mm();
+    match dips_through(s, &fs, span, deep, budget, stop) {
         Ok(t) => Ok(Some(t)),
         Err(Missed::NoCrossing) => Ok(None),
         Err(m) => Err(m),

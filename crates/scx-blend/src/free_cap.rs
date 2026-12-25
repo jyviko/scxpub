@@ -1580,8 +1580,18 @@ fn tangent_class(
     };
     let level = others.iter().any(|&y| is_level(y));
     let split = sides.iter().any(|s| s.on != s.support);
-    if chamfer && level == split {
+    if chamfer && !split && !level {
         return Ok(Ledge::Not);
+    }
+    // past a split support the flat end stands only on a level nose, `F` itself square to the edge
+    // at the vertex: a log's side edge is level too, and its flat end was a wrong one (t2 1283Q)
+    if chamfer && split && level {
+        let Some(n) = tangent_outward_by(body, end, v, None, budget, stop)? else {
+            return Ok(Ledge::Open(end));
+        };
+        if n.cross(out).length() <= corner::PIN_TANGENCY_SIN {
+            return Ok(Ledge::Not);
+        }
     }
     // the wall `W`: the support past which `F` lies, on its open side. The other support's edge on
     // `F` runs away there from the round's side of `W`, and so `F` ends at `W` and none of it is
