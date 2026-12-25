@@ -7116,19 +7116,23 @@ fn run<R: Reach>(
     };
     // row PF8781: nor past where a rail on a circle would come round to its side edge a second time,
     // whatever the size asked
-    let own = |v: VertexId| {
+    let own = |v: VertexId| -> Result<Option<f64>, TraceError> {
+        let e = e.single()?;
         let feet = reading.faces.iter().zip(tracer.blend.supports()).zip(seeds);
-        feet.enumerate()
+        let own = feet
+            .enumerate()
             .filter_map(|(k, ((&on, s), seed))| {
                 let foot = s.surface().point(seed);
                 OwnTurn::of(body, (e, v), &tracer.blend, (k, on), (foot, tm))
             })
             .map(|own| own.most())
-            .reduce(f64::min)
+            .reduce(f64::min);
+        Ok(own)
     };
     let [start_join, end_join] = joins;
-    let own_low = start_join.is_none().then(|| own(vertices[0])).flatten();
-    let own_high = end_join.is_none().then(|| own(vertices[1])).flatten();
+    let at_open = |join: Option<_>, v| join.map_or_else(|| own(v), |_| Ok(None));
+    let own_low = at_open(start_join.map(drop), vertices[0])?;
+    let own_high = at_open(end_join.map(drop), vertices[1])?;
     let least = |a: Option<f64>, b: Option<f64>| a.into_iter().chain(b).reduce(f64::min);
     let (closing_low, closing_high) = (least(closing, own_low), least(closing, own_high));
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'

@@ -19,7 +19,9 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Cylinder, Surface};
 
 use super::super::touch_end::{TouchEnd, both_part};
-use super::super::{Branch, End, Ends, Node, NodeKind, Rim, Traced, intersect_crossing_under};
+use super::super::{
+    Branch, End, Ends, Node, NodeKind, Rim, SideReach, Traced, intersect_crossing_under,
+};
 use crate::SsiError;
 
 /// The product of two Bernstein polynomials.
@@ -114,6 +116,7 @@ fn met(y: f64, sampled: bool) -> Result<Traced, SsiError> {
         within,
         true,
         proofs,
+        SideReach::Half,
         &mut budget,
         &stop,
     )

@@ -9161,6 +9161,7 @@ mod start_tests {
             crossed: 0,
             owes: false,
             bend: None,
+            along: None,
         };
         let seeds = [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-3], [0.0, 0.5]].map(|[x, y]| {
             let uv = [Point2::new(x, y); 2];
