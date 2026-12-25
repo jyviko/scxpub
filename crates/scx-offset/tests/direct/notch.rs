@@ -475,7 +475,7 @@ fn a_chamfer_between_two_rounds_of_its_size_follows_the_wall() {
 
 /// `b` with each curved face on the net of its surface, over the face's own box widened by
 /// `past` of its length on every side.
-fn on_nets(b: &Brep, past: f64, cx: &Cx<'_>) -> Brep {
+pub(super) fn on_nets(b: &Brep, past: f64, cx: &Cx<'_>) -> Brep {
     on_nets_by(b, |_| past, cx)
 }
 
