@@ -469,6 +469,35 @@ fn a_mesh_is_a_solid_only_where_it_closes_and_faces_outwards() {
             MeshKind::Solid,
             5.25,
         ),
+        (
+            "a small piece outside that faces inwards",
+            joined(plain(), turned_over(plain()), 0.5, [5.0, 0.0, 0.0]),
+            MeshKind::Shell,
+            5.25,
+        ),
+        (
+            "a piece in another that faces outwards",
+            hole(plain()),
+            MeshKind::Shell,
+            6.75,
+        ),
+        (
+            "a piece in a cavity",
+            joined(
+                joined(plain(), turned_over(plain()), 0.5, [0.25; 3]),
+                plain(),
+                0.25,
+                [0.375, 0.375, 0.375],
+            ),
+            MeshKind::Solid,
+            5.343_75,
+        ),
+        (
+            "two pieces that cross",
+            joined(plain(), plain(), 1.0, [0.5; 3]),
+            MeshKind::Shell,
+            12.0,
+        ),
         // The two meet along the edge x = 1, y = 2, where four triangles are.
         (
             "two pieces with an edge in common",
@@ -527,6 +556,24 @@ fn a_mesh_of_a_body_past_a_limit_is_left_out_and_listed() {
     assert_eq!(w.meshes.iter().map(|m| m.0).collect::<Vec<_>>(), [2, 3]);
     let planned = run(|cx| scx_step::write::plan(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(planned.omitted, w.omitted);
+    // A fault is told whether or not the mesh is within the limits.
+    let [a, b] = [0.0, 1.0].map(|x| block([x, 0.0, 0.0], [1.0; 3]));
+    let larger = run(|cx| scx_boolean::merge(&[&a, &b], cx)?.cells(cx)).unwrap();
+    let mut faces = larger.done.body.faces().map(|f| f.id());
+    let absent = faces.find(|&f| unit.face(f).is_none()).unwrap();
+    let cause = MeshCause::NotItsFace {
+        at: scx_brep::Entity::Face(absent),
+    };
+    let refused = Some(WriteError::Mesh { mesh: 0, cause });
+    for x in [0.0, 1e9] {
+        let mut wrong = near.clone();
+        wrong.positions[0].x = x;
+        wrong.faces[0].face = Some(absent);
+        let opts = WriteOptions::default().with_meshes([wrong]);
+        assert_eq!(run(|cx| write(&parts, 0, &opts, cx)).err(), refused);
+        let planned = run(|cx| scx_step::write::plan(&parts, 0, &opts, cx));
+        assert_eq!(planned.err(), refused);
+    }
     // The file is the one without them, and the same each time.
     let text = w.into_parts().0.text;
     let [_, _, large, near] = all.clone();

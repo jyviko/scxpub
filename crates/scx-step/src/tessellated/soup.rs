@@ -152,7 +152,7 @@ impl TessellatedMesh {
 }
 
 /// `triangles` on `positions` as [`TessellatedMesh::weld`] joins them.
-fn welded<'a>(
+pub(crate) fn welded<'a>(
     positions: &[Point3],
     triangles: impl IntoIterator<Item = &'a [u32; 3]>,
     doc: Document,
@@ -172,7 +172,7 @@ fn welded<'a>(
 }
 
 /// Whether `triangles` on `positions` weld into a closed mesh ([`TessellatedMesh::closed`]).
-pub(crate) fn found_closed<'a>(
+fn found_closed<'a>(
     positions: &[Point3],
     triangles: impl IntoIterator<Item = &'a [u32; 3]>,
     doc: Document,

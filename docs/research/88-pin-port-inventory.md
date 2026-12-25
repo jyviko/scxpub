@@ -162579,16 +162579,19 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   linked to the body's solid or shell and to its `ADVANCED_FACE`s. `Written::meshes` says which entity each is. The kernel makes no mesh here:
   the caller gives them, and none is written by default. Curves, points, wires and sets are read and not written.
 - **Solid or shell.** Corners at equal coordinates are one, whether or not the mesh shares them. A solid is a mesh that then closes, two triangles
-  on every edge, with a positive volume. So a mesh turned inside out, two pieces that share an edge and a flat face with both sides are shells;
-  separate pieces and a cavity are one solid. The mesh of a sheet body is a shell though it closes.
+  on every edge, and bounds a solid (`TriMesh::check_bounds_solid`): each piece of it, joined by shared edges, has a volume and faces outwards where
+  an even number of the others hold it and inwards where an odd number do, and no two pieces cross. So separate pieces, a cavity and a piece in a
+  cavity are one solid; a piece facing inwards beside another, one facing outwards in another, two that cross or share an edge and a flat face with
+  both sides are shells, and so is one where the check cannot tell or its budget runs out. A piece that crosses itself is not looked for. The mesh
+  of a sheet body is a shell though it closes.
 - **What is not written.** A mesh of a body that meets a limit (1,000,000 points, 2,000,000 triangles or 1,000,000 faces for the file, 1,000,000
   points with a normal for a face, 1e9 mm) is left out and listed (`Omitted::Mesh`), in `plan` too, or refuses the file with
   `OnUnwritable::Refuse`; it takes nothing of the limits. A mesh of no body can be all the shape its part has, so it refuses the file, as does a
-  fault in any mesh: a missing point, body or face, a number that is not finite, normals for other than its triangles.
+  fault in any mesh, one past a limit too: a missing point, body or face, a number that is not finite, normals for other than its triangles.
 - **Reading, changed with it.** (1) A face listed beside its solid is read by itself where the solid does not read, also where only the points left
   for the file did not suffice: `import` then reads the file's lists a second time. (2) A repositioned item is refused where a corner of the box
   around its points is put 1e9 mm out or more. (3) `ImportReport::assumed` is in the order of the representations.
-- **Ours on top.** The leaving out and listing (the PR refused the file); inside out is no solid; a normal with no direction is written as that of
+- **Ours on top.** The leaving out and listing (the PR refused the file); a solid is decided piece by piece (the PR asked only that the mesh closes); a normal with no direction is written as that of
   its triangle (the PR took another corner's); the blanks.
 - **A file of short numbers.** `scx-p21` refuses more than one parameter for every four bytes, as solidcore's parser does. A mesh of whole
   numbers without normals has more (a flat grid of 71 x 71 points), so the file did not read back. `scx_p21::write` now writes such a text, and no

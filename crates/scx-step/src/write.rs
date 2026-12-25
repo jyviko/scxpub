@@ -1155,8 +1155,8 @@ fn instances(
                 bodies: &p.bodies,
                 items: &written_items,
                 faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
-                doc: *cx.doc,
             },
+            cx,
         )?;
         out.meshes.extend(meshes.items);
         let left = drawn.left.iter();

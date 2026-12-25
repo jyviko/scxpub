@@ -52,7 +52,7 @@ pub(crate) use item::{listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
 pub use reads::read;
-pub(crate) use soup::found_closed;
+pub(crate) use soup::welded;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };

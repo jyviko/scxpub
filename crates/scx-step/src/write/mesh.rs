@@ -2,8 +2,8 @@
 //! A part's meshes as tessellated geometry (ISO 10303-42; CAx-IF Recommended Practices for 3D
 //! Tessellated Geometry 1.1).
 //!
-//! A mesh is one `TESSELLATED_SOLID`, where its triangles close, else a `TESSELLATED_SHELL`, of
-//! one `TRIANGULATED_FACE` for each of its faces, all on one `COORDINATES_LIST` (section 6 of
+//! A mesh is one `TESSELLATED_SOLID`, where its triangles bound a solid ([`bounds_solid`]), else a
+//! `TESSELLATED_SHELL`, of one `TRIANGULATED_FACE` for each of its faces, all on one `COORDINATES_LIST` (section 6 of
 //! the practice: a solid's faces then share their points). It is in a
 //! `TESSELLATED_SHAPE_REPRESENTATION` related to the part's shape as the exact bodies'
 //! representations are. That lists tessellated items and nothing else, which AP242 edition 1
@@ -17,7 +17,8 @@
 use core::fmt;
 use std::collections::{BTreeMap, HashMap};
 
-use scx_brep::{Document, Entity, FaceId};
+use scx_brep::op::Cx;
+use scx_brep::{Entity, FaceId};
 use scx_mesh::mesh_mass;
 use scx_num::error::ErrorKind;
 use scx_num::hash::FixedState;
@@ -30,7 +31,7 @@ use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
     Counted, GivenNormals, ImportedMesh, MAX_COORDINATE, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES,
-    found_closed,
+    welded,
 };
 
 /// A mesh for a part, written as tessellated geometry ([`WriteOptions::meshes`]).
@@ -316,7 +317,15 @@ fn sound(m: &Mesh, part: &Part<'_>) -> Result<(), MeshCause> {
     if !m.positions.iter().all(|p| p.is_finite()) {
         return Err(MeshCause::Coordinate);
     }
+    let body = m.body.and_then(|b| part.bodies.get(b));
     for f in &m.faces {
+        // Looked at here, so that no limit hides it. Whether the face is written shows in [`one`].
+        if let Some(id) = f.face
+            && body.is_none_or(|b| b.body.face(id).is_none())
+        {
+            let at = Entity::Face(id);
+            return Err(MeshCause::NotItsFace { at });
+        }
         let mut corners = f.triangles.iter().flatten();
         if corners.any(|&i| i as usize >= m.positions.len()) {
             return Err(MeshCause::Index);
@@ -374,7 +383,6 @@ pub(super) struct Anchors<'a> {
     pub items: &'a [Vec<u64>],
     /// The `ADVANCED_FACE`s of each.
     pub faces: &'a [Vec<(FaceId, u64)>],
-    pub doc: Document,
 }
 
 /// What the meshes of a part wrote.
@@ -395,13 +403,14 @@ pub(super) fn write<'a>(
     meshes: &'a [Mesh],
     kept: &[usize],
     anchors: &Anchors<'_>,
+    cx: &Cx<'_>,
 ) -> Result<Out<'a>, WriteError> {
     let mut out = Out::default();
     for (k, m) in kept.iter().filter_map(|&k| Some((k, meshes.get(k)?))) {
         if m.part != anchors.part {
             continue;
         }
-        let item = one(w, k, m, anchors, &mut out.styled)?;
+        let item = one(w, k, m, anchors, &mut out.styled, cx)?;
         out.items.push((k, item));
         let layer = m.layer.trim();
         if !layer.is_empty() {
@@ -430,6 +439,7 @@ fn one(
     m: &Mesh,
     anchors: &Anchors<'_>,
     styled: &mut Vec<u64>,
+    cx: &Cx<'_>,
 ) -> Result<u64, WriteError> {
     // A face of two regions is written for each; the first has the face's colour.
     let mut exact: BTreeMap<FaceId, u64> = BTreeMap::new();
@@ -459,11 +469,11 @@ fn one(
         }
         faces.push(id);
     }
-    let closed = encloses(m, anchors.doc);
+    let bounds = bounds_solid(m, cx);
     let items = m.body.and_then(|b| anchors.items.get(b));
     let (solids, shells) = items.map_or_else(Default::default, |items| written_as(w, items));
     // The mesh of a surface is a shell though it closes: the body has no material.
-    let solid = closed && (m.body.is_none() || !solids.is_empty());
+    let solid = bounds && (m.body.is_none() || !solids.is_empty());
     // A body's colour is on its solids and surface models. So a mesh tied to its solid has it
     // from there, and one tied to the shell of a surface model, or to nothing, does not.
     let body = m.body.and_then(|b| anchors.bodies.get(b));
@@ -517,14 +527,17 @@ fn coordinates(w: &mut Writer, m: &Mesh) -> Result<u64, P21Error> {
     ))
 }
 
-/// Whether the triangles of `m` close and face outwards, so that they bound a solid. One that
-/// closes facing inwards bounds everything around it, and one with no more volume than its
-/// rounding bounds nothing: both are shells.
-fn encloses(m: &Mesh, doc: Document) -> bool {
+/// Whether the triangles of `m` bound a solid: they close, no two pieces of them cross, and each
+/// piece faces outwards or, as a cavity does, inwards as it is nested in the others
+/// ([`TriMesh::check_bounds_solid`](scx_mesh::TriMesh::check_bounds_solid)). It is a shell where
+/// that is not so or cannot be told, where the budget of the check runs out, and where it has no
+/// more volume than its rounding.
+fn bounds_solid(m: &Mesh, cx: &Cx<'_>) -> bool {
     let triangles: Vec<[u32; 3]> = m.faces.iter().flat_map(|f| &f.triangles).copied().collect();
-    found_closed(&m.positions, &triangles, doc).is_ok()
-        && mesh_mass(&m.positions, &triangles)
-            .is_ok_and(|v| !v.inside_out && v.mass.volume > v.mass.error.volume)
+    let mesh = welded(&m.positions, &triangles, *cx.doc);
+    mesh.and_then(|mesh| mesh.check_bounds_solid(cx.doc, &mut cx.budget(), cx.stop))
+        .is_ok()
+        && mesh_mass(&m.positions, &triangles).is_ok_and(|v| v.mass.volume > v.mass.error.volume)
 }
 
 /// The points of a face, each with a normal where it has one of its own.
