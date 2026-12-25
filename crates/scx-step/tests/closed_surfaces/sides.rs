@@ -2029,3 +2029,60 @@ fn a_rim_turned_and_a_face_turned_over_come_to_one_end_in_any_order() {
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
+
+/// The balls of scx#417 in centimetres: the same numbers, a thousand times the volume.
+#[test]
+fn the_balls_are_the_same_in_another_unit() {
+    let mut cases = Vec::new();
+    for (what, text, volume) in balls() {
+        let cm = text.replace(".MILLI.,.METRE.", ".CENTI.,.METRE.");
+        assert_ne!(cm, text, "{what}");
+        let volume = 1000.0 * volume;
+        cases.push((format!("{what}, cm"), cm, volume, millionth(volume)));
+    }
+    all_sound(cases);
+}
+
+/// A drum with `n` by `n` round hollows in its top, the flat a hair below their rims, each
+/// sphere's axis along x. Every ball asks the one flat, which has a loop for each.
+fn dimpled_drum(n: u32) -> (String, f64) {
+    let (hair, wide) = (1e-4, 10.0 * f64::from(n));
+    let mut p = Part::new();
+    let top = 4.0 - hair;
+    let [low, high] = [-6.0, top].map(|h| p.circle(UP * h, UP, ACROSS, wide));
+    let mut bounds = vec![p.marked(high, true, true)];
+    for i in 0..n * n {
+        let [at, up] = [i % n, i / n].map(|k| 10.0 * f64::from(k) - 5.0 * f64::from(n - 1));
+        let at = ACROSS * at + UP.cross(ACROSS) * up;
+        let rim = p.circle(at + UP * 4.0, UP, ACROSS, 3.0);
+        let axes = p.axes(at + UP * 8.0, ACROSS, UP);
+        let sphere = p.add(&format!("SPHERICAL_SURFACE('',#{axes},5.)"));
+        let b = p.marked(rim, true, true);
+        p.face(&[b], sphere, false);
+        bounds.push(p.bound(rim, false));
+    }
+    let flat = p.plane(UP * top, UP, ACROSS);
+    p.face(&bounds, flat, true);
+    let a = p.axes(Vec3::default(), UP, ACROSS);
+    let wall = p.add(&format!("CYLINDRICAL_SURFACE('',#{a},{wide:?})"));
+    let bounds = [p.bound(low, true), p.bound(high, false)];
+    p.face(&bounds, wall, true);
+    let floor = p.plane(UP * -6.0, UP * -1.0, ACROSS);
+    let b = p.marked(low, false, true);
+    p.face(&[b], floor, true);
+    let volume = wide * wide * PI * (top + 6.0) - f64::from(n * n) * cap(5.0, 1.0);
+    (p.file(1e-5), volume)
+}
+
+/// Many balls that ask one flat a hair off their rims are each right.
+#[test]
+fn many_hollows_in_a_flat_a_hair_off_are_hollows() {
+    let (text, volume) = dimpled_drum(4);
+    // The strip between the flat and each rim is 1e-4 high.
+    all_sound([(
+        "16 hollows".to_owned(),
+        text,
+        volume,
+        millionth(volume) + 16.0 * 9.0 * PI * 1e-4,
+    )]);
+}
