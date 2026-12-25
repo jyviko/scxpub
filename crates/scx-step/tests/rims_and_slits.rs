@@ -556,6 +556,9 @@ fn a_ball_on_a_post_takes_its_side_from_a_wall_with_a_rim_backwards() {
 ///   `500 pi / 3 - 14 pi / 3 = 162 pi`.
 /// - The zone of another ball of radius 5 between z = -3 and 3 (`132 pi`). The ball lacks a cap
 ///   2 mm high: `500 pi / 3 - 52 pi / 3 = 448 pi / 3`.
+///
+/// Of a wall with its sense and its loops both turned the foot says that it is the one written
+/// wrong. Taken at its word it turned the ball's rim, and a post with a dimple came in.
 #[test]
 fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
     let barrel = [
@@ -611,16 +614,18 @@ fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
     ];
     let mut cases = Vec::new();
     for (name, wall, out, [r, _], z, want) in &walls {
-        for axis in [Z, X] {
+        for axis in [Z, X, Y] {
             for runs in [[true, false], [true, true], [false, false]] {
-                for ball_agrees in [true, false] {
+                // The ball's own rim, and whether the wall's sense and loops are both turned.
+                for (ball_agrees, turned) in [(true, false), (false, false), (true, true)] {
                     for order in [[0, 1, 2], [2, 1, 0]] {
                         let mut w = W::default();
                         let rims = z.map(|z| w.ring([0.0, 0.0, z], Z, X, *r));
                         let foot = w.disk([0.0, 0.0, z[0]], neg(Z), rims[0], false);
-                        let bounds = [0, 1].map(|i| w.bound(&[(rims[i], runs[i])], false));
+                        let bounds =
+                            [0, 1].map(|i| w.bound(&[(rims[i], runs[i] != turned)], false));
                         let surface = wall(&mut w);
-                        let side = w.face(&bounds, surface, *out);
+                        let side = w.face(&bounds, surface, *out != turned);
                         let rim = w.bound(&[(rims[1], ball_agrees)], false);
                         let centre = [0.0, 0.0, z[1] + f64::sqrt(25.0 - r * r)];
                         let place = (centre, axis, if axis == X { Y } else { X });
@@ -629,7 +634,8 @@ fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
                         let faces = [foot, side, ball];
                         let ex = w.solid(&order.map(|k| faces[k]));
                         let what = format!(
-                            "{name}, axis {axis:?}, rims {runs:?}, ball's own {ball_agrees}, order {order:?}"
+                            "{name}, axis {axis:?}, rims {runs:?}, ball's own {ball_agrees}, wall turned \
+                             {turned}, order {order:?}"
                         );
                         cases.push((what, ex, 3, PI * want));
                     }
@@ -638,6 +644,63 @@ fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
         }
     }
     hold(cases);
+}
+
+/// A barrel 7 long, of the profile r = 3 + 2 t (1 - t), with a ball of radius 5 at either end.
+/// No face of it tells which is wrong where a ball and the wall contradict each other, so a file
+/// with one ball's rim backwards is refused by name; a file with none is the barrel and both balls,
+/// `1169 pi / 15 + 324 pi`. Read as written the ball came in as its cap, 739.112 for 1262.711.
+#[test]
+fn a_wall_between_two_balls_that_contradicts_one_is_refused() {
+    let barrel = [
+        [3.0, 3.0, 0.0, 1.0],
+        [4.0, 4.0, 3.5, 1.0],
+        [3.0, 3.0, 7.0, 1.0],
+    ];
+    let revolved = |w: &mut W| {
+        let points = barrel.map(|r| w.xyz("CARTESIAN_POINT", [r[0], 0.0, r[2]]));
+        let profile = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            list(&points)
+        ));
+        let o = w.xyz("CARTESIAN_POINT", O);
+        let z = w.xyz("DIRECTION", Z);
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+    };
+    let mut right = Vec::new();
+    for (name, out) in [("spline", true), ("swapped", false), ("revolution", true)] {
+        for axis in [X, Y, Z] {
+            for against in [None, Some(0), Some(1)] {
+                let mut w = W::default();
+                let rims = [0.0, 7.0].map(|z| w.ring([0.0, 0.0, z], Z, X, 3.0));
+                let bounds = [0, 1].map(|i| w.bound(&[(rims[i], i == 0)], false));
+                let surface = match name {
+                    "spline" => wall_net(&mut w, &barrel, false),
+                    "swapped" => wall_net(&mut w, &barrel, true),
+                    _ => revolved(&mut w),
+                };
+                let mut faces = vec![w.face(&bounds, surface, out)];
+                for (i, z) in [-4.0, 11.0].into_iter().enumerate() {
+                    let rim = w.bound(&[(rims[i], (i == 1) != (against == Some(i)))], false);
+                    let place = ([0.0, 0.0, z], axis, if axis == X { Y } else { X });
+                    let sphere = w.surface("SPHERICAL_SURFACE", place, ",5.");
+                    faces.push(w.face(&[rim], sphere, true));
+                }
+                let ex = w.solid(&faces);
+                let what = format!("{name}, axis {axis:?}, against {against:?}");
+                if against.is_none() {
+                    // 7 (9 + 2 + 2 / 15) for a barrel 7 long.
+                    right.push((what, ex, 3, PI * (7.0 * 167.0 / 15.0 + 324.0)));
+                } else {
+                    let got = solid(&ex);
+                    let e = got.as_ref().err();
+                    assert!(e.is_some_and(|e| e.contains("Seamless")), "{what}: {got:?}");
+                }
+            }
+        }
+    }
+    hold(right);
 }
 
 /// On a ring two rims leave two regions, one on either side, and wound alike they do not say

@@ -1455,6 +1455,14 @@ impl Assembler<'_> {
                 g.given.clear();
             }
         }
+        if self.neighbours.open(fi)
+            && let Some(f) = self.faces.get(fi)
+        {
+            return Err(BuildError::Pending {
+                entity: f.entity,
+                waits: Waits::Seamless,
+            });
+        }
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
         };
@@ -1593,7 +1601,7 @@ impl Assembler<'_> {
                 }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if self.rim_contradicted(fi) == Some(true) {
+                if self.rim_contradicted(fi) == Some(outside::Rim::Wrong) {
                     self.turn_rim(fi);
                     return self.seam_face(fi, work);
                 }

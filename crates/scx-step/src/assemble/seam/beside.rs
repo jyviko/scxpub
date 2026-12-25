@@ -18,7 +18,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_surface::{Surface, Torus};
 
-use super::outside::same_sphere;
+use super::outside::{Rim, same_sphere};
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
 
@@ -45,6 +45,9 @@ pub(in crate::assemble) struct Neighbours {
     settled: BTreeSet<usize>,
     /// The walls whose two rims are proved right ([`Assembler::turn_band_rims`]).
     bands: Bands,
+    /// The faces whose side the file contradicts itself about, with nothing to tell it
+    /// ([`Rim::Open`]).
+    open: BTreeSet<usize>,
 }
 
 /// Faces by index, each with the edges of the two rims round it that are proved to run the right
@@ -76,6 +79,7 @@ impl Neighbours {
             agree: BTreeMap::new(),
             settled: BTreeSet::new(),
             bands,
+            open: BTreeSet::new(),
         };
         out.agree = out.runs_of_kin(reach);
         out
@@ -88,6 +92,12 @@ impl Neighbours {
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
     pub(in crate::assemble) fn settled(&self, fi: usize) -> bool {
         self.settled.contains(&fi)
+    }
+
+    /// Whether the file contradicts itself about which side of its rim face `fi` is, and nothing
+    /// tells.
+    pub(super) fn open(&self, fi: usize) -> bool {
+        self.open.contains(&fi)
     }
 
     /// Whether every edge of `rim` that bounds face `gi` is one of two rims of it proved right.
@@ -244,12 +254,16 @@ impl Assembler<'_> {
         }
         // Whether a rim is turned is told by planes, cylinders, cones and walls between two rims,
         // and only the one rim of a face on another surface is: no turn bears on another.
-        let told: Vec<(usize, bool)> = (0..self.faces.len())
+        let told: Vec<(usize, Rim)> = (0..self.faces.len())
             .filter_map(|fi| Some((fi, self.rim_contradicted(fi)?)))
             .collect();
-        let mut turned = false;
-        for (fi, wrong) in told {
-            if wrong {
+        let (mut turned, mut open) = (false, BTreeSet::new());
+        for (fi, rim) in told {
+            if rim == Rim::Open {
+                open.insert(fi);
+                continue;
+            }
+            if rim == Rim::Wrong {
                 self.turn_rim(fi);
                 turned = true;
             }
@@ -265,6 +279,7 @@ impl Assembler<'_> {
             self.neighbours = Neighbours::of(&self.faces, reach, bands);
         }
         self.neighbours.settled = settled;
+        self.neighbours.open = open;
     }
 
     /// Whether a face of the body may ask the faces beside it for its side: one on a surface that
