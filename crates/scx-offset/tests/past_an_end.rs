@@ -6,7 +6,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
 use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
@@ -31,7 +31,7 @@ fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 /// The box from corner to corner.
-fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+pub(crate) fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
     let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
     let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
     run(Proofs::Prove, |cx| scx_make::block(&at, size, cx))
@@ -47,12 +47,36 @@ fn all(start: &Brep, tools: &[Brep], op: BooleanOp) -> Brep {
     })
 }
 
-fn less(b: &Brep, tools: &[Brep]) -> Brep {
+pub(crate) fn less(b: &Brep, tools: &[Brep]) -> Brep {
     all(b, tools, BooleanOp::Subtract)
 }
 
-fn with(b: &Brep, tools: &[Brep]) -> Brep {
+pub(crate) fn with(b: &Brep, tools: &[Brep]) -> Brep {
     all(b, tools, BooleanOp::Union)
+}
+
+/// `b` with its faces in the plane through `on` across the axis `z` cut by the plane through `at` across `n`.
+pub(crate) fn split(b: &Brep, (on, z): ([f64; 3], Vec3), (at, n): ([f64; 3], Vec3)) -> Brep {
+    let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
+    let flat = |f: &scx_brep::Face<'_>| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let (o, w) = (p.frame().origin(), p.frame().z().as_vec());
+        w.dot(z).abs() > 1. - 1e-9 && (o - point(on)).dot(z).abs() < 1e-9
+    };
+    let faces: Vec<FaceId> = b.faces().filter(flat).map(scx_brep::Face::id).collect();
+    let along = if n.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+    let tool = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(point(at), n, along).unwrap(),
+    ));
+    let made = run(Proofs::Prove, |cx| {
+        split_faces(b, &faces, &[Tool::Surface(&tool)], cx)
+    })
+    .unwrap()
+    .body;
+    assert!(made.faces().count() > b.faces().count(), "nothing was cut");
+    made
 }
 
 /// The block 40 x 30 x 60.
@@ -61,7 +85,7 @@ fn stock() -> Brep {
 }
 
 /// The plate 40 x 40 x 20.
-fn plate() -> Brep {
+pub(crate) fn plate() -> Brep {
     block([0.; 3], [40., 40., 20.])
 }
 
@@ -71,7 +95,7 @@ fn bossed() -> Brep {
 }
 
 /// The face at the height `z` whose material is under it and that reaches nearest the origin.
-fn top(b: &Brep, z: f64) -> FaceId {
+pub(crate) fn top(b: &Brep, z: f64) -> FaceId {
     let near = |f: scx_brep::Face<'_>| {
         f.uses()
             .map(|u| u.start().point().x + u.start().point().y)
@@ -109,7 +133,7 @@ fn holds(made: &Brep, volume: f64, what: &str, cx: &mut Cx<'_>) {
 }
 
 /// `asks` offset, and a face alone moved by the direct move too, under both proof modes.
-fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
+pub(crate) fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
     let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         run(proofs, |cx| {
@@ -125,7 +149,7 @@ fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
 }
 
 /// The top face at `z` moved up by `by`.
-fn moved(b: &Brep, z: f64, by: f64, volume: f64) {
+pub(crate) fn moved(b: &Brep, z: f64, by: f64, volume: f64) {
     builds(b, &[(top(b, z), by)], volume);
 }
 
@@ -470,7 +494,7 @@ fn names(said: Option<&OffsetError>, f: FaceId) {
 }
 
 /// Neither command builds the top face at `z` moved up by `by`, and both say why.
-fn refused(b: &Brep, z: f64, by: f64) {
+pub(crate) fn refused(b: &Brep, z: f64, by: f64) {
     let (f, by) = (top(b, z), mm(by));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let offset = run(proofs, |cx| {
