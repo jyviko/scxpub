@@ -197,6 +197,18 @@ pub struct Mass {
     pub owed: Option<Owed>,
 }
 
+/// One face's area and that area's first moment ([`face_area_moment`](crate::face_area_moment)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaMoment {
+    /// The area.
+    pub area: Estimate,
+    /// `∫ p dA` over the face, less the reference times the area.
+    pub first: Vec3,
+    /// The error estimate of `first`, per component. What [`Estimate::area_owed`] and
+    /// [`Estimate::gaps_proved`] say of the area's holds for it too.
+    pub first_error: Vec3,
+}
+
 /// The error estimates of a [`Mass`], field for field.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MassErrors {
