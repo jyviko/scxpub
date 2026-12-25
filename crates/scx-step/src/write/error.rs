@@ -7,6 +7,7 @@ use scx_brep::Entity;
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
+use scx_p21::protocol::Ap242Edition;
 
 use crate::pmi::{Item, On, Record};
 
@@ -143,6 +144,33 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// A datum target whose area or length is past the largest number, so that its validation
+    /// property (RP 4.1 §10.1.2) has no form. Not where no such properties are written.
+    TargetExtent,
+    /// The edition of AP242 asked for does not hold the record
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A reference to a datum whose own record was left out: to no datum, or to another, it
+    /// would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
+    /// A datum, or a size that establishes one, all of whose datum targets were left out:
+    /// without them the file would say that the whole feature is the datum.
+    NoTargetLeft {
+        /// The datum's letters.
+        letters: String,
+    },
 }
 
 impl PmiCause {
@@ -171,6 +199,11 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::TargetExtent => "step_pmi_target_extent",
+            Self::Edition { .. } => "step_pmi_edition",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
+            Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
         }
     }
 }
@@ -235,6 +268,22 @@ impl fmt::Display for PmiCause {
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
             }
+            Self::TargetExtent => {
+                f.write_str("the area or length of a datum target is not a finite number")
+            }
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
+            }
+            Self::NoTargetLeft { letters } => {
+                write!(
+                    f,
+                    "every datum target of the datum `{letters}` was left out"
+                )
+            }
         }
     }
 }
@@ -265,7 +314,8 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
-    /// A part's semantic PMI does not write; nothing of the file is written.
+    /// A part's semantic PMI does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
         /// The part.
         part: usize,
@@ -472,7 +522,12 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::TargetExtent
+            | Self::Edition { .. }
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. }
+            | Self::NoTargetLeft { .. } => Vec::new(),
         }
     }
 }

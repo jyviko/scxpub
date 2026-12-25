@@ -33,8 +33,8 @@ use std::sync::Arc;
 use scx_brep::op::Scratch;
 
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, UseGeom,
-    Vertex, VertexId,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, Use,
+    UseGeom, Vertex, VertexId,
 };
 use scx_curve::Curve;
 use scx_mass::{Sign, volume_sign};
@@ -464,6 +464,32 @@ fn sector(b: &Brep, edge: Edge<'_>, fin: Fin, side: FaceSide) -> usize {
     if after == side { i } else { (i + n - 1) % n }
 }
 
+/// Whether a use is a point in the file, not an edge: a collapsed edge's (a pole).
+fn point(u: Use<'_>) -> bool {
+    matches!(u.geom(), UseGeom::Point(_))
+        || matches!(u.edge().geometry().shape, EdgeShape::Collapsed)
+}
+
+/// The edges and vertices of `b` that [`body`] gives an entity where something names them: the
+/// edges in its faces' loops with their ends, and the vertex of a loop that is a point. Every
+/// face has one.
+pub(crate) fn writable(b: &Brep) -> Named {
+    let mut out = Named::default();
+    // perf: one pass over the loops of a body whose part has PMI, which writes it whole
+    for lp in b.faces().flat_map(Face::loops) {
+        let mut drawn = lp.uses().filter(|u| !point(*u)).peekable();
+        if drawn.peek().is_none() {
+            out.vertices
+                .extend(lp.uses().next().map(|u| u.edge().ends()[0]));
+        }
+        for edge in drawn.map(Use::edge) {
+            out.edges.insert(edge.id());
+            out.vertices.extend(edge.ends());
+        }
+    }
+    out
+}
+
 /// A face with the same shell on both sides: a sheet.
 pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
@@ -768,9 +794,7 @@ impl<'a> Item<'a> {
             let mut lone = None;
             for u in uses {
                 let edge = u.edge();
-                if matches!(u.geom(), UseGeom::Point(_))
-                    || matches!(edge.geometry().shape, EdgeShape::Collapsed)
-                {
+                if point(u) {
                     lone = lone.or_else(|| Some(edge.ends()[0]));
                     continue;
                 }

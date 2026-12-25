@@ -161557,3 +161557,33 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8527 as built (2026-12-25): a STEP export takes the lowest edition of AP242 that fits, or the one named (PR #439, #422)
+
+- `WriteOptions::edition` is `EditionChoice::LowestThatFits` (the default) or `Named` (`in_edition`), `scx-step` `write/edition.rs`,
+  maxwxyz. It sets the identifier in `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`. `Written::edition` is the one
+  taken, `Written::needing` what in the file edition 1 does not hold.
+- What a named edition does not hold is left out with what rests on it (`write/pmi/records.rs`), each in `Written::omitted` with its
+  cause; never the shape. The pin always writes edition 1 and has no such list.
+- No record needs a later edition yet, so with none named the file is byte for byte the one written before. The first to need one are
+  persistent identifiers and composite layers (edition 4): they report it to `Needs`.
+- A PMI record no edition can hold still refuses the file: leaving it out and listing it, the list before writing and the strict option
+  are PR #446's.
+- The 169 entities the writer uses were compared again with the published long forms of editions 1 to 3 (not 4): all there, the
+  same attributes but for the two widened types research 100 names.
+- The validation property of one tolerance or size stays in edition 1, though that schema's `characterized_definition` takes neither:
+  research 100, "The editions of AP242".
+- Tests: `scx-step` `tests/write/edition.rs`, `src/write/edition/tests.rs`.
+
+## PF8546 as built (2026-12-25): PMI that cannot be written is left out of a STEP export and listed (PR #446, #422)
+
+- `WriteOptions::unwritable` (`scx-step` `write.rs`, maxwxyz): `OnUnwritable::LeaveOut`, the default, or `Refuse`
+  (`refusing_unwritable`), which refuses the file for the first such record as before, also where only the named edition does not hold it.
+- `Written::omitted` has each record left out with its cause (`Omitted::Pmi`), each set of datum targets that got smaller (`TargetSet`)
+  and that none of a part's PMI is in the file (`WholePmi`). `plan` gives the same list and the edition without a file, at nearly the
+  cost of a write.
+- `write/pmi/check.rs` decides before the first instance; a record that does not write asks for no edition.
+- A tolerance at maximum or least material stays where only its feature's size was left out, and a position tolerance where only a basic
+  distance was: the records do not name each other, and either is written with no such size given at all. The list names the size.
+- A caller that hands on only the file has to ask for `Refuse`.
+- Tests: `scx-step` `tests/write/left_out.rs`, `src/write/edition/tests.rs`. Research 100, "Records left out".

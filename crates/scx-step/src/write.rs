@@ -28,9 +28,21 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
+//!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
+//!   ([`Written::omitted`]), with one exception, the validation properties of single records
+//!   ([`EditionChoice`]). [`Written::edition`] says which it is and [`Written::needing`] what
+//!   needed it. It changes the schema's identifier and the protocol's year alone.
+//!
+//! - **What cannot be written.** A PMI record that does not write is left out and listed in
+//!   [`Written::omitted`] with its cause, with everything that goes because of it, or, where the
+//!   caller asks for [`OnUnwritable::Refuse`], refuses the file. [`plan`] gives that list and the
+//!   edition before anything is written. A fault in the shape always refuses.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
+mod edition;
 mod error;
 pub mod geometry;
 mod pmi;
@@ -49,16 +61,19 @@ use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::Placement;
 use scx_p21::part42::write as p42;
+use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{On, Pmi};
 
+pub use edition::{EditionChoice, Element, Need};
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 
+use edition::Needs;
 use topology::Fault;
 
 /// The deepest assembly written: a tree with more levels is refused as recursive.
@@ -76,6 +91,25 @@ pub enum ContextUncertainty {
     Loosest,
 }
 
+/// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
+/// requirement (a dimension of 0), one the writer has no form for, or one the edition named
+/// for the file does not hold. A fault in a body refuses the file in either case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OnUnwritable {
+    /// Write the file without it, and list every such record in [`Written::omitted`]. What
+    /// rests on a record left out goes with it, listed with a cause of its own
+    /// ([`PmiCause::DatumLeftOut`], [`PmiCause::DatumTargetLeftOut`]), and the counts the file
+    /// states are of what is in it. The file is the one the part gives without these records.
+    ///
+    /// The list has to reach whoever asked for the file: a caller that can hand on nothing but
+    /// the file asks for [`Refuse`](Self::Refuse).
+    #[default]
+    LeaveOut,
+    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]).
+    Refuse,
+}
+
 /// What the caller decides about a write. Every field starts at the default of the file the
 /// kernel stands behind.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,10 +119,16 @@ pub struct WriteOptions {
     pub file_name: FileName,
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
+    /// The edition of AP242 the file is written in: by default the lowest that holds everything
+    /// that is written, but for the exception [`EditionChoice`] names.
+    pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
     /// The accuracy the validation properties are measured at; `None` writes none.
     pub validation: Option<RelAccuracy>,
+    /// What a PMI record that does not write does: is left out of the file and listed, by
+    /// default, or refuses it.
+    pub unwritable: OnUnwritable,
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
@@ -112,8 +152,10 @@ impl Default for WriteOptions {
         Self {
             file_name: FileName::default(),
             description: Vec::new(),
+            edition: EditionChoice::default(),
             uncertainty: ContextUncertainty::default(),
             validation: RelAccuracy::new(1e-6).ok(),
+            unwritable: OnUnwritable::default(),
             face_names: Vec::new(),
         }
     }
@@ -127,10 +169,26 @@ impl WriteOptions {
         self
     }
 
+    /// These options with the file in `edition` of AP242, without what that one does not hold
+    /// ([`EditionChoice::Named`]).
+    #[must_use]
+    pub fn in_edition(mut self, edition: Ap242Edition) -> Self {
+        self.edition = EditionChoice::Named(edition);
+        self
+    }
+
     /// These options with the context stating `uncertainty`.
     #[must_use]
     pub fn stating(mut self, uncertainty: ContextUncertainty) -> Self {
         self.uncertainty = uncertainty;
+        self
+    }
+
+    /// These options with the file refused where a PMI record does not write: nothing is left
+    /// out of it.
+    #[must_use]
+    pub fn refusing_unwritable(mut self) -> Self {
+        self.unwritable = OnUnwritable::Refuse;
         self
     }
 
@@ -238,8 +296,8 @@ pub struct Part<'a> {
     /// Its placed children.
     pub children: Vec<Child<'a>>,
     /// Its semantic PMI ([`crate::pmi`]) on its bodies' items, written after its
-    /// representations. A record that does not write refuses the whole file
-    /// ([`WriteError::Pmi`]); the empty default writes nothing.
+    /// representations. A record that does not write is left out and listed, or refuses the
+    /// whole file ([`WriteOptions::unwritable`]); the empty default writes nothing.
     pub pmi: Pmi<On>,
 }
 
@@ -274,6 +332,11 @@ pub struct Written {
     /// What in the file is not certified; empty for a certified body, whose file has no
     /// `not certified` line.
     provenance: Provenance,
+    /// The edition of AP242 the file is in.
+    pub edition: Ap242Edition,
+    /// What the file holds that edition 1 does not, each with the first edition that does: what
+    /// [`edition`](Self::edition) was taken for where the options named none.
+    pub needing: Vec<Need>,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
     /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order.
@@ -289,7 +352,10 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// The parts whose validation properties are not written, and why.
+    /// What is not in the file, each with the index of its part and why. For a part, that none
+    /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
+    /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
+    /// targets that got smaller, and its validation properties.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -310,10 +376,46 @@ impl Written {
     }
 }
 
-/// Why a part's validation properties are not written.
+/// What [`write`] takes and leaves out ([`plan`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Plan {
+    /// The edition of AP242 the file will be in ([`Written::edition`]).
+    pub edition: Ap242Edition,
+    /// What it will hold that edition 1 does not ([`Written::needing`]).
+    pub needing: Vec<Need>,
+    /// What will not be in it, and why ([`Written::omitted`]).
+    pub omitted: Vec<(usize, Omitted)>,
+}
+
+/// What of a part is not in the file, and why.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Omitted {
+    /// A PMI record that does not write, one the edition named for the file does not hold
+    /// ([`EditionChoice::Named`]), or one that would mean something else without another left
+    /// out ([`OnUnwritable::LeaveOut`]).
+    Pmi {
+        /// The record, by its index in the part's own list.
+        record: crate::pmi::Record,
+        /// Why.
+        cause: PmiCause,
+    },
+    /// Datum targets of one datum, each an [`Omitted::Pmi`] of its own: the file has fewer than
+    /// were given. With none written the datum is left out too.
+    TargetSet {
+        /// The datum's letters.
+        datum: String,
+        /// How many targets it was given.
+        given: usize,
+        /// How many of them are in the file.
+        written: usize,
+    },
+    /// All of the part's PMI: each of its records is an [`Omitted::Pmi`] of its own.
+    WholePmi {
+        /// How many records it was given.
+        records: usize,
+    },
     /// The mass integrals failed.
     Mass(MassError),
     /// They ran, and their error estimates are past the accuracy asked, or are no bounds
@@ -579,14 +681,74 @@ fn loosest(b: &Brep) -> f64 {
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), or an instance the exchange structure refuses.
-#[allow(clippy::too_many_lines)]
+/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, or, only
+/// with [`OnUnwritable::Refuse`], a PMI record that does not write.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
+    write_with(parts, root, opts, &pmi::first, cx)
+}
+
+/// [`write`], with `first` saying which edition a PMI record needs.
+fn write_with(
+    parts: &[Part<'_>],
+    root: usize,
+    opts: &WriteOptions,
+    first: pmi::First<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Written, WriteError> {
+    let (mut out, w) = instances(parts, root, opts, first, cx)?;
+    // A body not certified says so in the file, after the caller's own lines (research 105
+    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
+    let mut lines = opts.description.clone();
+    lines.extend(out.provenance.lines());
+    let description = FileDescription {
+        description: lines,
+        implementation_level: "2;1".to_owned(),
+    };
+    let schema = edition::schema(out.edition);
+    let header = Header::new(&description, &opts.file_name, &[schema]);
+    out.file.exchange = Exchange::new(header, w.finish(None));
+    out.file.text = scx_p21::write(&out.file.exchange)?;
+    Ok(out)
+}
+
+/// What [`write`] with the same input and options takes and leaves out, and no file: for a
+/// caller to show before anything is saved.
+///
+/// It is the write but for the header and the text, which cannot fail, so the answers are the
+/// same, and the validation properties are measured for them too.
+///
+/// # Errors
+///
+/// As [`write`].
+pub fn plan(
+    parts: &[Part<'_>],
+    root: usize,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    let out = instances(parts, root, opts, &pmi::first, cx)?.0;
+    Ok(Plan {
+        edition: out.edition,
+        needing: out.needing,
+        omitted: out.omitted,
+    })
+}
+
+/// Every instance of the file [`write`] gives, and what it says of them: all but the file.
+/// `first` says which edition a PMI record needs.
+#[allow(clippy::too_many_lines)]
+fn instances(
+    parts: &[Part<'_>],
+    root: usize,
+    opts: &WriteOptions,
+    first: pmi::First<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(Written, Writer), WriteError> {
     if root >= parts.len() {
         return Err(WriteError::Nothing);
     }
@@ -622,6 +784,33 @@ pub fn write(
             }
         }
     }
+    // The records and the edition before the first instance: the second states the protocol's
+    // year. A record that does not write is out first, so that it asks for no edition.
+    let refused = |part: usize, held: &pmi::Held<'_>| match held.left.first() {
+        Some((record, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Pmi {
+            part,
+            record: *record,
+            cause: cause.clone(),
+        }),
+        _ => Ok(()),
+    };
+    let mut needs = Needs::default();
+    let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
+    for &pi in &order {
+        if let Some(p) = parts.get(pi) {
+            let checked = pmi::check(&p.bodies, &p.pmi, opts.validation.is_some());
+            refused(pi, &checked)?;
+            pmi::needs(pi, &p.pmi, &checked.records, first, &mut needs);
+            held.insert(pi, checked);
+        }
+    }
+    let taken = needs.take(opts.edition);
+    for (&pi, held) in &mut held {
+        if let Some(p) = parts.get(pi) {
+            held.within(&p.pmi, first, &taken);
+            refused(pi, held)?;
+        }
+    }
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {
         ContextUncertainty::Resolution => zone,
@@ -647,7 +836,7 @@ pub fn write(
         vec![
             s("international standard"),
             s("ap242_managed_model_based_3d_engineering"),
-            Param::Int(2014),
+            Param::Int(edition::year(taken.edition)),
             r(app),
         ],
     ))?;
@@ -684,6 +873,8 @@ pub fn write(
             text: String::new(),
         },
         provenance: Provenance::default(),
+        edition: taken.edition,
+        needing: Vec::new(),
         uncertainty,
         faces: vec![Vec::new(); n],
         edges: vec![Vec::new(); n],
@@ -700,7 +891,10 @@ pub fn write(
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
     for &pi in &order {
-        let Some(p) = parts.get(pi) else { continue };
+        let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) else {
+            continue;
+        };
+        let records = &held.records;
         let name = product_name(p);
         let prod = w.add_distinct(Instance::simple(
             "PRODUCT",
@@ -748,7 +942,7 @@ pub fn write(
                     .get(&(pi, bi, f))
                     .map_or_else(String::new, |n| (*n).to_owned())
             };
-            let named = pmi::named(&p.pmi, bi);
+            let named = pmi::named(records, bi);
             let written = topology::body(
                 &mut w,
                 b.body,
@@ -896,8 +1090,9 @@ pub fn write(
                 material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
             }
         }
-        if !p.pmi.is_empty() {
-            let part_pmi = &p.pmi;
+        out.omitted
+            .extend(held.omitted(&p.pmi).into_iter().map(|o| (pi, o)));
+        if !records.is_empty() {
             let (faces, edges, vertices) = (
                 out.faces.get(pi).map_or(&[][..], Vec::as_slice),
                 out.edges.get(pi).map_or(&[][..], Vec::as_slice),
@@ -934,7 +1129,7 @@ pub fn write(
                 budget: &mut budget,
                 stop: cx.stop,
             });
-            let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
+            let done = pmi::write(&mut w, &anchors, records, measure)?;
             out.pmi_owed = out.pmi_owed.or(done.owed);
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
@@ -1041,19 +1236,12 @@ pub fn write(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
-    // A body not certified says so in the file, after the caller's own lines (research 105
-    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
-    let mut lines = opts.description.clone();
-    lines.extend(out.provenance.lines());
-    let description = FileDescription {
-        description: lines,
-        implementation_level: "2;1".to_owned(),
-    };
-    let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
-    let header = Header::new(&description, &opts.file_name, &[schema.to_owned()]);
-    out.file.exchange = Exchange::new(header, w.finish(None));
-    out.file.text = scx_p21::write(&out.file.exchange)?;
-    Ok(out)
+    out.needing = taken.needing(|element| match element {
+        Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
+            *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
+        }),
+    });
+    Ok((out, w))
 }
 
 /// Writes one part of `bodies`, named `name`, with no part number and no revision ([`write`]
