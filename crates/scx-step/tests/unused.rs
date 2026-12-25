@@ -313,6 +313,16 @@ fn what_a_read_body_carries_is_used() {
         );
     }
 
+    // A face that is used does not hide the plane on it from the construction geometry.
+    let both = format!(
+        "#9001=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});
+#9002=SHAPE_REPRESENTATION('',(#{face}),#{context});"
+    );
+    assert_eq!(
+        groups(&report(&with(&plain, &both))),
+        [("construction geometry", 1, plane)]
+    );
+
     // A second body, which no representation lists, is not read: its surface, listed by itself,
     // counts with it.
     let loose = format!(
@@ -532,6 +542,16 @@ fn a_listed_curve_counts_with_what_holds_it() {
             format!("{chain}\n{}", set(34, 33)),
             ("curves", 1, 34),
         ),
+        // The curve a curve on a surface is in the surface's parameters.
+        (
+            "#30,#33",
+            format!(
+                "{line}\n#31=PLANE('',#18);
+#32=DEFINITIONAL_REPRESENTATION('',(#30),#14);
+#33=PCURVE('',#31,#32);"
+            ),
+            ("curves", 1, 33),
+        ),
         // A construction sketch of it.
         (
             "#18,#30",
@@ -547,6 +567,337 @@ fn a_listed_curve_counts_with_what_holds_it() {
             [group],
             "{records}"
         );
+    }
+}
+
+/// Geometry and topology hold whatever they refer to (ISO 10303-42), link by link: each item
+/// #40 reaches the others its construction geometry lists beside it only through the records
+/// written with it, and all of them are one.
+#[test]
+fn a_listed_item_holds_all_it_is_made_of() {
+    // A point, a direction, a curve and a surface to be held, a vertex and an edge to hold by.
+    const PARTS: &str = "#19=CARTESIAN_POINT('',(4.,5.,6.));
+#30=CARTESIAN_POINT('',(1.,2.,3.));
+#31=DIRECTION('',(0.,0.,1.));
+#32=POLYLINE('',(#15,#16));
+#33=PLANE('',#18);
+#34=VERTEX_POINT('',#30);
+#35=EDGE_CURVE('',#34,#34,#32,.T.);";
+    for (listed, records) in [
+        // Edges, their vertices and the points these stand on.
+        ("#30,#32", "#40=EDGE_CURVE('',#34,#34,#32,.T.);"),
+        ("#30", "#40=EDGE('',#34,#34);"),
+        ("#30,#32", "#40=ORIENTED_EDGE('',*,*,#35,.F.);"),
+        ("#30,#32", "#40=SEAM_EDGE('',*,*,#35,.F.,$);"),
+        ("#30,#32", "#40=SUBEDGE('',#34,#34,#35);"),
+        (
+            "#32",
+            "#40=EDGE('',#41,#41);
+#41=VERTEX_POINT('',#42);
+#42=POINT_ON_CURVE('',#32,0.);",
+        ),
+        (
+            "#33",
+            "#40=EDGE('',#41,#41);
+#41=VERTEX_POINT('',#42);
+#42=POINT_ON_SURFACE('',#33,0.,0.);",
+        ),
+        (
+            "#17,#30,#31",
+            "#40=EDGE('',#41,#41);
+#41=VERTEX_POINT('',#42);
+#42=POINT_REPLICA('',#17,#43);
+#43=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',#31,$,#30,1.,$);",
+        ),
+        (
+            "#32,#33",
+            "#40=EDGE('',#41,#41);
+#41=VERTEX_POINT('',#42);
+#42=DEGENERATE_PCURVE('',#33,#43);
+#43=DEFINITIONAL_REPRESENTATION('',(#32),#14);",
+        ),
+        (
+            "#30,#32,#33",
+            "#40=EDGE('',#41,#41);
+#41=VERTEX_POINT('',#42);
+#42=EVALUATED_DEGENERATE_PCURVE('',#33,#43,#30);
+#43=DEFINITIONAL_REPRESENTATION('',(#32),#14);",
+        ),
+        // Paths, loops and sets of edges.
+        ("#30,#32", "#40=PATH('',(#35));"),
+        ("#30,#32", "#40=OPEN_PATH('',(#35));"),
+        (
+            "#30,#32",
+            "#40=ORIENTED_PATH('',*,#41,.T.);\n#41=PATH('',(#35));",
+        ),
+        ("#30,#32", "#40=EDGE_LOOP('',(#35));"),
+        ("#30,#32", "#40=CONNECTED_EDGE_SET('',(#35));"),
+        ("#30", "#40=VERTEX_LOOP('',#34);"),
+        ("#30", "#40=POLY_LOOP('',(#30,#15,#16));"),
+        // Faces, their bounds and shells.
+        (
+            "#30,#32,#33",
+            "#40=ADVANCED_FACE('',(#41),#33,.T.);
+#41=FACE_OUTER_BOUND('',#42,.T.);
+#42=EDGE_LOOP('',(#35));",
+        ),
+        (
+            "#30,#33",
+            "#40=FACE_SURFACE('',(#41),#33,.T.);
+#41=FACE_BOUND('',#42,.T.);
+#42=VERTEX_LOOP('',#34);",
+        ),
+        (
+            "#30",
+            "#40=FACE('',(#41));
+#41=FACE_BOUND('',#42,.T.);
+#42=POLY_LOOP('',(#30,#15,#16));",
+        ),
+        (
+            "#33",
+            "#40=ORIENTED_FACE('',*,#41,.T.);\n#41=FACE_SURFACE('',(),#33,.T.);",
+        ),
+        (
+            "#33",
+            "#40=OPEN_SHELL('',(#41));\n#41=FACE_SURFACE('',(),#33,.T.);",
+        ),
+        (
+            "#33",
+            "#40=CLOSED_SHELL('',(#41));\n#41=FACE_SURFACE('',(),#33,.T.);",
+        ),
+        (
+            "#33",
+            "#40=CONNECTED_FACE_SET('',(#41));\n#41=FACE_SURFACE('',(),#33,.T.);",
+        ),
+        (
+            "#33",
+            "#40=ORIENTED_OPEN_SHELL('',*,#41,.T.);
+#41=OPEN_SHELL('',(#42));
+#42=FACE_SURFACE('',(),#33,.T.);",
+        ),
+        (
+            "#33",
+            "#40=ORIENTED_CLOSED_SHELL('',*,#41,.T.);
+#41=CLOSED_SHELL('',(#42));
+#42=FACE_SURFACE('',(),#33,.T.);",
+        ),
+        // Curves, their directions, placements, segments and trims.
+        ("#30,#31", "#40=LINE('',#30,#41);\n#41=VECTOR('',#31,1.);"),
+        (
+            "#30,#31",
+            "#40=CIRCLE('',#41,1.);\n#41=AXIS2_PLACEMENT_2D('',#30,#31);",
+        ),
+        (
+            "#30,#31",
+            "#40=ELLIPSE('',#41,2.,1.);\n#41=AXIS2_PLACEMENT_3D('',#30,#31,$);",
+        ),
+        (
+            "#30",
+            "#40=B_SPLINE_CURVE_WITH_KNOTS('',1,(#30,#15),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);",
+        ),
+        (
+            "#30,#32",
+            "#40=TRIMMED_CURVE('',#32,(#30,PARAMETER_VALUE(0.)),(#16),.T.,.CARTESIAN.);",
+        ),
+        (
+            "#32",
+            "#40=COMPOSITE_CURVE('',(#41),.F.);
+#41=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#32);",
+        ),
+        (
+            "#32",
+            "#40=COMPOSITE_CURVE('',(#41),.F.);
+#41=REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#32,1.);",
+        ),
+        ("#31,#32", "#40=OFFSET_CURVE_3D('',#32,1.,.F.,#31);"),
+        (
+            "#30,#32",
+            "#40=CURVE_REPLICA('',#32,#41);
+#41=CARTESIAN_TRANSFORMATION_OPERATOR_2D('','',$,$,#30,1.);",
+        ),
+        (
+            "#30,#31,#32,#33",
+            "#40=SURFACE_CURVE('',#41,(#42),.CURVE_3D.);
+#41=LINE('',#30,#43);
+#42=PCURVE('',#33,#44);
+#43=VECTOR('',#31,1.);
+#44=DEFINITIONAL_REPRESENTATION('',(#32),#14);",
+        ),
+        // Surfaces, their placements, axes, boundaries and patches.
+        (
+            "#30,#31",
+            "#40=PLANE('',#41);\n#41=AXIS2_PLACEMENT_3D('',#30,#31,$);",
+        ),
+        (
+            "#30,#31",
+            "#40=CYLINDRICAL_SURFACE('',#41,1.);\n#41=AXIS2_PLACEMENT_3D('',#30,$,#31);",
+        ),
+        (
+            "#31,#32",
+            "#40=SURFACE_OF_LINEAR_EXTRUSION('',#32,#41);\n#41=VECTOR('',#31,1.);",
+        ),
+        (
+            "#30,#31,#32",
+            "#40=SURFACE_OF_REVOLUTION('',#32,#41);\n#41=AXIS1_PLACEMENT('',#30,#31);",
+        ),
+        ("#33", "#40=OFFSET_SURFACE('',#33,1.,.F.);"),
+        (
+            "#33",
+            "#40=RECTANGULAR_TRIMMED_SURFACE('',#33,0.,1.,0.,1.,.T.,.T.);",
+        ),
+        (
+            "#33",
+            "#40=RECTANGULAR_COMPOSITE_SURFACE('',((#41)));
+#41=SURFACE_PATCH(#33,.CONTINUOUS.,.CONTINUOUS.,.T.,.T.);",
+        ),
+        (
+            "#32,#33",
+            "#40=CURVE_BOUNDED_SURFACE('',#33,(#41),.F.);
+#41=OUTER_BOUNDARY_CURVE('',(#42),.F.);
+#42=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#32);",
+        ),
+        (
+            "#30,#31,#33",
+            "#40=SURFACE_REPLICA('',#33,#41);
+#41=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM('','',$,$,#30,1.,#31,2.,3.);",
+        ),
+        // A mapped item, its origin and its target.
+        (
+            "#30,#31,#32",
+            "#40=MAPPED_ITEM('',#41,#44);
+#41=REPRESENTATION_MAP(#42,#43);
+#42=PLACEMENT('',#30);
+#43=SHAPE_REPRESENTATION('',(#32),#14);
+#44=CARTESIAN_TRANSFORMATION_OPERATOR('','',#31,$,#15,1.);",
+        ),
+    ] {
+        let group = |listed: &str| {
+            let records = format!(
+                "{PARTS}\n{records}\n#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',({listed}),#14);"
+            );
+            let got = report(&part("#18", &records));
+            let [(what, count, first)] = groups(&got)[..] else {
+                panic!("{records}");
+            };
+            assert_eq!(what, "construction geometry", "{records}");
+            (count, first)
+        };
+        assert_eq!(
+            group(&format!("#40,{listed}")),
+            (1, 40),
+            "{listed} of {records}"
+        );
+        // A point that is not its own is one beside it.
+        assert_eq!(group(&format!("#40,#19,{listed}")), (2, 19), "{records}");
+    }
+}
+
+/// The frame of a view and of a symbol are theirs, down to the points.
+#[test]
+fn a_view_and_a_symbol_hold_their_frames() {
+    for (group, records) in [
+        (
+            "saved views",
+            "#40=CAMERA_MODEL_D3('',#18,#41);
+#41=VIEW_VOLUME(.PARALLEL.,#30,1.,1.,.F.,2.,.F.,.F.,#42);
+#42=PLANAR_BOX('',1.,1.,#43);
+#43=AXIS2_PLACEMENT_3D('',#31,$,$);",
+        ),
+        (
+            "drawn annotations",
+            "#40=DEFINED_SYMBOL('',#41,#42);
+#41=PRE_DEFINED_SYMBOL('arrow');
+#42=SYMBOL_TARGET('',#43,1.,1.);
+#43=AXIS2_PLACEMENT_3D('',#30,#31,$);",
+        ),
+    ] {
+        let records = format!(
+            "#30=CARTESIAN_POINT('',(1.,2.,3.));
+#31=CARTESIAN_POINT('',(4.,5.,6.));
+{records}
+#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30,#31),#14);"
+        );
+        let got = report(&part("#18", &records));
+        assert_eq!(groups(&got), [(group, 1, 40)]);
+    }
+}
+
+/// A tessellated face does not hold the exact one it stands for, only its own kind and its
+/// coordinates, and one placed anew its placement.
+#[test]
+fn a_tessellated_item_does_not_hide_the_exact_one() {
+    let records = "#30=PLANE('',#18);
+#40=TESSELLATED_SHELL('',(#41),$);
+#41=TRIANGULATED_FACE('',#42,3,((0.,0.,1.)),#30,(),((1,2,3)));
+#42=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));";
+    assert_eq!(
+        groups(&report(&part("#18,#30", records))),
+        [("surfaces", 1, 30), ("tessellated shapes", 1, 40)]
+    );
+    // The coordinates, listed by themselves too, are the face's.
+    let listed = format!("{records}\n#50=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#42),#14);");
+    assert_eq!(
+        groups(&report(&part("#18,#30", &listed))),
+        [("surfaces", 1, 30), ("tessellated shapes", 1, 40)]
+    );
+    let placed = "#30=CARTESIAN_POINT('',(1.,2.,3.));
+#31=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#30),#14);
+#40=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#41)REPRESENTATION_ITEM('')TESSELLATED_GEOMETRIC_SET(())TESSELLATED_ITEM());
+#41=AXIS2_PLACEMENT_3D('',#30,$,$);";
+    assert_eq!(
+        groups(&report(&part("#18,#40", placed))),
+        [("tessellated shapes", 1, 40)]
+    );
+}
+
+/// What stands in a representation that is only there to be placed counts with the item that
+/// places it. One a product or another representation has as well is a shape of its own, and
+/// what it lists counts for itself.
+#[test]
+fn what_a_mapped_item_places_counts_with_it() {
+    let mapped = |source: &str| {
+        format!(
+            "#30=POLYLINE('',(#15,#16));
+#31={source}('',(#18,#30),#14);
+#32=REPRESENTATION_MAP(#18,#31);
+#33=MAPPED_ITEM('',#32,#18);
+#34=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#33),#14);"
+        )
+    };
+    let shape = mapped("SHAPE_REPRESENTATION");
+    let sketch = mapped("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
+    let one = ("construction geometry", 1, 33);
+    // Mapped again: the polyline by the map #32, that by #36.
+    let twice = shape.replace("(#33)", "(#37)")
+        + "\n#35=SHAPE_REPRESENTATION('',(#33),#14);
+#36=REPRESENTATION_MAP(#18,#35);
+#37=MAPPED_ITEM('',#36,#18);";
+    // A representation that places itself.
+    let ring = shape.replace("(#18,#30)", "(#18,#30,#33)");
+    for (records, group) in [
+        (&shape, one),
+        (&sketch, one),
+        (&twice, ("construction geometry", 1, 37)),
+        (&ring, one),
+    ] {
+        let got = report(&part("#18", records));
+        assert_eq!(groups(&got), [group], "{records}");
+    }
+
+    // Placed by the part itself: no unused item holds the polyline.
+    let (records, _) = shape.rsplit_once('\n').unwrap();
+    let placed = report(&part("#18,#33", records));
+    assert_eq!(groups(&placed), [("curves", 1, 30)]);
+
+    for link in [
+        "#35=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#31);",
+        "#35=(REPRESENTATION_RELATIONSHIP('','',#31,#20)SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#35=SHAPE_DEFINITION_REPRESENTATION(#8,#31);",
+    ] {
+        let own = report(&part("#18", &format!("{shape}\n{link}")));
+        assert_eq!(groups(&own), [one, ("curves", 1, 30)], "{link}");
+        let own = report(&part("#18", &format!("{sketch}\n{link}")));
+        assert_eq!(groups(&own), [("construction geometry", 2, 30)], "{link}");
     }
 }
 
@@ -641,21 +992,68 @@ fn construction_geometry_is_a_group_of_its_own() {
     );
 }
 
-/// A document that stands for a product (a dimensioning standard) is read as that product;
-/// another one is not used.
+/// The document of the dimensioning standard a part follows is read (`Pmi::standard`), of
+/// whatever kind the document is.
 #[test]
-fn a_document_that_is_a_product_is_used() {
-    let records = "#30=DOCUMENT_TYPE('configuration controlled document');
-#31=DOCUMENT('ISO 16792','','',#30);
+fn the_document_of_a_standard_is_used() {
+    for document in [
+        "DOCUMENT('ISO 1101','','',#30)",
+        "DOCUMENT_FILE('ISO 1101','','',#30,'',$)",
+        "DOCUMENT_WITH_CLASS('ISO 1101','','',#30,'')",
+        "(CHARACTERIZED_OBJECT('','')DOCUMENT('ISO 1101','','',#30)DOCUMENT_FILE())",
+    ] {
+        let records = STANDARD.replace("DOCUMENT('ISO 1101','','',#30)", document);
+        assert!(records.contains(document));
+        assert_eq!(groups(&report(&part("#18", &records))), [], "{document}");
+    }
+}
+
+/// A part's dimensioning standard as RP 4.1 §4 has it: the document #31 of the product #33,
+/// applied to the context #35 of the product definition #7.
+const STANDARD: &str = "#30=DOCUMENT_TYPE('configuration controlled document');
+#31=DOCUMENT('ISO 1101','','',#30);
 #32=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#31,#33);
-#33=PRODUCT('ISO 16792','ISO 16792','',(#3));
-#34=DOCUMENT_TYPE('');
-#35=DOCUMENT_FILE('drawing.pdf','','',#34,'',$);
-#36=APPLIED_DOCUMENT_REFERENCE(#35,'',(#7));";
-    assert_eq!(
-        groups(&report(&part("#18", records))),
-        [("documents", 1, 35)]
+#33=PRODUCT('ISO 1101','','',(#3));
+#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));
+#35=PRODUCT_DEFINITION_CONTEXT('',#1,'');
+#36=PRODUCT_DEFINITION_CONTEXT_ROLE('additional context',$);
+#37=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#7,#35,#36);";
+
+/// A document no standard is read from is not used: one of no product, of a product that is no
+/// standard the read knows, applied to something else or to nothing, or of a context no product
+/// definition has. Nor is a second standard of one part, as the read takes the first.
+#[test]
+fn a_document_no_standard_is_read_from_is_reported() {
+    for (from, to) in [
+        (
+            "#32=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#31,#33);",
+            "",
+        ),
+        ("PRODUCT('ISO 1101'", "PRODUCT('ISO 16792'"),
+        ("(#31,'',(#35))", "(#31,'',(#7))"),
+        ("#34=APPLIED_DOCUMENT_REFERENCE(#31,'',(#35));", ""),
+        (
+            "#37=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#7,#35,#36);",
+            "",
+        ),
+    ] {
+        let records = STANDARD.replace(from, to);
+        assert_ne!(records, STANDARD);
+        assert_eq!(
+            groups(&report(&part("#18", &records))),
+            [("documents", 1, 31)],
+            "{from}"
+        );
+    }
+    let two = format!(
+        "{STANDARD}
+#38=DOCUMENT('ASME Y14.5-2009','','',#30);
+#39=DOCUMENT_PRODUCT_EQUIVALENCE('equivalence','',#38,#40);
+#40=PRODUCT_DEFINITION_FORMATION('ASME Y14.5-2009','',#41);
+#41=PRODUCT('ASME Y14.5','','',(#3));
+#42=APPLIED_DOCUMENT_REFERENCE(#38,'',(#35));"
     );
+    assert_eq!(groups(&report(&part("#18", &two))), [("documents", 1, 38)]);
 }
 
 /// A body no product's representation lists is not read, and the import says so.

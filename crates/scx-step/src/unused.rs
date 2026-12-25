@@ -16,7 +16,7 @@
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
-//! document that stands for a product is read as that product.
+//! document is used where the PMI read takes a part's dimensioning standard from it.
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
@@ -35,6 +35,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
+use crate::pmi::standard_documents;
 use crate::report::ImportWarning;
 use crate::tessellated;
 use kinds::{GROUPS, KNOWN, LINKS};
@@ -124,20 +125,44 @@ const SURFACES: [&str; 31] = [
 /// The one shape representation of [`KNOWN`] that lists curves and does not end as the others.
 const WIREFRAME_2D: &str = "GEOMETRICALLY_BOUNDED_2D_WIREFRAME_REPRESENTATION";
 
-/// The records that only place others or join them to one curve, edge set, face or surface:
-/// what holds one holds what stands in it, as with [`CURVES`] and [`SURFACES`].
-const THROUGH: [&str; 11] = [
+/// The other kinds of [`KNOWN`] that geometry and topology are made of (ISO 10303-42) and that
+/// refer to more of it, those that place it, and the frames of views and symbols: what holds
+/// one holds what stands in it, as with [`CURVES`] and [`SURFACES`]. None leads out of the
+/// geometry. A point and a direction refer to nothing.
+const THROUGH: [&str; 33] = [
+    "AXIS1_PLACEMENT",
+    "AXIS2_PLACEMENT_2D",
+    "AXIS2_PLACEMENT_3D",
+    "CARTESIAN_TRANSFORMATION_OPERATOR",
+    "CARTESIAN_TRANSFORMATION_OPERATOR_2D",
+    "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
+    "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM",
     "COMPOSITE_CURVE_SEGMENT",
     "CONNECTED_EDGE_SET",
     "CONNECTED_FACE_SET",
+    "DEFINITIONAL_REPRESENTATION",
+    "DEGENERATE_PCURVE",
+    "EVALUATED_DEGENERATE_PCURVE",
     "FACE_BOUND",
     "FACE_OUTER_BOUND",
     "LOOP",
     "MAPPED_ITEM",
+    "PLACEMENT",
+    "PLANAR_BOX",
+    "POINT_ON_CURVE",
+    "POINT_ON_SURFACE",
+    "POINT_REPLICA",
+    "POLY_LOOP",
     "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT",
     "REPRESENTATION_MAP",
     "SURFACE_PATCH",
     "SYMBOL_REPRESENTATION_MAP",
+    "SYMBOL_TARGET",
+    "VECTOR",
+    "VERTEX",
+    "VERTEX_LOOP",
+    "VERTEX_POINT",
+    "VIEW_VOLUME",
 ];
 
 /// The group of an unused record: a named one, or its kind's own name.
@@ -172,16 +197,18 @@ impl<'a> Group<'a> {
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarning> {
     let kinds = Kinds::new(ex);
+    let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
-        if let Some(group) = kinds.group(id, e, taken) {
+        // Left out before the outermost are looked for: a record that is not reported must not
+        // hide one that is. Construction geometry a body is made of too is not read as
+        // construction geometry.
+        if let Some(group) = kinds.group(id, e, taken)
+            && (group == Group::Construction || !used.contains(&id))
+        {
             unused.push((id, group));
         }
     }
-    let used = kinds.used(taken);
-    // Before the outermost are looked for: a record that is not reported must not hide one that
-    // is. Construction geometry a body is made of too is not read as construction geometry.
-    unused.retain(|(id, group)| *group == Group::Construction || !used.contains(id));
     let held = kinds.held(&unused, &used);
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
@@ -223,8 +250,11 @@ struct Kinds<'a> {
     table: HashMap<&'static str, Option<usize>, FixedState>,
     /// The records whose place says what they are.
     placed: BTreeMap<u64, Group<'a>>,
-    /// The documents that stand for a product.
-    products: BTreeSet<u64>,
+    /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
+    /// to place: what holds the mapped item holds what they list.
+    mapped: BTreeSet<u64>,
+    /// The documents the PMI read takes a standard from.
+    standards: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -238,28 +268,32 @@ impl<'a> Kinds<'a> {
             ex,
             table,
             placed: BTreeMap::new(),
-            products: BTreeSet::new(),
+            mapped: BTreeSet::new(),
+            standards: standard_documents(ex),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`] and [`Self::products`], in one pass over the file.
+    /// Fills [`Self::placed`] and [`Self::mapped`], in one pass over the file.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
+        // The representations a product's shape or another representation has as well.
+        let mut own = BTreeSet::new();
         for (_, e) in self.ex.instances() {
-            if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE" {
-                let document = e.params().get(2).and_then(Param::as_ref_id);
-                let is = |d: &u64| self.ex.get(*d).is_some_and(|e| e.has("DOCUMENT"));
-                self.products.extend(document.filter(is));
+            if let Some(map) = e.record("REPRESENTATION_MAP") {
+                self.mapped.extend(map.get(1).and_then(Param::as_ref_id));
+            }
+            let links = |r: &&Record| {
+                r.name.ends_with("DEFINITION_REPRESENTATION")
+                    || r.name.contains("REPRESENTATION_RELATIONSHIP")
+            };
+            let links = e.records().iter().filter(links);
+            own.extend(links.flat_map(|r| &r.params).filter_map(Param::as_ref_id));
+            if !lists_shape(e) {
                 continue;
             }
             let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
-            let shape =
-                |r: &Record| r.name.ends_with("SHAPE_REPRESENTATION") || r.name == WIREFRAME_2D;
-            if !construction && !e.records().iter().any(shape) {
-                continue;
-            }
             let items = representation_params(e)
                 .and_then(|p| p.get(1))
                 .and_then(Param::as_list)
@@ -282,6 +316,8 @@ impl<'a> Kinds<'a> {
                 }
             }
         }
+        let shape = |id: &u64| self.ex.get(*id).is_some_and(lists_shape);
+        self.mapped.retain(|id| !own.contains(id) && shape(id));
     }
 
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
@@ -296,7 +332,7 @@ impl<'a> Kinds<'a> {
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.products.contains(&id) => return None,
+                Some(Some(_)) if self.standards.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}
@@ -382,8 +418,22 @@ impl<'a> Kinds<'a> {
             open.push(start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
+                // A tessellated item holds tessellated items, its coordinates and its placement;
+                // the exact shape it names is the one it stands for (`geometric_link`).
+                let mesh = records.iter().any(|r| tessellated::is_name(&r.name));
+                let inside = |r: &Record| {
+                    !mesh
+                        || tessellated::is_name(&r.name)
+                        || r.name == "COORDINATES_LIST"
+                        || r.name.contains("PLACEMENT")
+                };
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
-                    let holds = |e: &Instance| self.placed.contains_key(&r) || self.holds(e);
+                    let holds = |e: &Instance| {
+                        e.records().iter().any(inside)
+                            && (self.placed.contains_key(&r)
+                                || self.mapped.contains(&r)
+                                || self.holds(e))
+                    };
                     let stops = !through
                         && used.contains(&r)
                         && self.placed.get(&r) != Some(&Group::Construction);
@@ -398,6 +448,15 @@ impl<'a> Kinds<'a> {
         }
         (held, order)
     }
+}
+
+/// Whether `e` is a representation that lists shapes or construction geometry.
+fn lists_shape(e: &Instance) -> bool {
+    e.records().iter().any(|r| {
+        r.name.ends_with("SHAPE_REPRESENTATION")
+            || r.name == "CONSTRUCTIVE_GEOMETRY_REPRESENTATION"
+            || r.name == WIREFRAME_2D
+    })
 }
 
 /// Whether an item of a constructive geometry representation is construction geometry: not a
@@ -455,5 +514,12 @@ mod tests {
             named("SURFACE", &SURFACES),
             ["COMPOSITE_CURVE_ON_SURFACE", "POINT_ON_SURFACE"]
         );
+        // Of the rest, only what refers to nothing is left out.
+        let all = [&CURVES[..], &SURFACES, &THROUGH].concat();
+        let ends = "EDGE FACE LOOP PATH SHELL VERTEX PLACEMENT VECTOR OPERATOR REPLICA PCURVE";
+        for end in ends.split(' ') {
+            assert_eq!(named(end, &all), [""; 0], "{end}");
+        }
+        assert_eq!(named("POINT", &all), ["CARTESIAN_POINT", "POINT"]);
     }
 }
