@@ -25,7 +25,7 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::{Closest, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -98,20 +98,21 @@ fn boolean_under(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs) -> Brep {
     boolean(a, b, op, &mut cx).unwrap().body
 }
 
-/// The groove's rim edges: those between the host's face and a wall.
+/// The groove's rim edges: those between the host's face and a wall, a wall being a flat face that
+/// meets another in the root (a rod's end disc meets none).
 fn rims(body: &Brep) -> Vec<EdgeId> {
+    let flat = |f: &FaceId| matches!(body.face(*f).unwrap().surface(), Surface::Plane(_));
+    let sides = |e: scx_brep::Edge<'_>| e.fins().map(|x| x.face).collect::<Vec<_>>();
+    let walls: Vec<FaceId> = body
+        .edges()
+        .map(sides)
+        .filter(|on| on.iter().all(flat))
+        .flatten()
+        .collect();
     body.edges()
         .filter(|e| {
-            let kinds: Vec<bool> = e
-                .fins()
-                .map(|fi| matches!(body.face(fi.face).unwrap().surface(), Surface::Plane(_)))
-                .collect();
-            kinds.contains(&true) && kinds.contains(&false)
-        })
-        .filter(|e| {
-            // not the rod's end discs (x = +-40)
-            let b = e.bounding_box().unwrap();
-            b.max_length() < 60.0
+            let on = sides(*e);
+            on.iter().any(|f| walls.contains(f)) && !on.iter().all(flat)
         })
         .map(scx_brep::Edge::id)
         .collect()
@@ -167,15 +168,19 @@ fn at_option_f(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
 
 /// `out` of option F's volume `want` ([`at_option_f`]).
 fn of_volume(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
-    // each rail lies within the zone (1e-5) of its exact curve, which moves a section of
-    // legs s by at most s * 1e-5 of area, along two rims each no longer than the host's
-    // section, 2 pi R / cos(half); the torus's truth is good to 1e-5 besides
-    let tol = 4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(half.to_radians()) + 1e-5;
-    let got = vol(out);
+    let (tol, got) = (volume_within(half, s), vol(out));
     assert!(
         (got - want).abs() < tol,
         "{what}: {got}, option F {want} (within {tol})"
     );
+}
+
+/// How near option F's volume is asked, both rims at walls leaning `half` chamfered `s`.
+fn volume_within(half: f64, s: f64) -> f64 {
+    // each rail lies within the zone (1e-5) of its exact curve, which moves a section of
+    // legs s by at most s * 1e-5 of area, along two rims each no longer than the host's
+    // section, 2 pi R / cos(half); the torus's truth is good to 1e-5 besides
+    4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(half.to_radians()) + 1e-5
 }
 
 /// At s 1.2 and 1.5 Sample is asserted here and Prove in
@@ -1245,7 +1250,7 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
 /// bevels: that stretch integrated over the section, each bevel the chord between its D59 feet
 /// (`rod_union.py` of the case lab's `tests/data/chamfer_wrap`, good to 1e-4). The untilted ones
 /// agree with the mirror plane's trim, `wrap_truth.py`, to that.
-const RODS: [(f64, f64, f64, f64, f64); 7] = [
+const RODS: [(f64, f64, f64, f64, f64); 9] = [
     (8.0, 45.0, 0.0, 0.3, 25_105.411_038),
     (6.15, 5.0, 0.0, 1.2, 25_082.417_399),
     // either side of s* = 1.412942
@@ -1253,6 +1258,8 @@ const RODS: [(f64, f64, f64, f64, f64); 7] = [
     (6.15, 5.0, 0.0, 1.42, 25_063.664_827),
     (6.15, 5.0, 0.0, 1.5, 25_055.554_362),
     (6.0, 5.0, 0.0, 1.5, 25_053.634_737),
+    (6.0, 5.0, 5.0, 1.5, 25_053.648_425),
+    (6.0, 5.0, 20.0, 1.2, 25_080.293_669),
     (6.0, 5.0, 20.0, 1.5, 25_053.643_497),
 ];
 
@@ -1260,19 +1267,33 @@ const RODS: [(f64, f64, f64, f64, f64); 7] = [
 /// run round just where they do, past `s* = (10 + zA) tan(half)` (the rail's lowest point is `s`
 /// along the rod from the rim's, which stands `s*` off the root's upright plane).
 fn rods_at_option_f(proofs: Proofs) {
+    let mut off = Vec::new();
     for (z_a, half, tilt, s, want) in RODS {
         let what = format!("rod zA {z_a} half {half} tilt {tilt} s {s} {proofs:?}");
         let body = grooved_turned(false, z_a, half, tilt, proofs);
-        let (out, said) =
-            chamfer_under(&body, &rims(&body), s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
-        at_option_f(&what, &out, half, s, want);
+        let (out, said) = match chamfer_under(&body, &rims(&body), s, proofs) {
+            Ok(made) => made,
+            Err(e) => {
+                off.push(format!("{what}: {e}"));
+                continue;
+            }
+        };
         let ran = said
             .iter()
             .filter(|w| matches!(w.kind, WarningKind::ChamferRanRound { .. }))
             .count();
         let round = s > (10.0 + z_a) * fmath::tan(half.to_radians());
-        assert_eq!(ran, if round { 2 } else { 0 }, "{what}");
+        let (got, faces) = (vol(&out), out.faces().count());
+        let near = (got - want).abs() < volume_within(half, s);
+        let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+        let right = report.is_clean() && report.class == scx_check::Class::Solid;
+        if !near || ran != if round { 2 } else { 0 } || !right {
+            off.push(format!(
+                "{what}: {got} for {want}, {faces} faces, {ran} run round, {report:?}"
+            ));
+        }
     }
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
 #[test]
