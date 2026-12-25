@@ -102,8 +102,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
-    Aim, Closed, ContinueAs, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface,
-    SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
+    Aim, Closed, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface, SurfaceError,
+    curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -3720,8 +3720,9 @@ impl Work<'_, '_> {
     /// `margin^2 / shortest`), so a kept net runs on along its rows' end tangents
     /// ([`scx_surface::extend_ruled_by_margin`]), not by its end span's own polynomial. A net
     /// [`scx_surface::recognize`] proves a plane, cylinder, cone, sphere or torus over its
-    /// box continues as itself (row PF1512, [`scx_surface::continuation_for`], the pin's
-    /// `analytic_extended_sides`), decided before anything is extended. What the Ruled growth
+    /// box continues as itself (row PF1512, the rule of [`scx_surface::continuation_for`], the pin's
+    /// `analytic_extended_sides`), round its axis no farther than it leaves open
+    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. What the Ruled growth
     /// owes (the closure test, `Owed::SurfaceClosure`) is noted on the operation
     /// ([`Work::owed`]). How it is continued that cannot be decided (the recognition's budget
     /// or stop) is the error.
@@ -3746,24 +3747,23 @@ impl Work<'_, '_> {
         // its own cut it closes no more, and the face's loop stands open (row PF8697)
         // perf: the closure test of each kept net beside the change
         let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
-        let how = scx_surface::continuation_for(
-            s,
-            fb,
-            ContinueAs::Ruled,
-            self.res.zone_accuracy(),
-            self.budget,
-            self.stop,
-        )?;
-        let (x, to) = match how {
-            ContinueAs::Ruled => {
-                let (x, to, owed) =
-                    scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
-                if to != fb {
-                    self.owed.extend(owed);
-                }
-                (x, to)
+        let known =
+            scx_surface::recognize(s, &fb, self.res.zone_accuracy(), self.budget, self.stop)?;
+        let (x, to) = if let Some(known) = known {
+            scx_surface::extend_short_of_itself(
+                s,
+                fb,
+                margin,
+                &known.surface,
+                self.res.zone_accuracy(),
+            )
+        } else {
+            let (x, to, owed) =
+                scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
+            if to != fb {
+                self.owed.extend(owed);
             }
-            _ => scx_surface::extend_by_margin(s, fb, margin),
+            (x, to)
         };
         if to != fb {
             self.wide.insert(f, x);

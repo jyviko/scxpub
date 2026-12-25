@@ -34,8 +34,8 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
-    extend_sides_over_by, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
+    extend_sides_over, extend_sides_over_by, grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -2943,6 +2943,160 @@ fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
     let cone = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
     let apex = -r / fmath::tan(half);
     assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
+}
+
+/// The zone, as an accuracy.
+fn zone() -> Accuracy {
+    Accuracy::new(mm(1e-6)).unwrap()
+}
+
+/// The least and the most angle round `axis` of `s` along `u` over `over`, at `v`, from its start:
+/// read in 20 000 steps, each far under half a turn on the surfaces here.
+fn angles(s: &Surface, axis: &Frame, over: Extent2d, v: f64) -> (f64, f64) {
+    use core::f64::consts::PI;
+    let u = over.x_interval();
+    let at = |i: u32| {
+        let p = Point2::new(u.min() + u.length() * f64::from(i) / 20_000.0, v);
+        let p = axis.to_local(s.point(p));
+        fmath::atan2(p.y, p.x)
+    };
+    let (mut sum, mut lo, mut hi) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for i in 0..20_000 {
+        let step = (at(i + 1) - at(i) + 3.0 * PI).rem_euclid(2.0 * PI) - PI;
+        assert!(step.abs() < 0.5, "{step}");
+        sum += step;
+        (lo, hi) = (lo.min(sum), hi.max(sum));
+    }
+    (lo, hi)
+}
+
+/// Row PF8667: a net of 286 degrees of a cylinder (a bore open at a plate's side), asked for a
+/// margin of 5 past each side, is continued by half of the 74 degrees it leaves open past each,
+/// and along its axis by the margin; the pin stops at a quarter. A net of 90 degrees asked for a
+/// little is continued as [`extend_by_margin`] does it.
+#[test]
+fn a_cylinder_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let cylinder = Cylinder::new(frame(), mm(5.0), Sense::Forward).unwrap();
+    let known = Surface::Cylinder(cylinder);
+    let net = |degrees: f64| {
+        // `u` runs as a length
+        let n = cylinder.to_nurbs(&boxed(0.0, 0.0, 5.0 * TAU * degrees / 360.0, 10.0));
+        let n = Arc::new(n.unwrap());
+        (n.domain(), Surface::Nurbs(n))
+    };
+    let (fb, s) = net(286.0);
+    let (u, v) = (fb.x_interval(), fb.y_interval());
+    let (grown, to) = extend_short_of_itself(&s, fb, 5.0, &known, zone());
+    let angle = |u: f64| cylinder.to_step(Point2::new(u, 0.0)).x;
+    let half = 0.5 * (TAU - (angle(u.max()) - angle(u.min())));
+    assert!(half > 0.5 && half < 0.7, "{half}");
+    for (side, out) in [
+        (u.min(), to.x_interval().min()),
+        (u.max(), to.x_interval().max()),
+    ] {
+        let at = |u: f64| cylinder.frame().to_local(grown.point(Point2::new(u, 5.0)));
+        let (p, q) = (at(side), at(out));
+        // under half a turn, the shorter way round
+        let past = fmath::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y).abs();
+        assert!((past - half).abs() < 1e-6, "{past} for {half}");
+    }
+    assert!(to.y_interval().min() <= v.min() - 5.0 && to.y_interval().max() >= v.max() + 5.0);
+
+    let (fb, s) = net(90.0);
+    let (_, to) = extend_short_of_itself(&s, fb, 0.5, &known, zone());
+    assert_eq!(to, extend_by_margin(&s, fb, 0.5).1);
+}
+
+/// Row PF8667 (t2 1280W): 300 degrees of a cylinder of radius 5 in four quadratic arcs, 60, 90, 90
+/// and 60 degrees, the middle two over a hundredth of the parameter. Read at 64 points the turn over
+/// them was taken the other way round (60 degrees in all), so 150 a side was allowed where 30 is
+/// left, and the net was grown to 380 degrees. It is grown to a turn and no more.
+#[test]
+fn a_net_that_turns_fast_between_close_knots_is_not_continued_over_itself() {
+    use core::f64::consts::TAU;
+    let axis = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let known = Surface::Cylinder(Cylinder::new(axis, mm(5.0), Sense::Forward).unwrap());
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    let mut put = |degrees: f64, w: f64| {
+        let (sin, cos) = (
+            fmath::sin(degrees.to_radians()),
+            fmath::cos(degrees.to_radians()),
+        );
+        for z in [0.0, 10.0] {
+            points.push([5.0 / w * cos, 5.0 / w * sin, z]);
+            weights.push(w);
+        }
+    };
+    let mut from = 0.0;
+    put(from, 1.0);
+    for turn in [60.0, 90.0, 90.0, 60.0_f64] {
+        put(from + 0.5 * turn, fmath::cos((0.5 * turn).to_radians()));
+        from += turn;
+        put(from, 1.0);
+    }
+    let us = [
+        0.0, 0.0, 0.0, 0.5, 0.5, 0.505, 0.505, 0.51, 0.51, 1.0, 1.0, 1.0,
+    ];
+    let net = NurbsSurface::new(
+        KnotVector::new(2, us.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let fb = net.domain();
+    let s = Surface::Nurbs(Arc::new(net));
+    let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    let (lo, hi) = angles(&grown, &axis, to, 0.5);
+    assert!(hi - lo <= TAU + 1e-6, "{}", (hi - lo).to_degrees());
+    // the most there is, on both sides
+    assert!(hi - lo >= TAU - 1e-6, "{}", (hi - lo).to_degrees());
+}
+
+/// Row PF8667: a cone's net, 286 degrees round and from 2.5 to 6 from its apex, asked for a margin
+/// of 1.5: a turn round and no more, and the margin along it. (Up to its apex and past it:
+/// `turn.rs`'s own test.)
+#[test]
+fn a_cone_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let axis = frame();
+    // the apex at the frame's origin, 45 degrees
+    let cone = Cone::new(axis, mm(0.0), TAU / 8.0, Sense::Forward).unwrap();
+    let known = Surface::Cone(cone);
+    let turn = known.domain().u.period().unwrap();
+    let fb = boxed(0.0, 2.5, turn * 286.0 / 360.0, 6.0);
+    let n = Arc::new(cone.to_nurbs(&fb).unwrap());
+    let (fb, s) = (n.domain(), Surface::Nurbs(n));
+    let (grown, to) = extend_short_of_itself(&s, fb, 1.5, &known, zone());
+    assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max(), "{to:?}");
+    for v in [to.y_min(), fb.mid().y, to.y_max()] {
+        let (lo, hi) = angles(&grown, &axis, to, v);
+        let round = hi - lo;
+        assert!((round - TAU).abs() <= 1e-5, "{v}: {round}");
+    }
+}
+
+/// Row PF8667: a torus's net, 286 degrees round its axis and a quarter of its tube, asked for a
+/// margin of 2: a turn round the axis and no more, at each place of the tube.
+#[test]
+fn a_torus_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let axis = frame();
+    let torus = Torus::new(axis, mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let known = Surface::Torus(torus);
+    let turn = known.domain().u.period().unwrap();
+    let tube = known.domain().v.period().unwrap();
+    let fb = boxed(0.0, 0.0, turn * 286.0 / 360.0, 0.25 * tube);
+    let n = Arc::new(torus.to_nurbs(&fb).unwrap());
+    let (fb, s) = (n.domain(), Surface::Nurbs(n));
+    let (grown, to) = extend_short_of_itself(&s, fb, 2.0, &known, zone());
+    assert!(to.y_min() < fb.y_min() && to.y_max() > fb.y_max());
+    for v in [to.y_min(), fb.mid().y, to.y_max()] {
+        let (lo, hi) = angles(&grown, &axis, to, v);
+        let round = hi - lo;
+        assert!((round - TAU).abs() <= 1e-6, "{v}: {round}");
+    }
 }
 
 /// A cylinder's net from end to end that records no period is grown along the axis and not

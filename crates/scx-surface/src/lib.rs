@@ -205,9 +205,9 @@ pub use extend::{
     HoldError, Joint, MARGIN_ANGLE, MARGIN_BASIS, MARGIN_STATIONS, Ray, SideGrown, SideMargins,
     continuation_for, distance_is_uniform, extend, extend_as_itself, extend_by_distance,
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
-    extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_sides,
-    extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within, grown_by,
-    grown_by_sides, grown_to_hold, swept_along_net,
+    extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_short_of_itself,
+    extend_sides, extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within,
+    grown_by, grown_by_sides, grown_to_hold, swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,

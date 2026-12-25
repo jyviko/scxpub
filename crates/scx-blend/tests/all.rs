@@ -265,6 +265,7 @@ mod near_straight;
 mod neck_under_round;
 mod neighbour;
 mod net_bend_chamfer;
+mod net_bore_rim;
 mod net_end_overflow;
 mod net_foot_turn;
 mod net_over_tolerance;
