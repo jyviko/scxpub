@@ -318,8 +318,8 @@ fn a_sheet_round_into_a_hole_keeps_the_other_faces() {
 }
 
 /// solidcore's #37689, the case beside: rounds of 12 on both rims of a bar of radius 12 and
-/// height 24 make it a ball, `2304 pi`, and take a small blind hole in its bottom with them; scx
-/// refuses it still (without the hole it builds the ball).
+/// height 24 make it a ball, `2304 pi`, and take a small blind hole in its bottom with them (row
+/// `PF9074`).
 #[test]
 fn rounds_that_make_a_bar_a_ball_take_its_blind_hole() {
     let b = cut(
@@ -335,7 +335,7 @@ fn rounds_that_make_a_bar_a_ball_take_its_blind_hole() {
     let mut wrong = Wrong::default();
     for proofs in MODES {
         let r = round(&b, &rims, 12.0, proofs);
-        wrong.volume_or_refused(&format!("{proofs:?}"), &r, 2304.0 * PI, 1e-4);
+        wrong.volume(&format!("{proofs:?}"), &r, 2304.0 * PI, 1e-4);
     }
     wrong.done();
 }
@@ -1143,6 +1143,109 @@ fn a_round_onto_a_round_passes_a_flush_boss_at_every_foot() {
                     }
                 }
             }
+        }
+    }
+    wrong.done();
+}
+
+/// How far in from its end face a round of `r` on the rim of a bar of radius 12 stands at `rho` from
+/// the axis: naught on what it leaves of the face.
+fn round_height(r: f64, rho: f64) -> f64 {
+    let t = (rho - (12.0 - r)).max(0.0);
+    r - (r * r - t * t).max(0.0).sqrt()
+}
+
+/// `f` of the distance from the bar's axis over the disc of radius `r` at `off` from it.
+fn over_disc(off: f64, r: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 400_u32;
+    let (dr, da) = (r / f64::from(n), PI / f64::from(n));
+    let mut sum = 0.0;
+    for i in 0..n {
+        let s = (f64::from(i) + 0.5) * dr;
+        for j in 0..n {
+            let a = (f64::from(j) + 0.5) * da;
+            sum += f((off * off + s * s + 2.0 * off * s * fmath::cos(a)).sqrt()) * s;
+        }
+    }
+    2.0 * sum * dr * da
+}
+
+/// solidcore's #37689, a size table (row `PF9074`): a bar of radius 12 and height 24, a hole in
+/// its bottom, rounded on both rims or that one, as wide as the bar and a little less. The ball as
+/// wide as the bar stands still on the axis, where the trace has no station of it: scx left the
+/// hole in the band and named 5.53, the way to the hole, as the size that fits. The part is the
+/// bar's section turned about its axis less the hole's column inside it, as solidcore's is. On a
+/// net the ball that stands still is refused by name.
+#[test]
+fn a_round_as_wide_as_the_bar_takes_the_holes_of_its_end() {
+    let mut wrong = Wrong::default();
+    let out = 6.219_186_990_827_105;
+    let turn =
+        Affine::rotation(Point3::new(7.0, -3.0, 2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for (off, hole, deep) in [
+        (out, 0.24, 1.06),
+        (out, 0.24, 25.0),
+        (out, 1.0, 3.0),
+        (1.6 * out, 0.24, 1.06),
+        (0.1, 0.24, 1.06),
+        (0.0, 0.24, 1.06),
+    ] {
+        let bar = cut(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([off, 0.0, -1.0], [0.0, 0.0, 1.0], hole, deep + 1.0),
+        );
+        // a hole that holds the whole of the face a smaller round leaves is refused still
+        let sizes: &[f64] = if off < 1.0 { &[12.0] } else { &[12.0, 11.9] };
+        for &r in sizes {
+            for both in [true, false] {
+                let low = |rho: f64| round_height(r, rho);
+                let high = |rho: f64| 24.0 - if both { low(rho) } else { 0.0 };
+                let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (high(rho) - low(rho)))
+                    - over_disc(off, hole, |rho| (deep.min(high(rho)) - low(rho)).max(0.0));
+                let picks: &[[f64; 3]] = &[[-12.0, 0.0, 0.0], [-12.0, 0.0, 24.0]];
+                let picks = if both { picks } else { &picks[..1] };
+                for proofs in MODES {
+                    let what =
+                        format!("hole {hole} deep {deep} at {off}, {r}, both {both}, {proofs:?}");
+                    let got = round(&bar, &edges_at(&bar, picks), r, proofs);
+                    wrong.volume(&what, &got, want, 2e-4);
+                    if r < 12.0 || deep > 2.0 {
+                        continue;
+                    }
+                    let turned = moved(&bar, &turn);
+                    let there: Vec<[f64; 3]> = picks
+                        .iter()
+                        .map(|&p| turn.apply(p3(p)))
+                        .map(|q| [q.x, q.y, q.z])
+                        .collect();
+                    let got = round(&turned, &edges_at(&turned, &there), r, proofs);
+                    wrong.volume(&format!("{what}, turned"), &got, want, 2e-4);
+                    let net = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+                    let got = round(&net, &edges_at(&net, picks), r, proofs);
+                    wrong.volume_or_refused(&format!("{what}, net"), &got, want, 2e-4);
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// The same bar with a boss on its end in place of the hole: under the round as wide as the bar the
+/// boss stands on its walls carried down to it.
+#[test]
+fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
+    let mut wrong = Wrong::default();
+    for off in [0.0, 0.5, 5.0] {
+        let b = union(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([off, 0.0, 22.0], [0.0, 0.0, 1.0], 1.0, 5.0),
+        );
+        let low = |rho: f64| round_height(12.0, rho);
+        let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
+            + over_disc(off, 1.0, |rho| 3.0 + low(rho));
+        for proofs in MODES {
+            let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], 12.0, proofs);
+            wrong.volume(&format!("boss at {off}, {proofs:?}"), &got, want, 2e-4);
         }
     }
     wrong.done();
