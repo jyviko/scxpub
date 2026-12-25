@@ -38,7 +38,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{Size, Support};
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Cylinder, Surface, SurfaceError};
 
 use super::{ABOVE, Run, TraceEnd};
 use crate::TraceError;
@@ -183,6 +183,10 @@ pub(super) fn folds(edge: &Curve, centres: &Curve, [a, b]: [f64; 2]) -> bool {
 /// or where the offset cylinders have no radius left (the still ball's lune,
 /// [`crate::closed::still`]).
 ///
+/// Row `PF8757`: a round stored as a NURBS face is the cylinder it was proved to stand for
+/// ([`cylinder`]) where the operation promotes geometry (`promotes`, row `PF6194`); with
+/// promotion disabled only a stored cylinder is read, since the reading chooses the spine.
+///
 /// The conic is the spine only: every station on it is solved and certified as on any spine,
 /// so `tol` decides the route, not the result.
 pub(super) fn mitre(
@@ -191,15 +195,14 @@ pub(super) fn mitre(
     size: &Size,
     offsets: [f64; 2],
     tol: f64,
+    promotes: bool,
 ) -> Option<Curve> {
     let (Curve::Ellipse(_) | Curve::Nurbs(_), Size::Constant(_) | Size::Offsets(_)) = (edge, size)
     else {
         return None;
     };
     let [s0, s1] = supports;
-    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s0.surface(), s1.surface()) else {
-        return None;
-    };
+    let ((a, out_a), (b, out_b)) = (cylinder(s0, promotes)?, cylinder(s1, promotes)?);
     let r = a.radius().mm();
     if !((r - b.radius().mm()).abs() <= tol) {
         return None;
@@ -209,9 +212,9 @@ pub(super) fn mitre(
         _ => crate::closed::mitre::axes_meet(a, b, tol)?,
     };
     let mut drawn = [0.0; 2];
-    for ((s, c), (o, k)) in [s0, s1]
+    for ((s, (c, outward)), (o, k)) in [s0, s1]
         .into_iter()
-        .zip([a, b])
+        .zip([(a, out_a), (b, out_b)])
         .zip(offsets.into_iter().zip(&mut drawn))
     {
         let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
@@ -219,8 +222,6 @@ pub(super) fn mitre(
         if !((off - axis * off.dot(axis)).length() <= tol) {
             return None;
         }
-        let facing = c.normal(Point2::ORIGIN).as_vec();
-        let outward = facing.dot(c.point(Point2::ORIGIN) - at).signum();
         *k = 1.0 + o * s.side().sign() * outward / c.radius().mm();
     }
     let [k0, k1] = drawn;
@@ -253,6 +254,28 @@ pub(super) fn mitre(
         }
         _ => None,
     }
+}
+
+/// The cylinder `support` is, or, where the operation `promotes` geometry (row `PF6194`), was
+/// proved to stand for ([`Support::standing_for`]), and
+/// whether its surface's own normal points away from the axis (`1.0`) or to it (`-1.0`).
+pub(super) fn cylinder(support: &Support, promotes: bool) -> Option<(&Cylinder, f64)> {
+    let (c, uv) = match (support.surface(), support.stand_in()) {
+        (Surface::Cylinder(c), _) => (c, Point2::ORIGIN),
+        (_, Some(claim)) if promotes => match claim.surface() {
+            Surface::Cylinder(c) => {
+                let over = claim.over();
+                (c, over.mid())
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
+    let from = support.surface().point(uv) - at;
+    let normal = support.surface().normal(uv, ABOVE)?.as_vec();
+    let outward = normal.dot(from - axis * from.dot(axis));
+    (outward != 0.0).then(|| (c, outward.signum()))
 }
 
 /// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where

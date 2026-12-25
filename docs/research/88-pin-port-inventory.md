@@ -163426,3 +163426,15 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8757 as built (2026-12-25)
+
+- Where geometry may be promoted (PF6194), a mitre between two rounds of one radius runs on its centre's ellipse beside rounds stored as nets too: `trace/centre.rs`
+  `cylinder` reads the cylinder a support was proved to stand for (`StandIn`), at the mitre's spine and at the smooth joint of PF8003. A stored cylinder is read always.
+- `StandIn` takes a blend's face: the face is the net it carries, so the claim is that net's, proved as for a NURBS face. The plan asks for it only where geometry may be promoted.
+- 127 degree corner, faces and curves nets, 13 sizes against an integral over the ball's centres. Promotion on: 13 of 13 within 1.1e-5, in one blend and in turn.
+  Promotion off: refused at all 13, in one blend and in turn, under Prove and Sample (`trace_rail`, `trace_roll_on`, `blend_loop`), never a wrong body.
+  Open: the corner with promotion off, which the lab's twins are run with. In one blend under Prove most stop as `Blend::crossed_line` reads one knot line a step and
+  a symmetric corner's rails cross one each at one station; behind it stand the mitre's spine and joint, which need the round's cylinder from the operation that made it.
+- PF8758: a chamfered rim, chamfered on along its mitre, is right in both kernels (polyhedra). A rounded rim's mitre chamfered with a leaning wall edge is refused by
+  both, at every size asked (0.05 to 2). Between upright walls the chamfer of the wall edge alone builds (`sc_g5_fit.rs`). Open.
