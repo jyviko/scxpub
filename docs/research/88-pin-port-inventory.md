@@ -163441,5 +163441,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   read. A supplier's item or a value range beside a ply's thickness is still named, and so are a table
   that is only listed and a relationship a limit keeps the walk from following. `scx_p21::units::stated_prefix` is the one table of SI prefixes.
 - Limits of 1,000,000 links, steps, items and values read again, each counted apart; what they leave out is said (`TooMany`).
+- PF9108: `Tessellated::of` is `Some(NotPart::Layer)` for a mesh that only shapes of layers list, by the rule for the exact bodies
+  (`composite::parts::layer_representations`), so that a caller that makes bodies of unplaced meshes makes none of a ply's.
 - Tests: `scx-step` `tests/composite/`. `land.rs`: an assembly scx writes, a plate in it twice, reads back the same with a laminate on the plate.
 - Open: no file of another program was at hand; nothing shows the data yet; writing is #463.

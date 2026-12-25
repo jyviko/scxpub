@@ -17,6 +17,7 @@ mod composite {
     mod file;
     mod findings;
     mod land;
+    mod mesh;
     mod read;
     mod review;
 }
