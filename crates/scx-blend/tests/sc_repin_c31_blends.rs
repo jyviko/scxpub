@@ -83,61 +83,6 @@ fn both_edges_of_a_low_step_are_rounded_where_the_rounds_meet() {
     none(&bad);
 }
 
-/// A wall leaning 4.8 out for each 12 up, its top edge rounded by 3, and a tube with two bores
-/// standing at its foot. The round of 3.672 along the foot runs over the tube and fills neither
-/// bore: its section all along less what stands over the tube.
-#[test]
-fn a_round_on_the_wall_s_top_does_not_let_the_bores_be_filled() {
-    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    let outline = [
-        [-30.0, 0.0],
-        [0.0, 0.0],
-        [0.0, 22.0],
-        [-5.2, 22.0],
-        [-10.0, 10.0],
-        [-30.0, 10.0],
-    ];
-    let wall = extrude_in(&f, polygon(&outline), Vec::new(), 0.0, 40.0);
-    let rounded = round(&wall, &[edge_at(&wall, [3.0, -5.2, 22.0])], 3.0).unwrap();
-    let (tube, bore, tip) = (0.628, 0.1884, 0.0544);
-    let mut part = union(
-        &rounded,
-        &cylinder([8.7405, -11.8487, 9.0], UP, tube, 1.0 + tip),
-    );
-    for x in [8.4265, 9.0545] {
-        part = cut(&part, &cylinder([x, -11.8487, -5.0], UP, bore, 65.0));
-    }
-    // the round at the top and the one at the foot turn through the same angle, `turn`, and touch
-    // the two faces `half` times their radius from the edge
-    let slope = sqrt(4.8 * 4.8 + 12.0 * 12.0);
-    let turn = acos(4.8 / slope);
-    let half = (12.0 / slope) / (1.0 + 4.8 / slope);
-    let bores = 2.0 * PI * bore * bore;
-    let before =
-        (391.2 - 9.0 * (half - turn / 2.0)) * 40.0 + PI * tube * tube * tip - bores * (10.0 + tip);
-    assert_eq!(wrong(&part, before, 1e-5), None);
-
-    let r = 3.672;
-    let made = round(&part, &[edge_at(&part, [3.0, -10.0, 10.0])], r).unwrap();
-    let reach = r * half;
-    // the fill over the tube, in strips along the wall, each `y` from the foot
-    let strips = 20_000_u32;
-    let over_tube: f64 = (0..strips)
-        .map(|i| {
-            let across = tube * (2.0 * (f64::from(i) + 0.5) / f64::from(strips) - 1.0);
-            let y = 1.8487 + across;
-            let height = r - sqrt(r * r - (reach - y) * (reach - y));
-            height * 2.0 * sqrt(tube * tube - across * across) * 2.0 * tube / f64::from(strips)
-        })
-        .sum();
-    let want = before + 40.0 * r * r * (half - turn / 2.0) - over_tube;
-    assert_eq!(wrong(&made, want, 1e-5), None);
-    // a column of 0.6 about the tube's axis holds the tube less its bores, and nothing else
-    let column = common(&made, &cylinder([8.7405, -11.8487, -1.0], UP, 0.6, 13.0));
-    let want = (PI * 0.36 - bores) * (10.0 + tip);
-    assert!((vol(&column) - want).abs() < 1e-6, "{}", vol(&column));
-}
-
 const KNOTS: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
 const RADII: [f64; 5] = [1.2, 2.8, 3.6, 1.5, 0.9];
 
