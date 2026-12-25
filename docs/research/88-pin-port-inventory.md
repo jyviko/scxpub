@@ -164836,3 +164836,27 @@ at 25 degrees, chamfers 8, rounds 1, the body came out 31.952110 mm3 larger than
 - **Built where it was refused.** A corner with one more edge left sharp (a pyramid's tip), and one beside a cylinder (half a cylinder's rim): each against an integral of its own.
 - **Truth.** The length of each line along the corner edge from the wide face to the nearest of the narrow face and the chamfers, over the section between the ball's cylinder and the walls: a quadrature with no kernel in it.
 - Tests: `round_on_bevel`. sampled: none added. retries: none. slow-downs: none; the two passes take 3.0 to 3.9 ms where the fill took 33.9 to 35.2 (four corners, CI's test build, best of 15).
+## PF8062 as built (12-25): blends of repin c31 (pin c72e97cac7 -> d917cbe37f)
+- **#38410 (and #37295): the space behind a carried-on edge's other face.** `scx_blend::carried_faces` now says, for each
+  face it carries on, the other face's normal (`CarriedFace::other`) and where that face, a plane, runs on smoothly into
+  one that turns back behind it (`other_turns`: a round of the wall's top edge). `CarriedFace::behind_other` gives the
+  space where a round of the edge adds nothing, starting deeper past such a round. The pin measures the turned face at
+  nine points an edge; here its start and depth are bounds over the whole face, the uv box halved until they are within
+  the body's tolerance, so the answer does not depend on how the face's frame lies. A face whose start is not shown to be
+  above the edge's line is left out only where it is proved to lie past the edge's ends; else it counts from the line on.
+  (The pin leaves out each that starts at or below the line.) A smooth neighbour that is not read gives no space
+  (`OtherTurns::Unread`).
+  The construction itself is the application's: it must ask `behind_other` of what it added, and give that face up where the
+  two meet. The plain blend refuses the low step's foot round, `TooLarge`, as the pin's plain blend does.
+- **Open: the round over a tube with bores.** The construction leaves a pit over the tube (44.07919 added, which is what the
+  pin's test asks for; 44.11619 with the part and the fill joined). `behind_other` does not find it: nothing is behind the
+  wall. The plain blend's refusal of a bored boss is PF8695.
+- **#36206.** The radius a refusal names builds: half the width of a bar within 1e-10, and for a pentagon's rim. No code.
+- **#38517.** A pcurve is fitted on knots of its own, so two knots of its edge nearly together leave no span between them. No
+  code, one test.
+- **#38212.** The pin's test takes the envelope of the balls; the law round here has its circle in each cross section
+  (`LawRound::CrossSection`), and is held to that integral.
+- **#38048, #38259 (speed).** Nothing to port, by reading: no second blend is asked for square walls, and no volume is
+  measured to see whether a blend turned the part inside out.
+- **Open: #37900.** The round of a notch's edge, an arc, whose rail crosses the notch beside it partway is refused,
+  `Unrolled` with `Leaves`, for a circular section as for a curvature one. The pin builds it.
