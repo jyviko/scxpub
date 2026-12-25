@@ -266,6 +266,8 @@ pub fn blend_patched(
             for joins in [&mut before.joins, &mut before.inner] {
                 *joins = joins.iter().flat_map(|j| carried(j, kept, now)).collect();
             }
+            // a piece's new id may pass those of the joins after it
+            before.joins.sort_by_key(|j| j.edge);
         }
         for patch in patched.holes {
             let jump = reported_jump(&patch, spec.continuity);
@@ -390,7 +392,7 @@ pub struct ShortCorner {
     /// The setbacks it was built with, one for each asked at the corner, in whole thousandths
     /// of a millimetre: [`blend_patched`] built the body with these at every corner listed
     /// together, and [`scx_check::check`] at [`Scope::Feature`] completed without a finding
-    /// (what it leaves undecided is none). They are not claimed to be the least. `None`: the
+    /// (undecided items may remain). They are not claimed to be the least. `None`: the
     /// search found none up to twice the setbacks asked, before the rounding up, or the room
     /// along their edges; one may still exist.
     pub builds: Option<Vec<SetBack>>,

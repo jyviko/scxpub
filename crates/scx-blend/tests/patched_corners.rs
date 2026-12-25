@@ -212,6 +212,7 @@ fn two_short_corners_are_named_together() {
             }
             // every join, the first patch's too, lies between its two faces in the result
             assert!(!p.patch.joins.is_empty());
+            assert!(p.patch.joins.is_sorted_by_key(|j| j.edge));
             for (j, inner) in (p.patch.joins.iter().map(|j| (j, false)))
                 .chain(p.patch.inner.iter().map(|j| (j, true)))
             {
