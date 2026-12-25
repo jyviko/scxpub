@@ -6,13 +6,14 @@
 //! than the resolution the two meet along a hyperbola that turns beside the edge.
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_check::Scope;
+use scx_brep::{Brep, Document};
+use scx_check::{Findings, Scope, Undecided, Why};
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{sin_cos, tan};
+use scx_surface::Surface;
 
 use crate::sc_b12::{at, extrude_xy, frame, mm, polygon};
 
@@ -51,6 +52,45 @@ fn behind(off: f64) -> f64 {
     30.0 * (0..n)
         .map(|i| area(0.5 * (to(i) + to(i + 1))) * (to(i + 1) - to(i)))
         .sum::<f64>()
+}
+
+/// Whether all the check leaves open is one question, at its allowance: whether the leg's back wall
+/// crosses the cut's front. The front stands within the resolution of the block's side `y = 21` below
+/// it, and is one face with it: that plane, or the tool's, from under the block's top to over it.
+fn open_at_front(body: &Brep, report: &Findings, off: f64) -> bool {
+    let [
+        Undecided::FacesCross {
+            a,
+            b,
+            why: Why::AtAllowance,
+            ..
+        },
+    ] = report.undecided.as_slice()
+    else {
+        return false;
+    };
+    let is_front = |f| {
+        body.face(f).is_some_and(|f| {
+            let on = match f.surface() {
+                Surface::Plane(p) => {
+                    let at = p.frame();
+                    let y = at.origin().y - 21.0;
+                    at.z().as_vec().y.abs() > 0.999_999 && y.abs() <= off.abs() + 1e-9
+                }
+                _ => false,
+            };
+            let z = f.uses().map(|u| u.start().point().z);
+            on && z.fold(0.0, f64::max) > 79.0
+        })
+    };
+    // Of the leg's four twisted walls the back one alone has its middle by `y = 21`.
+    let is_wall = |f| {
+        body.face(f).is_some_and(|f| match f.surface() {
+            s @ Surface::Nurbs(n) => (s.point(n.domain().mid()).y - 21.0).abs() < 0.1,
+            _ => false,
+        })
+    };
+    report.list.is_empty() && (is_front(*a) && is_wall(*b) || is_front(*b) && is_wall(*a))
 }
 
 #[test]
@@ -118,7 +158,7 @@ fn a_cut_a_hair_off_a_body_edge_below_a_twisted_wall() {
             // Prove's own contact, a corner at each of these, under the high front: the body is right,
             // but the check cannot decide on the leg's wall against the front (docs/88, PF7890, open).
             let left = proofs == Proofs::Prove && high > 35.0 && off < 0.0;
-            let clean = report.is_clean() || left && report.list.is_empty();
+            let clean = report.is_clean() || left && open_at_front(&made, &report, off);
             // A plane within the resolution of the edge may take the edge's place: the cut's
             // front is 20 wide and 30 high.
             if !clean || (got - want).abs() > 600.0 * off.abs() + 1e-4 {

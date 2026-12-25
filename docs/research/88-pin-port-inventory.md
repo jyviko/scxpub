@@ -161431,6 +161431,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Open: from 8.5e-7 to the resolution the sides leave the pair undecided (the plane's upright side against the wall), and the march answers it; the whole cut is asked at
   9e-7 on both sides.
 - Open, Prove only, by the height of the tool, the same without the Sample arm's rule: with one 50 or 75 high and the plane 2.4e-8 to 5.4e-8 short of the edge the volume is right and
-  the check leaves the leg's wall against the cut's front undecided (`FacesCross`, `AtAllowance`); with one 50 high and the plane 5e-7 off either way the pair is refused
+  the check leaves the leg's wall against the cut's front, one face with the block's side under it, undecided (`FacesCross`, `AtAllowance`), and nothing else; with one 50 high and the plane 5e-7 off either way the pair is refused
   (`Uncertified`, where the crossing leaves the wall's top). With one 35 high every offset is built and clean. Sample builds all of these, clean.
 - Cost, the cut alone, in instructions (Sample, Prove): 0.12 and 0.13 G on the edge, 0.71 and 0.78 G at 5e-7, 0.39 and 0.47 G at 2e-6. The pin: 0.505, 5.687 and 1.503 G.
