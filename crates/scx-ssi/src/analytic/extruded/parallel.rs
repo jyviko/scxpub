@@ -303,18 +303,21 @@ pub(super) fn parallel(
             Contact::Transversal
         };
         let (pa, pb) = (q + along * va, q + along * vb);
-        let long = (pb - pa).length();
-        if long <= tol {
+        if (pb - pa).length() <= tol {
             // A point says nothing of how far off the section may be, and is read as within the
-            // tolerance: its middle must be that near all the line answers for. How short the ruling
-            // is does not tell, the section may be off across it (PF8063).
-            if near + 0.5 * long > tol {
+            // tolerance: it must be that near all the line answers for. How short the ruling is does
+            // not tell, the section may be off across it, or the point rounded off it (PF8063).
+            let point = pa + (pb - pa) * 0.5;
+            let kept = at
+                .cut_at_most([t, t])
+                .map_or([va, vb], |[a, b]| [a.min(va), b.max(vb)]);
+            let high = at.place([t, t]).height.mag();
+            let near = Ivl::from(at.gap(t).max((Ivl::from(high) + Ivl::from(sweep.off)).hi))
+                + Ivl::from(reach);
+            if !stands_alone(point, (at.points([t, t]), along), kept, near, tol) {
                 return None;
             }
-            points.push(IntersectionPoint {
-                point: pa + (pb - pa) * 0.5,
-                contact,
-            });
+            points.push(IntersectionPoint { point, contact });
             continue;
         }
         // `n_s x n` (the surface first) is `E (G' . n)`: along `E` where the generator
@@ -369,6 +372,26 @@ pub(super) fn parallel(
             curves,
             points,
         }
+    })
+}
+
+/// Whether `point`, as it is stored, is proved within `tol` of all that is within `near` of the
+/// ruling `q + v along` for `v` from `a` to `b`: no point of a segment is farther from it than the
+/// farther end, and the ends are taken from the line itself, not from their rounded points.
+fn stands_alone(
+    point: Point3,
+    (q, along): (Point3<Ivl>, Vec3),
+    [a, b]: [f64; 2],
+    near: Ivl,
+    tol: f64,
+) -> bool {
+    [a, b].into_iter().all(|v| {
+        let part =
+            |q: Ivl, e: f64, p: f64| (q - Ivl::from(p) + Ivl::from(v) * Ivl::from(e)).square();
+        let far =
+            part(q.x, along.x, point.x) + part(q.y, along.y, point.y) + part(q.z, along.z, point.z);
+        // (a NaN fails the comparison)
+        (far.sqrt() + near).hi <= tol
     })
 }
 

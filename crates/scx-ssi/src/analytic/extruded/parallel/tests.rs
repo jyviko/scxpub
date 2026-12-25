@@ -14,6 +14,7 @@ use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -22,6 +23,7 @@ use scx_surface::{Closed, Extrusion, Plane, Procedural, Surface};
 
 use super::super::super::section::Order;
 use super::super::super::{Contact, Intersection, IntersectionCurve, Overlap, intersect};
+use super::stands_alone;
 
 const TOL: f64 = 1e-9;
 
@@ -707,6 +709,54 @@ fn a_side_s_end_answers_for_the_rounding_beside_it_with_its_true_bound() {
     }
 }
 
+/// A ruling kept over 3e-6 mm, from 11e-6 to 14e-6 along z: its middle stands for it at the origin,
+/// and not at z = 2^37, where a double's spacing is 3e-5 and the point stored is 11e-6 short of the
+/// nearer end though both ends round to it (t2's control, PF8063).
+#[test]
+fn a_point_stands_for_a_short_ruling_only_as_it_is_stored() {
+    let (along, kept) = (Vec3::Z, [11e-6, 14e-6]);
+    for (z, want) in [(0.0, true), (137_438_953_472.0, false)] {
+        let q = Point3::new(0.0, 0.0, z);
+        let [a, b] = kept.map(|v| q + along * v);
+        let point = a + (b - a) * 0.5;
+        assert!((b - a).length() <= 1e-5);
+        let line = (q.map(Ivl::from), along);
+        let alone = |near: f64| stands_alone(point, line, kept, Ivl::from(near), 1e-5);
+        assert_eq!(alone(0.0), want, "{z}");
+        // half the ruling is 1.5e-6: what is left of the tolerance is 8.5e-6
+        assert_eq!(alone(8.4e-6), want, "{z}");
+        assert!(!alone(8.6e-6), "{z}");
+    }
+    // the same as a wall that leaves the plane at a crease, on the ruling the plane cuts to 3e-6
+    for (z, flip) in [(0.0, false), (0.0, true)]
+        .into_iter()
+        .chain([(137_438_953_472.0, false), (137_438_953_472.0, true)])
+    {
+        let pts = [[-1.0, 0.0, z], [0.0, 0.0, z], [1.0, 1.0, z]];
+        let (s, se) = polyline(&pts, along, [11e-6, 1.0]);
+        let p = plane(Point3::new(0.0, 0.0, z), Vec3::Y, Vec3::X);
+        let pe = rect(-5.0, -14e-6, 5.0, 5.0);
+        let mm = |x: f64| Length::from_mm(x);
+        let acc = [Accuracy::new(mm(1e-5)).unwrap(); 2];
+        let res = Resolution::new(mm(1e-5)).unwrap();
+        let got = if flip {
+            intersect(&p, &pe, &s, &se, acc, res)
+        } else {
+            intersect(&s, &se, &p, &pe, acc, res)
+        };
+        let points = match &got {
+            Closed::Solved(Intersection::Mixed { points, .. }) => &points[..],
+            _ => &[],
+        };
+        if z == 0.0 {
+            let [at] = points else { panic!("{got:?}") };
+            assert!(near(at.point, [0.0, 0.0, 12.5e-6]), "{at:?}");
+        } else {
+            assert!(points.is_empty(), "{flip}: {got:?}");
+        }
+    }
+}
+
 /// scx's own extrude of the partly coincident polyline (a ruled net of two rows `10 y`
 /// apart over `v` in `[2, 3]`, the pin's `IsNurbSurfaceSurfOfExtrusion`): the same strip and
 /// crossing as the procedural extrusion (and its crease directrix `x = 1`), the net's own
@@ -1286,7 +1336,7 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         drift: 0.0,
         loose: 0.0,
         lean: 0.0,
-        climb: scx_num::interval::Ivl::from(0.0),
+        climb: Ivl::from(0.0),
         fine: None,
     };
     for (part, n) in [(0.4, 2), (0.6, 3), (0.8, 3)] {
@@ -1589,7 +1639,7 @@ fn a_spent_search_is_not_asked_again() {
         drift: 0.0,
         loose: 0.0,
         lean: 0.0,
-        climb: scx_num::interval::Ivl::from(0.0),
+        climb: Ivl::from(0.0),
         fine: None,
     };
     let over = Extent1d::new(0.0, 1.0).unwrap();
@@ -1817,7 +1867,7 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             drift: 0.0,
             loose: 0.0,
             lean: 0.0,
-            climb: scx_num::interval::Ivl::from(0.0),
+            climb: Ivl::from(0.0),
             fine: None,
         };
         let roots = [1.0_f64, 1.0_f64.next_up()].map(super::Found::at);
