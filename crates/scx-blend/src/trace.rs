@@ -7160,15 +7160,20 @@ fn run<R: Reach>(
     let low = spine.jet::<1>(ta, Approach::Above);
     let high = spine.jet::<1>(tb, Approach::Below);
     let gap = crate::runout::open_turn(body, e, joins, [ta, tb]);
-    let closing = if joins.iter().any(Option::is_some) {
+    let meeting = if joins.iter().any(Option::is_some) {
         None
     } else {
-        // On a short arc the departing tangents diverge. Without a meeting
-        // to bound the trace it can find the side edge on another turn.
-        // Only then split the remaining turn between the ends. Where the
-        // tangents meet, keep the reach up to their crossing.
         closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * d_hi)
-            .or_else(|| gap.map(|angle| 0.5 * angle))
+    };
+    // On a short arc the departing tangents diverge. Without a meeting to bound the trace it can
+    // find the side edge on another turn. Only then split the remaining turn between the ends.
+    // Where the tangents meet, keep the reach up to their crossing. An end where another asked edge
+    // leaves is cut by that edge's blend, at no side edge, and may stand past half the turn (the
+    // bevels of a turned slit across a rod, just under the size they run round at, row PF7999): it
+    // has the turn up to the other end
+    let closing = |v: VertexId| {
+        let share = if rims.runs_on(v, e) { 1.0 } else { 0.5 };
+        meeting.or_else(|| gap.map(|angle| share * angle))
     };
     // row PF8781: nor past where a rail on a circle would come round to its side edge a second time,
     // whatever the size asked
@@ -7190,7 +7195,10 @@ fn run<R: Reach>(
     let own_low = at_open(start_join.is_some(), vertices[0])?;
     let own_high = at_open(end_join.is_some(), vertices[1])?;
     let least = |a: Option<f64>, b: Option<f64>| a.into_iter().chain(b).reduce(f64::min);
-    let (closing_low, closing_high) = (least(closing, own_low), least(closing, own_high));
+    let (closing_low, closing_high) = (
+        least(closing(vertices[0]), own_low),
+        least(closing(vertices[1]), own_high),
+    );
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
     let still = |t: f64| tracer.blend.lead_at(t).is_some_and(|l| l.t0() == t);
