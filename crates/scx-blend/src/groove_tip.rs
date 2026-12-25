@@ -125,6 +125,8 @@ pub enum GrooveTipError {
     /// The part runs out through the sides of the slab one wall is cut by: the host comes back
     /// beside the wall's whole rim (row `PF7095`).
     SlabSide,
+    /// A wall's net is not carried on over the slab the wall is cut by (row `PF7393`).
+    WallNet,
     /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
     /// rim, so its distance is not held (row `PF1992`).
     NotHeld,
@@ -159,6 +161,7 @@ impl GrooveTipError {
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
             Self::RimLoop(None)
             | Self::SlabSide
+            | Self::WallNet
             | Self::NotHeld
             | Self::Seam
             | Self::Broken { .. }
@@ -183,6 +186,7 @@ impl core::fmt::Display for GrooveTipError {
             }
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
+            Self::WallNet => write!(f, "a wall's net does not run on as far as its cut"),
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
             Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
@@ -204,6 +208,7 @@ impl Located for GrooveTipError {
             Self::Check(_)
             | Self::RimLoop(_)
             | Self::SlabSide
+            | Self::WallNet
             | Self::NotHeld
             | Self::Seam
             | Self::LeavesNone
