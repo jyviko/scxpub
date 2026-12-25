@@ -163607,11 +163607,13 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   the edge and how far below the top (`crease::Under`):
   - how deep the blend goes is its foot's fall along the top's normal, no longer the foot's length along the wall;
   - the column stands alone where every edge of its walls but the top's and the drops is clear of the blend's solid: below the wall's foot, or beyond the
-    line through both feet. Proved over the whole edge from its enclosures, halved. A neck that opens under the top behind the blend is clear (two
+    line through both feet. Proved over the whole edge from its enclosures, halved. A piece is a ball about its box's stored middle, as
+    long as the farthest corner is from there (the middle rounds), and the section's lengths are intervals. A neck that opens under the top behind the blend is clear (two
     bites tapering 20 degrees: the pin builds the round of 3, 3.022388919, and so does scx now);
   - the blend's solid runs along the edge past the drops where they leave it, not past the top's corners only.
 - An edge of the top may be an ellipse, a slanted bore's: shown within the blend's foot by the same halving.
-- Built as before. The piece taken away is shown to have no face but the part's own and the blend; else `CreaseError::PastEnds`, naming the edge.
+- Built as before. The piece taken away is shown to have no face but the part's own and the blend; else `CreaseError::PastEnds`, naming the edge
+  (forced in a unit test by a blend's solid stopped short).
 - Nets: each is read as the plane, cylinder or cone it is proved to be over the whole face (`flat::read_as`), and the cut is made of the part as written.
   Putting the part on those surfaces first (`flat::put_on`) was tried and dropped: it refuses an edge that records a proved non-zero distance, which
   every traced edge of a taper or a slanted bore under a round rim does. Cut as written, 180 blends on nets (36 parts, 5 blends, both modes) give

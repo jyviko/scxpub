@@ -52,6 +52,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionI
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::{Ivl, norm3_upper, round_down, round_up};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -175,12 +176,10 @@ struct Over<'a> {
 }
 
 impl Over<'_> {
-    /// How far `p` is known to stand clear of the blend's solid ([`Under::clear`]), less the
-    /// tolerance: so is every point as near to `p` as that.
+    /// The least `p` stands clear of the blend's solid ([`Under::clear`]), less the tolerance.
     fn clear(&self, p: Point3) -> Option<f64> {
         let in_mm = self.blend.place(self.top, p)?.in_mm;
-        let below = (p - self.down.at).dot(self.down.down);
-        Some(self.section.clear(in_mm, below) - self.tol)
+        Some(clear_at(&self.section, &self.down, in_mm, p, self.tol))
     }
 
     /// Whether all of the edge `e` is clear of the blend's solid.
@@ -188,7 +187,8 @@ impl Over<'_> {
         match e.shape() {
             EdgeShape::Collapsed => self.clear(e.start().point()).is_some_and(|d| d > 0.0),
             EdgeShape::Curve { curve, interval } => all_along(curve, *interval, |p, reach| {
-                self.clear(p).is_some_and(|d| under(reach, d))
+                self.clear(p)
+                    .is_some_and(|d| under(moved(&self.section, reach), d))
             }),
         }
     }
@@ -237,6 +237,17 @@ impl Over<'_> {
     }
 }
 
+/// The least `p`, `in_mm` in from the edge, stands clear of the blend's solid, less `tol`.
+fn clear_at(section: &Under, down: &Down, in_mm: Ivl, p: Point3, tol: f64) -> f64 {
+    let below = (p.map(Ivl::from) - down.at.map(Ivl::from)).dot(down.down.map(Ivl::from));
+    round_down(section.clear(in_mm, below) - tol)
+}
+
+/// The most that changes within `reach` of a point.
+fn moved(section: &Under, reach: f64) -> f64 {
+    round_up(section.stretch * reach)
+}
+
 /// How many places down a drop is read at before it is halved to where it is clear.
 const DROP_STEPS: u32 = 64;
 
@@ -244,25 +255,33 @@ const DROP_STEPS: u32 = 64;
 const PIECES: usize = 1024;
 
 /// Whether `holds` of all of `curve` over `over`: of each piece, halved until it is, given a point
-/// and how far from it the piece reaches at most. `false` where [`PIECES`] do not settle it.
+/// and how far from that point the piece reaches at most ([`ball`]). `false` where [`PIECES`] do not
+/// settle it, or a piece halves no further.
 fn all_along(curve: &Curve, over: Extent1d, mut holds: impl FnMut(Point3, f64) -> bool) -> bool {
     let mut left = vec![[over.min(), over.max()]];
     let mut tried = 0;
     while let Some([from, to]) = left.pop() {
-        let b = curve.enclose_over(from, to);
-        let half = Vec3::new(b.x.hi - b.x.lo, b.y.hi - b.y.lo, b.z.hi - b.z.lo) * 0.5;
-        let mid = Point3::new(b.x.lo + half.x, b.y.lo + half.y, b.z.lo + half.z);
-        if holds(mid, half.length()) {
+        let (mid, reach) = ball(curve.enclose_over(from, to));
+        if holds(mid, reach) {
             continue;
         }
         tried += 1;
-        if tried > PIECES {
+        let m = 0.5 * (from + to);
+        if tried > PIECES || !(from < m && m < to) {
             return false;
         }
-        let m = 0.5 * (from + to);
         left.extend([[from, m], [m, to]]);
     }
     true
+}
+
+/// A ball that holds the box `b`: a point near its middle, and an upper bound on how far the box
+/// reaches from the point as it is stored. The middle rounds, so along each axis that is the
+/// longer way to an end, not half the width; infinite for a box that is not finite.
+fn ball(b: Point3<Ivl>) -> (Point3, f64) {
+    let mid = b.map(Ivl::mid);
+    let off = b - mid.map(Ivl::from);
+    (mid, norm3_upper([off.x.mag(), off.y.mag(), off.z.mag()]))
 }
 
 /// Whether a wall may stand round a top, by its kind; a net as what it is proved to be
@@ -534,6 +553,11 @@ impl Column {
     /// top is nearer the picked one than the blend's foot by more than `tol`, and none behind it.
     fn within(&self, body: &Brep, blend: &Lone, tol: f64) -> Option<Vec<f64>> {
         let foot = blend.foot(self.top)?;
+        // of a point and all within `reach` of it
+        let inside = |in_mm: Ivl, reach: f64| {
+            let far = Ivl::from(reach) + Ivl::from(tol);
+            under((in_mm + far).hi, foot.lo) && under(reach, (in_mm + Ivl::from(tol)).lo)
+        };
         let mut along = Vec::new();
         for (o, _) in &self.others {
             let edge = body.edge(*o)?;
@@ -543,7 +567,7 @@ impl Column {
             let mut near = |p: Point3| {
                 let at = blend.place(self.top, p)?;
                 along.push(at.along);
-                (under(at.in_mm + tol, foot) && under(-tol, at.in_mm)).then_some(())
+                inside(at.in_mm, 0.0).then_some(())
             };
             let (a, b) = (edge.start().point(), edge.end().point());
             near(a)?;
@@ -571,13 +595,13 @@ impl Column {
                 }
                 // a leaning cylinder's or cone's
                 Curve::Ellipse(_) => {
-                    let inside = all_along(curve, *interval, |p, reach| {
+                    let all = all_along(curve, *interval, |p, reach| {
                         blend.place(self.top, p).is_some_and(|at| {
                             along.push(at.along);
-                            under(at.in_mm + reach + tol, foot) && under(reach, at.in_mm + tol)
+                            inside(at.in_mm, reach)
                         })
                     });
-                    if !inside {
+                    if !all {
                         return None;
                     }
                 }
@@ -608,6 +632,8 @@ impl Column {
         ) else {
             return Ok(false);
         };
+        let short =
+            |in_mm: Ivl, reach: f64| under((in_mm + Ivl::from(reach) + Ivl::from(tol)).hi, foot.lo);
         let beside = |e: EdgeId| -> BTreeSet<FaceId> {
             body.edge(e)
                 .into_iter()
@@ -630,11 +656,11 @@ impl Column {
                     .turning(self.top, c.frame().origin(), c.radius().mm())
                     .into_iter()
                     .filter_map(|p| blend.place(self.top, p))
-                    .all(|at| at.in_mm + tol < foot),
+                    .all(|at| short(at.in_mm, 0.0)),
                 Curve::Ellipse(_) => all_along(curve, turn, |p, reach| {
                     blend
                         .place(self.top, p)
-                        .is_some_and(|at| under(at.in_mm + reach + tol, foot))
+                        .is_some_and(|at| short(at.in_mm, reach))
                 }),
                 _ => false,
             };
@@ -854,4 +880,119 @@ fn region_of<K>(done: &Done<K>, f: FaceId) -> Option<RegionId> {
     }
     let one = held.pop_first()?;
     held.is_empty().then_some(one)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_make::{Span, extrude};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_planar::{Region, Segment};
+
+    use super::*;
+
+    /// A two-span line far out, where neighbouring numbers are 2^-14 apart, from 1 + 2^-14 below
+    /// the top to 1 below it, the depth of the wall's foot. Its box's middle rounds onto one end,
+    /// so half the box's diagonal does not reach the other.
+    #[test]
+    fn a_piece_whose_middle_rounds_is_not_clear_of_the_foot_it_ends_on() {
+        let (h, u) = (2f64.powi(38), 2f64.powi(-14));
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let points = vec![[h, 0.0, 0.0], [h, 2e-5, 0.0], [h + u, 4e-5, 0.0]];
+        let curve = Curve::Nurbs(Arc::new(
+            NurbsCurve::<3>::new(knots, points.clone(), None).unwrap(),
+        ));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+
+        let (mid, reach) = ball(curve.enclose_over(0.0, 1.0));
+        for [x, y, z] in points {
+            let far = (Point3::new(x, y, z) - mid).length();
+            assert!(far <= reach, "{far} past {reach}");
+        }
+
+        let half = Ivl::from(0.5).sqrt();
+        let section = Under {
+            foot: Ivl::from(1.0),
+            low: Ivl::from(1.0),
+            normal: [half; 2],
+            stretch: 1.0,
+        };
+        let down = Down {
+            at: Point3::new(h + 1.0 + u, 0.0, 0.0),
+            down: -Vec3::X,
+        };
+        let clear = |p: Point3| clear_at(&section, &down, Ivl::from(0.0), p, 1e-5);
+        assert!(clear(curve.point(0.0)) > 0.0 && clear(curve.point(1.0)) < 0.0);
+        assert!(!all_along(&curve, over, |p, reach| {
+            under(moved(&section, reach), clear(p))
+        }));
+    }
+
+    /// A sliver between two flat walls under an arc of radius 50, its top gone under a round of 3.
+    /// The blend's solid stopped short within it is refused by name: an end of it bounds the piece.
+    #[test]
+    fn a_blend_stopped_short_of_the_column_is_refused_by_name() {
+        fn rest(_: &Brep, _: &[BlendAsk], _: &mut Cx<'_>) -> Result<Blended, InsertError> {
+            panic!("no other pick")
+        }
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let (y, tip) = (1.0, Point2::new(48.0, 0.0));
+        let x = (50.0f64 * 50.0 - y * y).sqrt();
+        let (a, b) = (Point2::new(x, -y), Point2::new(x, y));
+        let segs = vec![
+            Segment::line(tip, a),
+            Segment::arc(Point2::ORIGIN, a, b, Sense::Forward),
+            Segment::line(b, tip),
+        ];
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = extrude(&region, &frame, Span::new(mm(0.0), mm(20.0)), cx)
+            .unwrap()
+            .body;
+        let edge = body
+            .edges()
+            .find(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                ) && e.start().point().z > 10.0
+            })
+            .unwrap()
+            .id();
+        let asks = [BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        }];
+        let mut found = find(&body, &asks, &BlendOptions::default(), cx)
+            .unwrap()
+            .unwrap();
+        assert!(build(&body, &asks, &found, cx, rest).is_ok());
+
+        let [from, to] = found.span;
+        let quarter = 0.25 * (to - from);
+        found.span = [from + quarter, to - quarter];
+        let refused = build(&body, &asks, &found, cx, rest);
+        assert!(
+            matches!(
+                &refused,
+                Err(InsertError::FaceUsedUp { edge: e, cause: CreaseError::PastEnds }) if *e == edge
+            ),
+            "{:?}",
+            refused.err()
+        );
+    }
 }
