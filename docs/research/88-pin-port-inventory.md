@@ -163754,6 +163754,7 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
   `Kink`; 1 to 5 bending in, NURBS twin). The window stays as it is, for which edge is crossed and which crossing comes first. The spine's end, or a turn of the
   rail, within the last places of the rail's point (16 eps, over the spine's speed) of the window is only proposed (`Leaver::beside`): the rail is read there from the
   run's side, and its run ends there where its point is the crossing's to its bound and those places and on the edge crossed. How far it moved is added to the leave's gap.
+  Nothing is proposed where the spine's speed is not positive or the reach not finite, and a proposed point whose foot on the edge cannot be read is declined; only a stop or a spent budget ends the trace.
   In the seven corpora under Sample this is read 21 times beside the laws here, always at an end or a turn 4e-14 mm or less from the crossing; no verdict changes.
 
 ## PF8632 as built (12-25): a round that runs out to a point is asked for a fold where it has a normal
