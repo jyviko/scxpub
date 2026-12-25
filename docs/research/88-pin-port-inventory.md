@@ -163425,3 +163425,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF7720, PF7576 as built (2026-12-25): a round's smooth end cuts a net step face; the 18823 twins
+
+- **PF7720, the fault.** PF2525 cuts the step face at a round's smooth end only where its surface is a plane by kind. On a NURBS
+  twin the cheek's side ran on to the slope and lay under the cap a second time: no volume, twice the section's part below the
+  web's front in area, `2 (S - A)` with `S = r^2 (tan(t/2) - t/2)`, `A = r d - (d sqrt(r^2 - d^2) + r^2 asin(d/r)) / 2`,
+  `d = r tan(t/2)`: 2.386233 at 15 and 0.265137 at 5, as measured on the four recorded calls. The bodies as recorded are right.
+- **The cure.** `own_plane::flush` measures the net against the plane its face's own corners span (`of_net`, PF7782's reading):
+  nothing is recognised, and geometry promotion on or off gives the same body. `Insert::step_wall` cuts a face proved on the plane.
+- **Not told** (neither on the plane nor off it): under Sample the points tried decide, `Decided(NetOwnPlane)`, asked before the
+  insert (`untold_steps`), so the note also stands where the rib then crosses no wall. Under Prove, or where the points do not
+  put the net on the plane, a rib that crosses the wall is refused as `blend_step_face`.
+- The pin asks `is_planar` of any surface (`find_step_wall_crossing`); the ledger row says how scx differs.
+- **PF7576.** Nothing to cure: with PF1992's held chamfer the 11 recorded twins of `18823` have the volume and counts of their plain
+  bodies (4961.739517108 and 4961.739517103 against the integral's 4961.739517436 at the slot wall). Records and one test.
+- Tests: `scx-blend` `a_smooth_end_across_a_sloped_step_cuts_a_net_step_face` (four forms, r 0.5 to 60, both mirrors, promotion on
+  and off, closed-form volume and area), `a_sloped_step_face_not_told_from_the_cap_s_plane_is_named_and_owed`,
+  `a_net_is_flush_with_the_plane_it_is_measured_on`; `scx-difftest`
+  `chamfers_running_on_into_a_round_hold_their_volumes_on_the_nurbs_twin`; four lines of `form_twin_kept.txt`.
+- sampled: `NetOwnPlane`, a second site, prove+sample. retries: none. slow-downs: one pass over a net's control points at a cap
+  beside a net, twice; not measured. solidcore bugs: none. pin-shape: none.
+- Left: other tests of a surface's kind in `scx-blend` that choose a body, row PF8981.

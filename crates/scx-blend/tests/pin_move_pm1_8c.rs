@@ -931,7 +931,9 @@ fn a_smooth_end_across_a_sloped_step_cuts_a_net_step_face() {
                 let full = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
                 let said = format!("{case}: volume {taken:.1e} area {area:.1e} {counts:?}");
                 println!("{said}");
-                if taken.abs() > 1e-6 || area.abs() > 1e-6 || counts != [11, 26, 17] {
+                // on nets the round's area is its net's: 1.5e-6 off at 60, of 38 mm2 without the
+                // cut there and of 2.7e-3 at 0.5
+                if taken.abs() > 1e-6 || area.abs() > 1e-5 || counts != [11, 26, 17] {
                     wrong.push(said);
                 } else if !full.is_clean() {
                     wrong.push(format!("{said} {full:?}"));
