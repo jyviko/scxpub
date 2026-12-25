@@ -163106,3 +163106,16 @@ No body changed.
 - Sampled: none. Retries: none. Slow-downs: one gap search a face for the last kind: 2.5 us a join on a chain of 100 joined into one edge, 0.25 ms of a Boolean of 1.3 s. A stated piece beside an unstated one (PF8402's search) was not on that chain.
 - Tests: `scx-boolean` `a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size`, `two_unstated_pieces_joined_past_the_resolution_say_so`,
   `a_lines_gap_is_a_bound_and_zero_on_itself`.
+## PF8689 as built (2026-12-25): a second line beside a side the walls are alike along
+
+`rim_curves::answer_beside` followed the pin's `add_boundary_curve`: a side stretch read `Coincident` ends the
+search of the rest unless a start is left. A line that ends on the stretch, or a closed one, leaves none and was lost.
+
+- `Pair::crossed_again` reads which side of the other wall the stretch's own wall is on, at the stations of
+  `touches_within` along the stretch and in 16 steps across the whole wall, the first halved 16 times towards the
+  stretch. Two neighbouring places more than the coincidence off, on opposite sides, have a crossing between them.
+- Each such crossing on no curve found is marched from. Where the march does not give it, the pair is refused, and
+  the later readings (fitted form, tangent curves, interior starts) are held to it by `Left`.
+- Sampled (`Owed::BoundaryCurve`, as the stretches are): a loop that passes between the places read is not seen.
+- Walls that part by no more than the coincidence between two crossings are one contact (docs/04 11-27) and owe nothing.
+- Refused still: two lines 5e-6 to 1e-3 apart along the stretch that part further on, and some rational sheets.

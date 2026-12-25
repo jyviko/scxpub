@@ -54,7 +54,7 @@ use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
-use super::region::{Region, SidesSay, sides_say};
+use super::region::{Region, SidesSay, foot, sides_say};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
@@ -610,6 +610,13 @@ const TOUCH_STEPS: u16 = 16;
 /// stated error worth telling from none.
 const HALVINGS: usize = 16;
 
+/// The steps across a wall in which its side of the other is read beside a stretch
+/// ([`Pair::crossed_again`]), and how many times the first of them is halved towards the stretch:
+/// the last is a millionth of the wall's width, where walls that agree to the second order stand
+/// far within the coincidence.
+const ACROSS_STEPS: u16 = 16;
+const ACROSS_HALVINGS: u16 = 16;
+
 /// `found`, where every side could be decided on.
 fn decided(found: Option<&Rims>) -> Option<&Rims> {
     found.filter(|r| r.undecided.is_empty())
@@ -744,7 +751,148 @@ impl Pair<'_> {
                 Err(Cut::End(e)) => return Err(e),
             }
         }
+        // A line the walls cross again along beside a coincident stretch is lost by an answer
+        // that has only one of the two (row PF8689).
+        let again = self.crossed_again(&found.stretches, budget, stop)?;
+        if !again.is_empty() {
+            let alike = found
+                .stretches
+                .iter()
+                .filter(|s| s.kind == Kind::Coincident);
+            left.extend(alike.map(|s| {
+                let t = s.over.mid();
+                let [pa, pb] = &s.pcurves;
+                Start {
+                    point: s.curve.point(t),
+                    shown: true,
+                    uv: [pa.point(t), pb.point(t)],
+                }
+            }));
+            left.extend(again);
+        }
         Ok(left)
+    }
+
+    /// Points where the walls cross again beside a coincident one of `stretches` (row PF8689):
+    /// the side's own wall stands off the other by more than the coincidence on one side of it at
+    /// one place and on the other at the next, with a crossing between ([`Pair::between`]). Walls
+    /// that part by no more than that between two crossings are in one contact there (docs/04
+    /// 11-27) and give none.
+    ///
+    /// Read at the stations of [`Pair::touches_within`] along each stretch, and across the whole
+    /// wall from each in [`ACROSS_STEPS`] steps, the first halved towards the stretch: sampled
+    /// (`Owed::BoundaryCurve`), and a loop that passes between the places read is not seen.
+    // perf: some hundreds of feet on the other wall for each knot span along a coincident stretch,
+    // for every pair the sides answer that has one (and once more where they then refuse).
+    // 4.5 ms of a pair's 230 ms where measured (two lofted walls, one knot span, 49 crossings).
+    fn crossed_again(
+        &self,
+        stretches: &[Stretch],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Start>, SsiError> {
+        let mut again = Vec::new();
+        let near = (1..=ACROSS_HALVINGS)
+            .rev()
+            .map(|i| scx_num::fmath::powi(0.5, i32::from(i)));
+        let steps: Vec<f64> = near
+            .chain((1..=ACROSS_STEPS).map(f64::from))
+            .map(|x| x / f64::from(ACROSS_STEPS))
+            .collect();
+        for s in stretches.iter().filter(|s| s.kind == Kind::Coincident) {
+            let (own, side) = s.on;
+            let [e, _] = ordered(own, self.e);
+            let [own_pc, other_pc] = ordered(own, s.pcurves.each_ref());
+            let stations = self.knots_along(s);
+            let spans = stations.iter().zip(stations.iter().skip(1));
+            let stations = spans.flat_map(|(&lo, &hi)| {
+                let part = move |i| lo + (hi - lo) * f64::from(i) / f64::from(TOUCH_STEPS);
+                (0..=TOUCH_STEPS).map(part)
+            });
+            // The last place read off the other wall at each step across, on the station before.
+            let mut before: Vec<Option<Off>> = vec![None; steps.len()];
+            for t in stations {
+                budget.charge(steps.len() as u64)?;
+                stop.check()?;
+                let (foot, mut on) = (own_pc.point(t), other_pc.point(t));
+                let far = match side {
+                    Side::ULow => Point2::new(e.x_max(), foot.y),
+                    Side::UHigh => Point2::new(e.x_min(), foot.y),
+                    Side::VLow => Point2::new(foot.x, e.y_max()),
+                    Side::VHigh => Point2::new(foot.x, e.y_min()),
+                };
+                let mut last: Option<Off> = None;
+                for (x, before) in steps.iter().zip(&mut before) {
+                    let here = self.off(own, foot + (far - foot) * *x, on);
+                    let Some(here) = here else {
+                        (last, *before) = (None, None);
+                        continue;
+                    };
+                    on = here.on;
+                    if here.by.abs() <= self.tol {
+                        *before = None;
+                        continue;
+                    }
+                    for from in [last, *before].into_iter().flatten() {
+                        if (from.by < 0.0) != (here.by < 0.0)
+                            && let Some(at) = self.between(own, from, here)
+                        {
+                            again.push(at);
+                        }
+                    }
+                    (last, *before) = (Some(here), Some(here));
+                }
+            }
+        }
+        Ok(again)
+    }
+
+    /// Where `own`'s wall crosses the other between two places on opposite sides of it, by the
+    /// false position between their parameters (the end that stays twice counts half), to a
+    /// thousandth of the coincidence; `None` where it comes to no crossing (a foot that jumps).
+    fn between(&self, own: usize, from: Off, to: Off) -> Option<Start> {
+        let (mut from, mut to) = (from, to);
+        let mut stayed = 0;
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let part = from.by / (from.by - to.by);
+            let mid = self.off(own, from.at + (to.at - from.at) * part, from.on)?;
+            if mid.by.abs() <= 1e-3 * self.tol {
+                let [wall, _] = ordered(own, self.s);
+                return Some(Start {
+                    point: wall.point(mid.at),
+                    shown: true,
+                    uv: ordered(own, [mid.at, mid.on]),
+                });
+            }
+            if (mid.by < 0.0) == (from.by < 0.0) {
+                from = mid;
+                if stayed == 1 {
+                    to.by *= 0.5;
+                }
+                stayed = 1;
+            } else {
+                to = mid;
+                if stayed == 2 {
+                    from.by *= 0.5;
+                }
+                stayed = 2;
+            }
+        }
+        None
+    }
+
+    /// How far `own`'s wall at `at` stands off the other, along the other's normal at its foot,
+    /// sought from `near`; `None` where it has no perpendicular foot inside the other's extent.
+    fn off(&self, own: usize, at: Point2, near: Point2) -> Option<Off> {
+        let ([wall, other], [_, e]) = (ordered(own, self.s), ordered(own, self.e));
+        let p = wall.point(at);
+        let f = foot(other, e, near, p).filter(|f| !f.held)?;
+        let n = normal(other, f.uv)?;
+        Some(Off {
+            at,
+            on: f.uv,
+            by: (p - other.point(f.uv)).dot(n) / n.length(),
+        })
     }
 
     /// Whether the start `p` is part of the contact along one of `stretches`, on a side the
@@ -1229,6 +1377,36 @@ impl Pair<'_> {
                 stop,
             )?;
         }
+        // The search leaves the strip beside a coincident stretch out, and does not run where no
+        // start is left: a line that crosses the walls again there is marched from where it is
+        // seen (row PF8689). Where the march does not give it the pair has no answer.
+        if region.is_none() {
+            for at in self
+                .crossed_again(&found.stretches, budget, stop)
+                .map_err(Cut::End)?
+            {
+                if on_branch(at.point, &out.branches, tol, budget, stop)?
+                    || on_stretch(at.point, &beside, tol, budget, stop)?
+                    || self.in_strip(at.uv, &found.stretches)
+                {
+                    continue;
+                }
+                let seed = Seed::found(at.point, at.uv, Site::Interior);
+                let survey = Survey::new(
+                    self.s[0], self.e[0], self.s[1], self.e[1], self.acc, self.res, budget, stop,
+                )
+                .map_err(Cut::End)?;
+                let line = self.marched(&survey, &found.stretches, &[seed], budget, stop)?;
+                if !on_branch(at.point, &line.branches, tol, budget, stop)? {
+                    return Err(Cut::Undecided);
+                }
+                let owed = line.owed;
+                joined_on(&mut out, line);
+                if let Some(kind) = owed {
+                    out.owe(kind);
+                }
+            }
+        }
         out.by_fits = by_fits;
         if beside_read {
             out.owe(Owed::LineBesideTouch);
@@ -1317,7 +1495,14 @@ impl Pair<'_> {
         let tol = self.tol;
         let mut survey =
             Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
-        let traced = self.marched(&survey, stretches, starts, budget, stop)?;
+        let seeds: Vec<Seed> = starts
+            .iter()
+            .map(|p| {
+                let (surface, side) = p.on;
+                Seed::found(p.point, p.uv, Site::Edge { surface, side })
+            })
+            .collect();
+        let traced = self.marched(&survey, stretches, &seeds, budget, stop)?;
         let lines: Vec<(Curve, Extent1d)> = traced
             .branches
             .iter()
@@ -1422,35 +1607,21 @@ impl Pair<'_> {
                 return Err(Cut::Undecided);
             }
         }
-        // The marched curves' nodes follow the search's.
-        let at = out.nodes.len();
-        out.branches
-            .extend(traced.branches.into_iter().map(|mut b| {
-                if let Ends::Open { start, end } = &mut b.ends {
-                    for e in [start, end] {
-                        if let End::Node(n) = e {
-                            *n += at;
-                        }
-                    }
-                }
-                b
-            }));
-        out.nodes.extend(traced.nodes);
-        out.found_end |= traced.found_end;
+        joined_on(&mut out, traced);
         Ok((out, searched))
     }
 
-    /// The curves marched from `starts` over the whole patches, by the survey's coincidence
-    /// and resolution, ending on `stretches` where they run into one; nothing without starts.
+    /// The curves marched from `seeds` over the whole patches, by the survey's coincidence
+    /// and resolution, ending on `stretches` where they run into one; nothing without seeds.
     fn marched(
         &self,
         survey: &Survey<'_>,
         stretches: &[Stretch],
-        starts: &[Seed],
+        seeds: &[Seed],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Traced, Cut> {
-        if starts.is_empty() {
+        if seeds.is_empty() {
             return Ok(Traced::default());
         }
         let found = survey.candidates();
@@ -1470,7 +1641,7 @@ impl Pair<'_> {
         let m = march(
             self.s,
             self.e,
-            starts,
+            seeds,
             &[],
             &along,
             &[],
@@ -2050,6 +2221,34 @@ pub(super) fn strip_foot(
     let bend = f.bend(off.max(f.gap))?;
     let bend = bend.lo.abs().max(bend.hi.abs());
     (f.gap + f.rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
+}
+
+/// `out` with the curves of `more` after its own, their nodes after its nodes, and what those owe.
+fn joined_on(out: &mut Traced, more: Traced) {
+    let at = out.nodes.len();
+    out.branches.extend(more.branches.into_iter().map(|mut b| {
+        if let Ends::Open { start, end } = &mut b.ends {
+            for e in [start, end] {
+                if let End::Node(n) = e {
+                    *n += at;
+                }
+            }
+        }
+        b
+    }));
+    out.nodes.extend(more.nodes);
+    out.found_end |= more.found_end;
+    out.arm_unread |= more.arm_unread;
+}
+
+/// How a place of one wall stands to the other ([`Pair::off`]).
+#[derive(Clone, Copy, Debug)]
+struct Off {
+    /// Its parameters, and its foot's on the other wall.
+    at: Point2,
+    on: Point2,
+    /// The distance, signed by the other wall's normal.
+    by: f64,
 }
 
 /// The two walls at a point of a side of one, looking across the side ([`side_foot`]).
