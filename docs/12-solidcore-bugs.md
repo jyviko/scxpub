@@ -4713,6 +4713,15 @@ Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`;
 - scx: builds both from the plain faces, 20957.758629 (arch) and 14762.694795 (s), 8 faces each (row PF7660). The NURBS forms it builds too, 20957.758491 (arch) and 14762.694845 (s), with 11 faces each (row PF7546).
 - Cause not traced. Seen: pin bce254529d.
 
+### `merged-last-span-states-the-short-one`
+
+**A traced curve whose short last span is merged into the one before states the short span's deviation, not the merged one's.**
+- By reading, not run: `SurfaceIntersector::flush_curve` (pin d917cbe37f, `surface_intersector/p2.rs`) tests the merged span (`span_keeps_accuracy`, a yes or no), then
+  goes on from the last point, whose `deviation` is that of the short span it replaced; the longest span's own was on the point skipped.
+- So the curve may stand off by up to the trace's tolerance where less is stated. The curve itself is within the tolerance.
+- scx did the same until PF8787; now the merged span's own distances stand for it.
+- Row: PF8787. Evidence: `crates/scx-ssi/src/two_point.rs` `what_a_trace_states_covers_the_curve_it_returns`.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
