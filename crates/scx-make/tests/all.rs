@@ -129,6 +129,7 @@ mod pipe_placed;
 mod pipe_rim_touch;
 mod pipe_seam;
 mod planar_free_form_edges;
+mod pocket_beside_leaning_slot;
 mod polyhedron_off_flat;
 mod prism;
 mod probe3_b2_knife_corner_cut;

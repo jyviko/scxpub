@@ -55,6 +55,7 @@ use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
 use scx_num::polygon;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Alignment, Point3, Vec3, sqrt};
@@ -1852,7 +1853,7 @@ pub(crate) struct Points {
     /// The cusp strips' stations asked ([`stations`]), kept across faces as `splits` are: a
     /// segment is cut at every station asked of it, where of `splits` it takes one fraction.
     pub(crate) stations: Vec<Split>,
-    /// The edge segments of the cusp strips' parts narrower than the resolution zone
+    /// The edge segments of the cusp strips' parts narrower than their edges stand off the face
     /// ([`unresolved`]), by their ends in space ([`side_key`]), sorted: no cut is asked of one
     /// ([`crate::shape::cuttable`], [`stations`]). Kept across faces and rounds, as an edge's
     /// segment keeps its ends until it is cut, which these never are.
@@ -2956,6 +2957,14 @@ fn corner(
     (nearer && (q - here).length() < (ahead - here).length()).then_some(q)
 }
 
+/// How far the edge of `u` is recorded to stand off its face, in millimetres: the bound of the
+/// use's pcurve. One with no record is exact there; one whose record states no length lies
+/// within `zone`, the body's resolution ([`scx_num::cert::Recorded::stated`]).
+fn stands_off(u: scx_brep::Use<'_>, zone: f64) -> f64 {
+    u.bound()
+        .map_or(0.0, |b| b.stated().map_or(zone, |acc| acc.length().mm()))
+}
+
 /// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
 /// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked; `zone` is the
 /// resolution's. Returns the largest chord of the edges' polylines.
@@ -2981,8 +2990,9 @@ pub(crate) fn gather(
         let from = s.uv.len();
         // Where each curved use's first point went, for its corner (`corner`).
         let mut starts = Vec::new();
-        // Each curved use's edge parameters, in the loop's sense, from its first point.
-        let mut chains: Vec<(Along<'_>, usize, Vec<f64>)> = Vec::new();
+        // Each curved use's edge parameters, in the loop's sense, from its first point, and how
+        // far its edge stands off the face ([`stands_off`]).
+        let mut chains: Vec<(Along<'_>, usize, Vec<f64>, f64)> = Vec::new();
         for u in lp.uses() {
             let edge = u.edge();
             let eid = edge.id();
@@ -3037,7 +3047,8 @@ pub(crate) fn gather(
                             if matches!(u.sense(), Sense::Reversed) {
                                 along.reverse();
                             }
-                            chains.push(((edge_curve, curve), s.uv.len(), along));
+                            let off = stands_off(u, zone);
+                            chains.push(((edge_curve, curve), s.uv.len(), along, off));
                         }
                         let pts = ts.zip(line.points.iter().copied());
                         // Each use's points but its last, which is the next use's first.
@@ -3572,8 +3583,8 @@ pub(crate) fn refine(
     // A cusp strip whose edges' points do not yet face each other is meshed once they do
     // ([`Strip`]): its cuts are asked, and the face is meshed again from the edges cut. Past the
     // cut rounds it is meshed as it is.
-    // The cusp strips' parts narrower than the zone are never cut, from this face or any other.
-    let found = unresolved(s, zone);
+    // The cusp strips' unresolved parts are never cut, from this face or any other.
+    let found = unresolved(s);
     if !found.is_empty() {
         s.unresolved.extend(found);
         s.unresolved.sort_unstable();
@@ -4627,12 +4638,13 @@ fn strip_cuts(
 /// No point inside helps, the strip narrowing to the cusp as fast as the chords sag; and a fan
 /// from the cusp's vertex lies along one edge, flat across the surface.
 ///
-/// Near the vertex the strip narrows below the resolution zone (as the fourth power of the
-/// distance at 16654 call 12's cusp), where its two edges are one line to the body: there each
-/// edge's points stand off the face by more than the strip is wide (a marched rib by its
-/// recorded bound, any curve by rounding), so a triangle across it leans on that error and
-/// folds whichever way its points are put. No point is put there ([`unresolved`]); the strip's
-/// first triangles span that part from the vertex to points where it is resolved.
+/// Near the vertex the strip narrows (as the fourth power of the distance at 16654 call 12's
+/// cusp) below what its two edges stand off the face together (a marched rib by its recorded
+/// bound, any curve by rounding: [`Strip::off`]). There a triangle across it leans on that
+/// error and folds whichever way its points are put. No point is put there ([`unresolved`]);
+/// the strip's first triangles span that part from the vertex to points where it is resolved.
+/// The body's resolution does not say where that is: a strip narrower than it between two edges
+/// true to rounding is resolved, and its first points fold where none faces them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Strip {
     /// The cuts that put a station on its facing chord, each with the lengths in space of the
@@ -4644,6 +4656,9 @@ pub(crate) struct Strip {
     /// second chain, its place in space and the strip's width there (across the strip on the
     /// surface, to the facing chord).
     walked: Vec<(bool, Point3, f64)>,
+    /// How far the two edges stand off the face between them, by their records on it
+    /// ([`stands_off`]) and rounding: narrower than this it is not resolved.
+    off: f64,
 }
 
 /// Finds the cusp strips of the loop of `s` gathered at `[from, to)` ([`Strip`]), into
@@ -4658,13 +4673,14 @@ fn strips(
     s: &mut Points,
     from: usize,
     to: usize,
-    chains: &[(Along<'_>, usize, Vec<f64>)],
+    chains: &[(Along<'_>, usize, Vec<f64>, f64)],
     surface: &Surface,
     zone: f64,
 ) {
     let n = chains.len();
-    for (k, (curve_b, start_b, ts_b)) in chains.iter().enumerate() {
-        let Some((curve_a, start_a, ts_a)) = chains.get((k + n - 1) % n).filter(|_| n > 1) else {
+    for (k, (curve_b, start_b, ts_b, off_b)) in chains.iter().enumerate() {
+        let Some((curve_a, start_a, ts_a, off_a)) = chains.get((k + n - 1) % n).filter(|_| n > 1)
+        else {
             continue;
         };
         // The place of a chain's `j`th point: the last is the next use's first.
@@ -4698,7 +4714,8 @@ fn strips(
                 )
             })
             .collect();
-        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, zone) {
+        let off = off_a + off_b;
+        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, (zone, off)) {
             s.strips.push(strip);
         }
     }
@@ -4712,7 +4729,7 @@ fn strip(
     a: (Along<'_>, &[(f64, usize)]),
     b: (Along<'_>, &[(f64, usize)]),
     surface: &Surface,
-    zone: f64,
+    (zone, off): (f64, f64),
 ) -> Option<Strip> {
     // Only a tangency pinches: chains leaving the vertex at an angle part at once.
     let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
@@ -4734,8 +4751,12 @@ fn strip(
         let d = q - p;
         (x - p).dot(d) / d.length_squared()
     };
+    let vertex = at(a.1.first()?.1)?;
+    let size = vertex.x.abs().max(vertex.y.abs()).max(vertex.z.abs());
+    let off = off + rounding_of_copies(size).mm();
     let mut strip = Strip {
-        vertex: at(a.1.first()?.1),
+        vertex: Some(vertex),
+        off,
         ..Strip::default()
     };
     let (mut i, mut j) = (0, 0);
@@ -4811,7 +4832,7 @@ fn strip(
             // there and both pieces can be taken by stations. The part up to
             // it stays protected.
             let shortest = crate::shape::SHORTEST * zone;
-            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= zone;
+            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= off;
             if !strip.walked.iter().any(resolved)
                 && (q - p0).length() > shortest
                 && (p1 - q).length() > shortest
@@ -4819,7 +4840,7 @@ fn strip(
                 && let Some(across) = normal.cross(d.as_vec()).normalized()
             {
                 let width = (px - q).dot(across.as_vec()).abs();
-                if width >= zone {
+                if width >= off {
                     strip.walked.push((!second, q, width));
                 }
             }
@@ -4841,18 +4862,18 @@ pub(crate) fn side_key(p: Point3, q: Point3) -> [[u64; 3]; 2] {
     if a <= b { [a, b] } else { [b, a] }
 }
 
-/// Whether the side between `p` and `q` in space is a segment of a cusp strip's part narrower
-/// than the resolution zone ([`Points::unresolved`]).
+/// Whether the side between `p` and `q` in space is a segment of a cusp strip's unresolved part
+/// ([`Points::unresolved`]).
 pub(crate) fn is_unresolved(s: &Points, p: Point3, q: Point3) -> bool {
     s.unresolved.binary_search(&side_key(p, q)).is_ok()
 }
 
 /// The edge segments of the cusp strips of `s` ([`Strip`]) that lie in a strip's part narrower
-/// than `zone` (the resolution): along each of its two edges, from its vertex to the first point
-/// walked out where the strip is at least `zone` wide. A point put on one would stand nearer
-/// the other edge than the body tells apart; the segment reaching the first resolved point is
-/// kept whole too, so the strip's triangles from the vertex end on resolved points.
-fn unresolved(s: &Points, zone: f64) -> Vec<[[u64; 3]; 2]> {
+/// than its edges stand off the face ([`Strip::off`]): along each of the two, from its vertex to
+/// the first point walked out where the strip is at least that wide. Nothing tells which side of
+/// the other edge a point put on one is; the segment reaching the first resolved point is kept
+/// whole too, so the strip's triangles from the vertex end on resolved points.
+fn unresolved(s: &Points) -> Vec<[[u64; 3]; 2]> {
     let mut out = Vec::new();
     for st in &s.strips {
         let Some(vertex) = st.vertex else { continue };
@@ -4860,7 +4881,7 @@ fn unresolved(s: &Points, zone: f64) -> Vec<[[u64; 3]; 2]> {
             let mut from = vertex;
             for &(_, p, width) in st.walked.iter().filter(|w| w.0 == second) {
                 out.push(side_key(from, p));
-                if width >= zone {
+                if width >= st.off {
                     break;
                 }
                 from = p;
@@ -6849,10 +6870,10 @@ mod tests {
         (s, surface)
     }
 
-    /// A cusp strip's part narrower than the resolution zone is left whole along both its edges,
-    /// from the vertex to the first point walked out where the strip is resolved (that segment
-    /// too), and no cut is asked of it: not a station, not by shaping or a fold's mend through
-    /// `cuttable`. Beyond it the edges are cut as before (PF1655).
+    /// A cusp strip's part narrower than its edges stand off the face is left whole along both of
+    /// them, from the vertex to the first point walked out where the strip is resolved (that
+    /// segment too), and no cut is asked of it: not a station, not by shaping or a fold's mend
+    /// through `cuttable`. Beyond it the edges are cut as before (PF1655).
     #[test]
     fn a_cusp_strip_is_not_cut_where_narrower_than_the_zone() {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
@@ -6893,11 +6914,12 @@ mod tests {
                 (true, at(6), 3e-5),
                 (false, at(4), 1e-3),
             ],
+            off: zone,
         });
         let whole = [[0, 1], [1, 2], [2, 3], [0, 5], [5, 6]];
         let mut want: Vec<_> = whole.iter().map(|&[i, j]| side_key(at(i), at(j))).collect();
         want.sort_unstable();
-        let mut found = unresolved(&s, zone);
+        let mut found = unresolved(&s);
         found.sort_unstable();
         assert_eq!(found, want);
         s.unresolved = found;
