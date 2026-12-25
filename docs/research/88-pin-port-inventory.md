@@ -162527,7 +162527,8 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   its triangles in millimetres, each with its face and normals, the exact entity it stands for, colours, layers and visibility, or the reason it
   does not read. `ProductTree::meshes` places them. It is read-only data: nothing in scx makes a body of a mesh.
 - **A face a listed solid or shell has** is no mesh of its own and is not placed twice, but beside one of another length unit: there it has
-  another size. Two length units are one within 1 part in 10^12.
+  another size. Two length units are one within 1 part in 10^12 and 4 roundings of an `f64`. Only the two decide it: a face is
+  compared with the solids listed in its shape, a placement with those of the same mesh by the same mapped items in the same instance.
 - **Limits, for the whole file:** 1,000,000 points, 2,000,000 triangles, 10,000 placed meshes, 2,000,000 look-ups for faces beside their solid,
   10,000,000 items looked at in the walk of the tree. Each limit met is an error of the item or a warning.
 - **Units.** An assumed length unit is said once for each representation it scales: of a mesh, a body or a mapped item, also one that only
@@ -162536,7 +162537,8 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   `Unsupported`. SolidCraft makes a mesh body of whatever they read. Meshes as a part's only shape wait for the plan for massive assemblies
   (PF8680), and with them the pin's rules: a solid's mesh is not imported twice, it stands in for a solid that does not read, a broken face is
   left out and named. (2) A length unit of a mesh's context that does not read is warned of as a body's is (`UnreadableUnit`, `IgnoredUnit`).
-  (3) What a read mesh is made of is not reported as unused; a tessellated solid, shell or face that is no mesh of the read still is.
+  (3) Units are compared two by two. The PR drew classes of units over the whole file, so an unrelated part could have a face placed twice.
+  (4) What a read mesh is made of is not reported as unused; a tessellated solid, shell or face that is no mesh of the read still is.
 - **Not read:** curve and point sets, wires, repositioned items, complex surface sets, cubic Bezier faces: `Unsupported`, by name.
 - **A bad face refuses its item**, and the error names the face. The pin leaves the face out and names it.
 - Tests: `scx-step/tests/tessellated/`. The writer has no tessellated form; `written.rs` adds a mesh to a body scx wrote and reads both back.

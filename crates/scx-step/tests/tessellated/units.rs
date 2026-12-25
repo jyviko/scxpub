@@ -216,7 +216,7 @@ fn a_unit_written_in_two_ways_is_one() {
 /// `1 / first` of the first unit, is where the tree places it.
 fn legs(first: f64, second: f64, more: &[f64]) -> Vec<f64> {
     let unit = |id: u64, mm: f64| {
-        let is = id + 100;
+        let is = id + 100_000;
         format!(
             "#{id}=(CONVERSION_BASED_UNIT('X',#{is})LENGTH_UNIT()NAMED_UNIT(#6));\
              #{is}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({mm:e}),#7);"
@@ -430,4 +430,70 @@ fn a_length_unit_of_a_mesh_that_does_not_read_is_said() {
             size: 1.,
         }]
     );
+}
+
+/// The length unit #1 of `mm` millimetres, as a conversion.
+fn odd_unit(mm: f64) -> String {
+    INCH.replace("LENGTH_MEASURE(25.4)", &format!("LENGTH_MEASURE({mm:?})"))
+}
+
+#[test]
+fn an_unrelated_part_does_not_change_which_units_are_one() {
+    // The solid is listed in one unit and its face in another, 0.75 parts in 10^12 apart. Another
+    // part has a mesh of its own in millimetres, as far from the first unit as that is from the
+    // second. All three are on either side of any border drawn from the least of them.
+    let (solid, face) = (1.000_000_000_000_75_f64, 1.000_000_000_001_5_f64);
+    let first = "#81=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    let conversion = format!(
+        "#81=(CONVERSION_BASED_UNIT('X',#181)LENGTH_UNIT()NAMED_UNIT(#6));\
+         #181=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({solid:?}),#7);"
+    );
+    let shape = shape_of_two("#10", &context(&odd_unit(face)), "#20");
+    assert!(shape.contains(first));
+    let shape = shape.replace(first, &conversion);
+    // Its ids are below those of the shape's representations, or above.
+    for (rep, id) in [(50, 400), (950, 960)] {
+        let other = format!(
+            "#{id}=PRODUCT('Other','Other','',(#17));\
+             #{}=PRODUCT_DEFINITION_FORMATION('','',#{id});\
+             #{}=PRODUCT_DEFINITION('','',#{},#8);#{}=PRODUCT_DEFINITION_SHAPE('','',#{});\
+             #{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{rep});\
+             #{rep}=TESSELLATED_SHAPE_REPRESENTATION('',(#{}),#{});\
+             #{}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#7,#3))\
+             REPRESENTATION_CONTEXT('',''));\
+             #{}=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));",
+            id + 1,
+            id + 2,
+            id + 1,
+            id + 3,
+            id + 2,
+            id + 4,
+            id + 3,
+            id + 5,
+            id + 6,
+            id + 6,
+            id + 5
+        );
+        let placed = |data: &str| -> Vec<(u64, u64)> {
+            let got = read(data);
+            let placed = got.read.products.meshes.iter();
+            placed.map(|p| (p.mesh, p.representation)).collect()
+        };
+        assert_eq!(placed(&shape), [(10, 90)]);
+        let mut both = placed(&(shape.clone() + &other));
+        both.sort_unstable();
+        assert_eq!(both, [(10, 90), (id + 5, rep)], "{rep}");
+    }
+}
+
+#[test]
+fn units_in_small_steps_do_not_run_together() {
+    // Each of the 1000 is 2^-51 from the next, and the last 1.44 parts in 10^12 from the first.
+    let edge = 1.000_000_000_001_f64;
+    let step = 2.0 * f64::EPSILON;
+    let steps: Vec<f64> = (1..=1_000).map(|k| edge + f64::from(k) * step).collect();
+    let legs = legs(1.0, edge, &steps);
+    assert_eq!(legs.len(), 2, "{legs:?}");
+    // The first that is past the unit of the one placed is placed too, and stands for the rest.
+    assert!(legs[1] > 1.000_000_000_001 && legs[1] < 1.000_000_000_001_01);
 }

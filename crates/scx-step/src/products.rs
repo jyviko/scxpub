@@ -263,9 +263,9 @@ pub(crate) fn tree<'a>(
         no_meshes: meshes.is_empty(),
         left_out: BTreeMap::new(),
         meshes: Vec::new(),
-        seen: BTreeSet::new(),
+        seen: BTreeMap::new(),
         path: Vec::new(),
-        units: same_units(&lengths.meshes),
+        lengths: &lengths.meshes,
         holders,
         had: None,
         known: BTreeMap::new(),
@@ -400,39 +400,30 @@ pub(crate) fn tree<'a>(
     ))
 }
 
-/// The length unit of a representation that lists meshes or mapped items, by [`same_units`];
-/// `None` where it has none that reads.
-type Unit = Option<usize>;
-/// Meshes of a shape that others of it have, each with the unit both are listed in: in another
-/// unit it is a mesh of another size.
+/// The length factor of a representation that lists meshes or mapped items, as the bits of the
+/// `f64`: the factors are all above zero, where the bits are in the order of the numbers. `None`
+/// where it has none that reads.
+type Unit = Option<u64>;
+/// Meshes of a shape that others of it have, each with the unit it is listed in: beside one of
+/// another unit it is a mesh of another size.
 type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
 
-/// How much greater than another a length factor can be and be the same unit: more than the
-/// rounding of a few conversions (a foot of 304.8 mm and one of 12 inches differ in the last bit
-/// of an `f64`), and too little to move the farthest point a mesh can have by 0.001 mm.
-const SAME_UNIT: f64 = 1.000_000_000_001;
+/// How much greater than another a length factor can be and be the same unit: 1 part in 10^12,
+/// which moves the farthest point a mesh can have by 0.001 mm, and 4 roundings of an `f64` for
+/// the conversions that gave the two (a foot of 304.8 mm and one of 12 inches differ in the last
+/// bit).
+const SAME_UNIT: f64 = 1.0 + (1e-12 + 4.0 * f64::EPSILON);
 
-/// The unit of each representation of `lengths` that has one, as a number that those of one
-/// unit share. The factors are compared, as two a last bit apart can round to two numbers: each
-/// with the least of a unit, so that no unit is wider than [`SAME_UNIT`], and at that edge with
-/// the one before, so that it is not between two that are a rounding apart.
-fn same_units(lengths: &LengthOf) -> BTreeMap<u64, usize> {
-    let mut factors: Vec<(f64, u64)> = lengths
-        .iter()
-        .filter_map(|(&rep, mm)| Some((*mm.as_ref().ok()?, rep)))
-        .collect();
-    factors.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut unit, mut least, mut last) = (0, 0.0, 0.0);
-    let mut units = BTreeMap::new();
-    for (mm, rep) in factors {
-        if mm > least * SAME_UNIT && mm > last * (1.0 + 4.0 * f64::EPSILON) {
-            unit += 1;
-            least = mm;
+/// Whether two length factors are one unit. Only the two decide it, no other unit of the file,
+/// and one that is the same unit as each of two others does not make those one.
+fn same_unit(a: Unit, b: Unit) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let (least, greatest) = (f64::from_bits(a.min(b)), f64::from_bits(a.max(b)));
+            greatest <= least * SAME_UNIT
         }
-        last = mm;
-        units.insert(rep, unit);
+        _ => a == b,
     }
-    units
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
@@ -455,15 +446,15 @@ struct Reach<'a> {
     /// The meshes placed.
     meshes: Vec<PlacedMesh>,
     /// The mapped items of each body or mesh placed in the instance being walked, and itself
-    /// after them. For a mesh each has the unit of the representation that lists it: the file
-    /// writes the target of a mapped item in it as it does a mesh. The instance, these items and
-    /// these units are all that its placement is made of, as an item names one map, and that has
-    /// its origin and one representation.
-    seen: BTreeSet<Vec<(u64, Unit)>>,
+    /// after them, with the units each mesh is placed in by them: for each of the items that of
+    /// the representation that lists it, as the file writes the target of a mapped item in it as
+    /// it does a mesh. The instance, these items and these units are all that its placement is
+    /// made of, as an item names one map, and that has its origin and one representation.
+    seen: BTreeMap<Vec<u64>, Vec<Vec<Unit>>>,
     /// The mapped items being walked, with their units.
     path: Vec<(u64, Unit)>,
-    /// The length unit of each representation that lists a mesh or a mapped item.
-    units: BTreeMap<u64, usize>,
+    /// The length factor of each representation that lists a mesh or a mapped item.
+    lengths: &'a LengthOf,
     holders: &'a mut Holders,
     /// The faces listed by the representations being walked that a solid or shell of theirs
     /// has.
@@ -474,7 +465,7 @@ struct Reach<'a> {
 
 impl Reach<'_> {
     /// The faces that a solid or shell listed with them has in `reps`, the representations of
-    /// the shape `key`.
+    /// the shape `key`: one listed in the same unit as the face, by the units of the two alone.
     fn had_among(&mut self, ps: &ProductStructure, key: (bool, usize), reps: &[usize]) -> Had {
         if self.holders.is_empty() {
             return None;
@@ -492,30 +483,57 @@ impl Reach<'_> {
             of.extend(r.items.iter().map(|i| i.entity));
         }
         let mut had = BTreeSet::new();
-        for (unit, items) in listed {
-            had.extend(self.holders.had(&items).into_iter().map(|i| (unit, i)));
+        // In the order of the units, so those that are one with each stand around it.
+        let listed: Vec<_> = listed.into_iter().collect();
+        for (at, (unit, items)) in listed.iter().enumerate() {
+            let one = |(other, _): &&(Unit, BTreeSet<u64>)| same_unit(*unit, *other);
+            let (before, after) = listed.split_at(at);
+            let after = after.iter().skip(1).take_while(one);
+            let mut near = before.iter().rev().take_while(one).chain(after).peekable();
+            let found = if near.peek().is_none() {
+                self.holders.had(items)
+            } else {
+                let mut beside = items.clone();
+                // Where the look-ups do not suffice for all, the faces of the rest are kept.
+                for (_, others) in near {
+                    if !self.holders.take(others.len()) {
+                        break;
+                    }
+                    beside.extend(others);
+                }
+                self.holders.had(&beside)
+            };
+            let own = found.into_iter().filter(|i| items.contains(i));
+            had.extend(own.map(|i| (*unit, i)));
         }
         let had = (!had.is_empty()).then(|| Rc::new(had));
         self.known.insert(key, had.clone());
         had
     }
 
-    /// The length unit of representation `rep` (entity id).
+    /// The length factor of representation `rep` (entity id).
     fn unit(&self, rep: u64) -> Unit {
-        self.units.get(&rep).copied()
+        let mm = self.lengths.get(&rep)?.as_ref().ok()?;
+        Some(mm.to_bits())
     }
 
     /// Places `mesh`, once in an instance by the same items in the same units: a shape written in
-    /// several representations can list it in each.
+    /// several representations can list it in each. It is compared with those placed, so that
+    /// each one left out is as large as one that is there.
     fn place_mesh(&mut self, mesh: PlacedMesh) {
         let limit = tessellated::MAX_PLACED_MESHES;
-        let mut key = self.path.clone();
-        key.push((mesh.mesh, self.unit(mesh.representation)));
-        if self.seen.contains(&key) {
+        let last = (mesh.mesh, self.unit(mesh.representation));
+        let (key, units): (Vec<u64>, Vec<Unit>) = self.path.iter().copied().chain([last]).unzip();
+        let placed = self.seen.get(&key).map_or(&[][..], Vec::as_slice);
+        let is = |of: &Vec<Unit>| of.iter().zip(&units).all(|(a, b)| same_unit(*a, *b));
+        let found = placed.iter().position(is);
+        // A mesh placed in many units is looked at once for each, so the walk stays bounded.
+        self.looked_at += found.unwrap_or(placed.len());
+        if found.is_some() {
             return;
         }
         if self.meshes.len() < limit {
-            self.seen.insert(key);
+            self.seen.entry(key).or_default().push(units);
             self.meshes.push(mesh);
         } else {
             self.say(ImportWarning::MeshesLeftOut { limit });
@@ -968,9 +986,8 @@ impl Walk<'_> {
             match &item.kind {
                 ItemKind::Body(_) if reach.no_bodies => {}
                 ItemKind::Body(kind) => {
-                    let key = via.iter().chain([&item.entity]).map(|&i| (i, None));
-                    let key: Vec<_> = key.collect();
-                    if reach.seen.contains(&key) {
+                    let key: Vec<u64> = via.iter().copied().chain([item.entity]).collect();
+                    if reach.seen.contains_key(&key) {
                         continue;
                     }
                     if out.len() >= MAX_PLACED {
@@ -980,7 +997,7 @@ impl Walk<'_> {
                         reach.full |= reach.no_meshes;
                         continue;
                     }
-                    reach.seen.insert(key);
+                    reach.seen.insert(key, Vec::new());
                     out.push(PlacedBody {
                         body: item.entity,
                         kind: *kind,
