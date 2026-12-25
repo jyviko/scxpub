@@ -163482,3 +163482,18 @@ No chain joins its links yet, so no result changes.
   `radial::joint_sections`, `seam_joint::cut_seams`.
 - **Held by a test:** a run joined over a NURBS wall's own cut, from either end, owes `TraceAtSeam`; a first link that owes another
   proof keeps that one, which hides the cut's.
+
+## PF7118 as built, slice 3c (12-25): a trace runs over a pair; the gate stands at its exit
+No chain joins its links yet, so no result changes.
+- **The joint (corrects slice 3b):** a spline's or a line's second edge starts at the very parameter the first ends at. Over any
+  gap, also one within the rounding of a long edge, a spline can leave the joint and come back to it. Only an angle has room.
+- **Measuring takes the pair:** a chain's wedge at the pair's own middle, on the edge there; the widest, the narrowest and the
+  accuracy over both edges; `chamfer_section::on_chain`, `radial::joint_sections`, `seam_joint::cut_seams`, a neighbour's estimate.
+  A pair of which one edge's side rolls over onto another face and the other's does not is refused `SeveralEdges`.
+- **After the march:** past an end, the roll-on, joined runs, the centre conics, the net's sections, `runout::run_on`, where a rail
+  leaves its face (`leave.rs`) and the held cap at an end read the pair's outer ends and its whole range.
+- **Held by a test:** the leaning rod of PF7209 (15 degrees, rounds of 0.05 and 0.11) with its seam at 90 degrees, which parts the
+  edge, traces the balls and the kinds of end it has with the seam at 180, which does not; in both orders of the pair.
+- **The gate** (`Chain::one_edge_each`) stands where the chain's trace is handed on, and before anything takes a chain that starts
+  off its face, be it the trace or the groove's width that says so. Past it the corners, the geometry and the insert read
+  `EdgePieces::sole`, which itself still gives the first edge in a release build.
