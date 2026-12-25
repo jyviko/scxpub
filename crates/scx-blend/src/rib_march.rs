@@ -288,23 +288,11 @@ impl Eval {
             (g11 * r2 - g12 * r1) / det,
         ))
     }
-
-    /// The most each parameter changes over `reach` along the surface here, by its first
-    /// partials; `None` where they are parallel.
-    fn farthest(&self, reach: f64) -> Option<Point2> {
-        let across = self.su.cross(self.sv).length();
-        let by = Point2::new(
-            reach * self.sv.length() / across,
-            reach * self.su.length() / across,
-        );
-        (across > 0.0 && by.x.is_finite() && by.y.is_finite()).then_some(by)
-    }
 }
 
-/// Whether the surface is one piece over the parameters from `lo` to `hi`: a plane, a quadric or
-/// a torus always, a net where no knot line meets that box. The ends of a net's domain are none,
-/// as its end pieces run on past them, but where it repeats, the box keeps inside them.
-fn one_piece(s: &Surface, lo: Point2, hi: Point2) -> bool {
+/// Whether the surface is one piece everywhere: a plane, a quadric or a torus, or a net of a
+/// single span each way that does not repeat.
+fn one_piece(s: &Surface) -> bool {
     let net = match s {
         Surface::Plane(_)
         | Surface::Cylinder(_)
@@ -316,16 +304,9 @@ fn one_piece(s: &Surface, lo: Point2, hi: Point2) -> bool {
         // a kind not known here is not shown to be one piece
         _ => return false,
     };
-    let clear = |axis: ParamAxis, lo: f64, hi: f64| {
-        let domain = net.knot_vector(axis).domain();
-        let (from, to) = (domain.min(), domain.max());
-        let repeats = net.period(axis).is_some();
-        let clear = |k: f64| k < lo || k > hi || (!repeats && (k <= from || k >= to));
-        lo <= hi
-            && net.knots(axis).iter().all(|k| clear(*k))
-            && (!repeats || (from < lo && hi < to))
-    };
-    clear(ParamAxis::U, lo.x, hi.x) && clear(ParamAxis::V, lo.y, hi.y)
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .all(|axis| net.period(axis).is_none() && net.knot_vector(axis).span_count() == 1)
 }
 
 /// The pair being marched.
@@ -498,30 +479,6 @@ impl Pair<'_> {
         let to = Rate::along(&st, tn)?;
         let gap = self.span(cur, lead, &st, &to)?;
         (gap <= FIT * self.tol).then_some((st, tn, to, gap))
-    }
-
-    /// Whether every place a march between `ends` can reach, no farther than `reach` from either,
-    /// lies on one piece of each surface ([`one_piece`]): its parameters' box is as far about
-    /// each end's as that length can take them by the surface's rates there.
-    fn one_piece(&self, ends: [&State; 2], reach: f64) -> bool {
-        (0..2).all(|k| {
-            let Some(s) = self.s.get(k) else {
-                return false;
-            };
-            let about = ends.map(|e| {
-                let (uv, at) = (e.uv.get(k)?, e.at.get(k)?);
-                let by = at.farthest(reach)?;
-                Some([uv.x - by.x, uv.y - by.y, uv.x + by.x, uv.y + by.y])
-            });
-            let [Some(a), Some(b)] = about else {
-                return false;
-            };
-            one_piece(
-                s,
-                Point2::new(a[0].min(b[0]), a[1].min(b[1])),
-                Point2::new(a[2].max(b[2]), a[3].max(b[3])),
-            )
-        })
     }
 
     /// The parameters on surface `k` of `q`, and the surface there, found by Gauss-Newton from
@@ -3358,13 +3315,11 @@ fn march(
     let hmax = len / 8.0;
     // the first trial is no shorter than the zone the curve check reads a span as an inner pole
     // by: a cut just past twice the zone long took a step of 6.4e-7 (row `PF8620`). Only where the
-    // zone is within the tolerance and a step may be that long, and all the march can reach (its
-    // most chords, and a last step) is one piece of each surface: over more of them every later
-    // station moves with the first, and the
+    // zone is within the tolerance and a step may be that long, and each surface is one piece
+    // ([`one_piece`]): on a net of more spans every later station moves with the first, and the
     // readings can pass over a bow that those of a thirty-second meet
     let mut h = len / 32.0;
-    let reach = (LONG + 1.0) * len;
-    if INNER_POLE_ZONE <= tol.min(hmax) && pair.one_piece([&first, &last], reach) {
+    if INNER_POLE_ZONE <= tol.min(hmax) && pair.s.into_iter().all(one_piece) {
         h = h.max(INNER_POLE_ZONE);
     }
     let mut cur = first;
@@ -5400,35 +5355,70 @@ mod tests {
         assert!(off.is_empty(), "PF8995: the rib is off the cut: {off:?}");
     }
 
-    /// A net is one piece between its knot lines, on none of them, and past its own ends.
-    /// A plane is one everywhere.
+    /// The wall's cut runs from `x = 0` out over its knots at `v = a` and `b` and back, bowing
+    /// 2e-5 between them, where its first partials at both ends reach neither: a first step of the
+    /// pole zone took the chord. On a net of more than one span the march keeps its thirty-second,
+    /// and refuses (review 1292X).
     #[test]
-    fn a_net_is_one_piece_between_its_knot_lines() {
-        let row = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 1.0]];
-        let points: Vec<[f64; 3]> = [0.0, 1.0, 2.0].into_iter().flat_map(row).collect();
-        let wall = NurbsSurface::new(
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(3, 2, points).unwrap(),
-            None,
-        )
-        .unwrap();
-        let wall = Surface::Nurbs(Arc::new(wall));
-        let on = |s: &Surface, lo: f64, hi: f64| {
-            one_piece(s, Point2::new(lo, 0.0), Point2::new(hi, 0.5))
-        };
-        for (lo, hi, one) in [
-            (0.0, 0.9, true),
-            (-0.5, 0.9, true),
-            (1.1, 2.5, true),
-            (0.5, 1.0, false),
-            (1.0, 1.5, false),
-            (0.9, 1.1, false),
-        ] {
-            assert_eq!(on(&wall, lo, hi), one, "{lo} to {hi}");
+    fn a_first_step_does_not_pass_over_a_bow_between_knots_far_off() {
+        let (l, b) = (20.1e-6, 185e-6);
+        for wide in [5e-8, 1e-7, 1.5e-7, 2e-7, 2.5e-7] {
+            let a = b - wide;
+            let v = [&[-1e-3; 5][..], &[a; 3], &[b; 3], &[1e-3; 5]].concat();
+            let points: Vec<[f64; 3]> = (0..5_u8)
+                .flat_map(|i| {
+                    let out = if i == 2 { 16.0 * b / 6.0 } else { 0.0 };
+                    v.windows(4).skip(1).take(11).map(move |w| {
+                        let bow = if *w == [a, a, b, b] {
+                            16.0 * 2e-5 / 6.0
+                        } else {
+                            0.0
+                        };
+                        let at = w.iter().sum::<f64>() / 4.0;
+                        [f64::from(i) * l / 4.0, bow, at - out]
+                    })
+                })
+                .collect();
+            let wall = NurbsSurface::new(
+                KnotVector::new(4, [[0.0; 5], [l; 5]].concat()).unwrap(),
+                KnotVector::new(4, v.clone()).unwrap(),
+                Net::new(5, 11, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let rib = between(
+                &Surface::Nurbs(Arc::new(wall)),
+                &plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+                [None, None],
+                [0.0, l].map(|x| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2])),
+                5e-6,
+                5e-6,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert!(matches!(rib, Err(Miss::Declined)), "{wide:e}: {rib:?}");
         }
-        let flat = plane(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-        assert!(on(&flat, -5.0, 5.0));
+    }
+
+    /// A net is one piece where it has a single span each way, a plane always.
+    #[test]
+    fn a_net_is_one_piece_of_a_single_span_each_way() {
+        let wall = |knots: Vec<f64>| {
+            let row = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 1.0]];
+            let count = knots.len() - 2;
+            let points = knots.iter().skip(1).take(count).flat_map(|x| row(*x));
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots.clone()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(count, 2, points.collect()).unwrap(),
+                None,
+            );
+            Surface::Nurbs(Arc::new(net.unwrap()))
+        };
+        assert!(one_piece(&wall(vec![0.0, 0.0, 2.0, 2.0])));
+        assert!(!one_piece(&wall(vec![0.0, 0.0, 1.0, 2.0, 2.0])));
+        assert!(one_piece(&plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0))));
     }
 
     /// The height of [`past_a_bow`]'s low bow.
