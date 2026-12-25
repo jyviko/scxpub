@@ -601,7 +601,7 @@ pub(crate) fn net_cover(
     Some((uv, past * (hull.max() - hull.min()).length()))
 }
 
-/// The control points of `s` over the box `uv` cut into `pieces` by `pieces` boxes, or
+/// The control points of `s` over the box `uv`, all of it, cut into `pieces` by `pieces` boxes, or
 /// `None` when a piece cannot be cut out.
 pub(crate) fn net_hull(
     s: &scx_nurbs_surface::NurbsSurface<3>,
@@ -609,7 +609,13 @@ pub(crate) fn net_hull(
     pieces: u32,
 ) -> Option<Vec<Point3>> {
     let k = f64::from(pieces);
-    let at = |a: f64, b: f64, i: u32| a + (b - a) * f64::from(i) / k;
+    // The box's own two sides at the ends: `a + (b - a)` can fall short of `b`, and over a short
+    // last span that is a good part of the zone.
+    let at = |a: f64, b: f64, i: u32| match i {
+        0 => a,
+        i if i == pieces => b,
+        i => a + (b - a) * f64::from(i) / k,
+    };
     let (u0, u1, v0, v1) = (uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max());
     let mut out = Vec::new();
     for i in 0..pieces {

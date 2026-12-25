@@ -356,11 +356,12 @@ mod tests {
 
     use std::sync::Arc;
 
-    use scx_brep::Document;
     use scx_brep::op::{PlainCx, Proofs};
+    use scx_brep::{Document, Use, UseGeom};
+    use scx_curve::Curve2;
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
 
     /// The level sheet at height 1 over `x` from 0 to `8192 end` and `y` from -0.5 to 1.5, `x`
@@ -421,6 +422,96 @@ mod tests {
             let (_, hi) = read.unwrap();
             let far = 8192.0 * reach;
             assert!(hi >= far && hi < far + 1e-9, "swapped {swapped}: {hi}");
+        }
+    }
+
+    /// A net whose last span is `2^-22` long and 8192 wide, from a first that starts at -1: the end
+    /// `b = 1 + 2^-52` is not `-1 + (b + 1)`, which rounds to 1, 7.6e-6 short of it in space. The
+    /// bound reads the net up to `b` itself, for a face that ends there and for one that runs on
+    /// by as much again.
+    #[test]
+    fn a_face_to_the_end_of_a_short_last_span_is_bounded_to_the_end() {
+        let doc = Document::default();
+        let b = 1.0 + f64::EPSILON;
+        let knee = b - 1.0 / 4_194_304.0;
+        let past = 8192.0 / 1_073_741_824.0;
+        let line = |k: Vec<f64>| KnotVector::new(1, k).unwrap();
+        let (along, across) = (vec![-1.0, -1.0, knee, b, b], vec![0.0, 0.0, 1.0, 1.0]);
+        for (swapped, end, far) in [
+            (false, b, 8193.0),
+            (true, b, 8193.0),
+            (false, b + f64::EPSILON, 8193.0 + past),
+            (true, b + f64::EPSILON, 8193.0 + past),
+        ] {
+            let size = [far, 1.0, 1.0].map(Length::from_mm);
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let top = block
+                .faces()
+                .find(|f| f.uses().all(|u| u.start().point().z > 0.5))
+                .unwrap()
+                .id();
+            let xs = [0.0, 1.0, 8193.0];
+            let net = if swapped {
+                let points = [1.0, 0.0].map(|y| xs.map(|x| [x, y, 1.0])).concat();
+                let net = Net::new(2, 3, points).unwrap();
+                NurbsSurface::new(line(across.clone()), line(along.clone()), net, None)
+            } else {
+                let points = xs.map(|x| [0.0, 1.0].map(|y| [x, y, 1.0])).concat();
+                let net = Net::new(3, 2, points).unwrap();
+                NurbsSurface::new(line(along.clone()), line(across.clone()), net, None)
+            };
+            // each side's image: along x with a corner at the knee, as the net goes
+            let image = |p: Point3| {
+                let u = if p.x < 0.5 {
+                    -1.0
+                } else if p.x < 2.0 {
+                    knee
+                } else {
+                    end
+                };
+                if swapped { [1.0 - p.y, u] } else { [u, p.y] }
+            };
+            let mut d = block.edit();
+            let edges: Vec<_> = block.face(top).unwrap().uses().map(Use::edge).collect();
+            let uses: Vec<_> = edges
+                .iter()
+                .map(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        panic!("a block's edge is a line");
+                    };
+                    let (t0, t1) = (interval.min(), interval.max());
+                    let (p0, p1) = (curve.point(t0), curve.point(t1));
+                    let (mut knots, mut points) = (vec![t0, t0], vec![image(p0)]);
+                    if (p1.x - p0.x).abs() > 1.0 {
+                        knots.push(t0 + (t1 - t0) * (1.0 - p0.x) / (p1.x - p0.x));
+                        points.push(image(Point3::new(1.0, p0.y, p0.z)));
+                    }
+                    knots.extend([t1, t1]);
+                    points.push(image(p1));
+                    let curve = NurbsCurve::new(line(knots), points, None).unwrap();
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(Arc::new(curve)),
+                        interval: *interval,
+                    }
+                })
+                .collect();
+            d.edit_face(top, |r| {
+                r.surface = Surface::Nurbs(Arc::new(net.unwrap()));
+                let all = r.loops.iter_mut().flat_map(|l| &mut l.uses);
+                for (u, geom) in all.zip(uses) {
+                    u.geom = geom;
+                }
+            })
+            .unwrap();
+            let body = d.finish(&doc).unwrap().0;
+            let (lo, hi) = extent(body.face(top).unwrap(), Vec3::X).unwrap();
+            assert!(
+                lo <= 0.0 && hi >= far && hi < far + 1e-8,
+                "swapped {swapped}, to {far}: {lo} {hi}"
+            );
         }
     }
 }
