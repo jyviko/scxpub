@@ -43045,9 +43045,9 @@ solidcore::surface::face_pair::bisector	solidcore-kernel	surface/face_pair.rs	23
 solidcore::surface::surface_point_solve::p3::leave_saddle_along	solidcore-kernel	surface/surface_point_solve/p3.rs	123	131	surface	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
 solidcore::blend::fillet_executive::session::keep_features::lean	solidcore-blend	blend/fillet_executive/session/keep_features.rs	369	20	blend	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
 solidcore::blend::fillet_solver::p2::centre_a_radius_from	solidcore-blend	blend/fillet_solver/p2.rs	436	20	blend	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
-solidcore::blend::run_out::plan_past_narrow_side	solidcore-blend	blend/run_out.rs	2458	68	blend	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
+solidcore::blend::run_out::plan_past_narrow_side	solidcore-blend	blend/run_out.rs	2458	68	blend	replaced	scx_blend::outline::keep		PI-ledger	PF7858: decided in the round's own outline, foot or outer edge alike; rolling past is the crease trim's
 solidcore::blend::run_out::far_side	solidcore-blend	blend/run_out.rs	2531	53	blend	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
-solidcore::blend::run_out::past_narrow_side	solidcore-blend	blend/run_out.rs	2674	20	blend	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
+solidcore::blend::run_out::past_narrow_side	solidcore-blend	blend/run_out.rs	2674	20	blend	replaced	scx_blend::outline::touch		PI-ledger	PF7858: the ball of the outline
 solidcore::blend::run_out::reversed	solidcore-blend	blend/run_out.rs	2955	44	blend	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
 solidcore::offset::offset_executive::reach::opening::Section::of	solidcore-offset	offset/offset_executive/reach/opening.rs	359	68	offset	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
 solidcore::offset::offset_executive::reach::opening::Section::interval	solidcore-offset	offset/offset_executive/reach/opening.rs	429	3	offset	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
@@ -43753,7 +43753,7 @@ solidcore::blend::fillet_geom::tangent_end_rib::align_closed_end_uv	solidcore-bl
 solidcore::blend::fillet_standard_solver::p1::smooth_two_arc_sections	solidcore-blend	blend/fillet_standard_solver/p1.rs	3149	25	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::blend::round_chain::crosses_round	solidcore-blend	blend/round_chain.rs	104	24	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::blend::round_chain::joins_chain	solidcore-blend	blend/round_chain.rs	136	13	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore::blend::run_out::chamfer_keeping_far_edge	solidcore-blend	blend/run_out.rs	2891	16	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
+solidcore::blend::run_out::chamfer_keeping_far_edge	solidcore-blend	blend/run_out.rs	2891	16	blend	replaced	scx_blend::outline::chord_past		PI-ledger	PF7858: also for two typed distances
 solidcore::offset::offset_executive::crossing_loops::passes_through_at	solidcore-offset	offset/offset_executive/crossing_loops.rs	599	43	offset	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::sweep::loft_sections::open::space::v3	solidcore-sweep	sweep/loft_sections/open/space.rs	72	3	make	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::sweep::loft_sections::open::space::plain	solidcore-sweep	sweep/loft_sections/open/space.rs	79	10	make	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
@@ -45436,12 +45436,12 @@ solidcore::blend::paired_riser::trace	solidcore-blend	blend/paired_riser.rs	363	
 solidcore::blend::paired_riser::trace_candidate	solidcore-blend	blend/paired_riser.rs	375	223	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::paired_riser::ConsumedRiser::install	solidcore-blend	blend/paired_riser.rs	616	16	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::paired_riser::ConsumedRiser::install_constructed	solidcore-blend	blend/paired_riser.rs	633	202	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::rim_run_out::whole_circle	solidcore-blend	blend/rim_run_out.rs	54	16	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::rim_run_out::coaxial	solidcore-blend	blend/rim_run_out.rs	72	4	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::rim_run_out::plan_past_narrow_side	solidcore-blend	blend/rim_run_out.rs	84	184	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::rim_run_out::whole_circle	solidcore-blend	blend/rim_run_out.rs	54	16	blend	replaced	scx_blend::outline::setup		PI-ledger	PF7858
+solidcore::blend::rim_run_out::coaxial	solidcore-blend	blend/rim_run_out.rs	72	4	blend	replaced	scx_blend::outline::setup		PI-ledger	PF7858
+solidcore::blend::rim_run_out::plan_past_narrow_side	solidcore-blend	blend/rim_run_out.rs	84	184	blend	partial	scx_blend::outline::keep		PI-ledger	PF7858: the kept edge, rounds and chamfers; rolled past is PF7856
 solidcore::blend::rim_run_out::room_outward	solidcore-blend	blend/rim_run_out.rs	273	25	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::rim_run_out::plane_disc	solidcore-blend	blend/rim_run_out.rs	300	9	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::rim_run_out::far_circle	solidcore-blend	blend/rim_run_out.rs	314	40	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::rim_run_out::far_circle	solidcore-blend	blend/rim_run_out.rs	314	40	blend	replaced	scx_blend::outline::rims_of_face		PI-ledger	PF7858
 solidcore::blend::rim_run_out::floor_normal	solidcore-blend	blend/rim_run_out.rs	359	53	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::rim_run_out::chamfer_rolled_past	solidcore-blend	blend/rim_run_out.rs	417	45	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::round_into_wall::WallColumn::drawn_in	solidcore-blend	blend/round_into_wall.rs	161	7	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
@@ -45457,7 +45457,7 @@ solidcore::blend::run_on::run_on_turns	solidcore-blend	blend/run_on.rs	36	29	ble
 solidcore::blend::run_on::first_at_step	solidcore-blend	blend/run_on.rs	70	33	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::run_on::in_order	solidcore-blend	blend/run_on.rs	106	39	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::run_out::RunOut::section_pieces	solidcore-blend	blend/run_out.rs	248	71	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::run_out::straight_narrow_side	solidcore-blend	blend/run_out.rs	2604	42	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::run_out::straight_narrow_side	solidcore-blend	blend/run_out.rs	2604	42	blend	replaced	scx_blend::outline::rims_of_face		PI-ledger	PF7858: a sharp far edge of either bend
 solidcore::blend::run_out::kept_holds	solidcore-blend	blend/run_out.rs	2649	22	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::run_out::round_past_side	solidcore-blend	blend/run_out.rs	2699	185	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::run_out::chamfer_keeping_side	solidcore-blend	blend/run_out.rs	2911	42	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)

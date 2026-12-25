@@ -715,7 +715,9 @@ impl SurfaceExtension {
 #[non_exhaustive]
 pub enum WallFoot {
     /// The blend stops on the wall carried on down through the face: the material under the
-    /// wall's foot stays (a wall that leans goes on along its own surface, row `PF6778`, Brett
+    /// wall's foot stays. (A lone blend whose far boundary on that face is the wall's foot all along the
+    /// edge ends at the foot instead, under [`EdgeOverflow::KeepEdges`]: it has not reached the
+    /// wall. Row `PF7858`, Brett D134.) (a wall that leans goes on along its own surface, row `PF6778`, Brett
     /// D113; the pin's rounds; new designs, and saved designs reopened). For a boss inside the
     /// band that is planes, cylinders, cones, balls, ring tori and nets, a net past its end along
     /// its end tangents (row `PF7036`); a wall with no such continuation down to the blend is
@@ -800,8 +802,10 @@ pub enum NamedFit {
 
 /// What a lone convex round does where the ball runs past the far edge of a face beside its
 /// edge (row `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module
-/// `outline`). Only a request of one edge keeps the edge; a request of several rolls past
-/// whatever this asks, as the pin's does.
+/// `outline`). An outer far edge is kept only in a request of one edge, as the pin's; a wall's
+/// foot (row `PF7858`) in a request of several too, by each blend that shares no corner with
+/// another picked edge, and rolled past with a warning by one that does; by all of the request's
+/// where some pick's cut reaches another's that keeps its foot, or that foot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EdgeOverflow {
@@ -821,6 +825,14 @@ pub enum EdgeOverflow {
     /// A concave round is decided so only where a ball sits in a ring groove, its contact past
     /// the groove's sharp rim (row `PF6362`): the rim is kept and the ball rolls on it, up to the
     /// size that reaches a corner of that rim.
+    /// A lone chamfer wider than one of its faces ends at that face's far edge, where it is a foot, and keeps its
+    /// distance on the other (row `PF7858`), named by a
+    /// [`NotHonoured::DistanceStopsAtEdge`](scx_brep::op::NotHonoured::DistanceStopsAtEdge)
+    /// warning; one of a typed angle keeps the angle, rolled past and named so, or is refused.
+    /// The far edge is that boundary over the whole length of the picked edge, in one piece or
+    /// split into several; a wall's foot along a part of it is none. Where the foot runs the whole
+    /// length at a slant, no one section ends on it: the blend rolls past, named
+    /// [`NotHonoured::EdgeRolledPast`](scx_brep::op::NotHonoured::EdgeRolledPast).
     /// The round at a boss's foot on a flat face that runs past the block's side (rows
     /// `PF2225`, `PF3042`, `PF4458`) does not read the option: the side cuts it under either.
     #[default]
@@ -836,6 +848,11 @@ pub enum EdgeOverflow {
     /// however a seam splits its circle (row `PF6362`). The blend sets it; not for callers.
     #[doc(hidden)]
     KeepGrooveRim,
+    /// [`Self::KeepGrooveRim`] once the request's walls' feet are decided (row `PF7858`): those kept are
+    /// cut first, and a blend run inside the request's own, on some of its picks, keeps no other. The
+    /// blend sets it; not for callers.
+    #[doc(hidden)]
+    FeetDecided,
 }
 
 /// What a blend does with an asked edge that a round of the same request wider than its

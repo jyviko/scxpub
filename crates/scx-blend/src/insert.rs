@@ -2627,9 +2627,25 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let before = cx.scratch.charged();
-    let made = blend_step(body, asks, opts, cx)?;
+    let mut made = blend_step(body, asks, opts, cx)?;
+    // a foot passed and not kept (row PF7858) is said, whatever route built the blend; the
+    // read is the operation's own, so a budget that ends in it does not drop what it would say
+    let mut budget = cx.budget();
     let spent = cx.scratch.charged().saturating_sub(before);
-    crate::cut_edges::noted(body, asks, made, spent, cx)
+    budget.record(spent);
+    let warned = &made.done.report.warnings;
+    let past =
+        crate::outline::feet_passed(body, asks, opts, &made.made, warned, &mut budget, cx.stop)?;
+    let read = budget.used().saturating_sub(spent);
+    cx.scratch.note_charged(read);
+    let report = &mut made.done.report;
+    report.work += read;
+    if !past.is_empty() {
+        report.warnings.extend(past.into_iter().map(rolled_past));
+        report.warnings.sort();
+        report.warnings.dedup();
+    }
+    crate::cut_edges::noted(body, asks, made, spent + read, cx)
 }
 
 /// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a
@@ -2795,7 +2811,8 @@ fn ordinary(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // only a request of one edge keeps a face's far edge (row PF3892, the pin's
-    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past.
+    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past,
+    // but for an edge that keeps a wall's foot apart from the others (row PF7858, [`feet_in_turns`]).
     // The rim of a groove a ball sits in keeps the option as asked, read on its own chain: a
     // turned seam cuts that one circle in several edges, and an edge picked elsewhere is no
     // reason to cross it, nor a ball elsewhere one to keep another face's edge (row PF6362)
@@ -3913,18 +3930,31 @@ fn blend_picked_once(
     let warned = cx.scratch.owed_mark();
     let (honoured, unhonoured) = unhonoured_setbacks(body, asks, opts, cx)?;
     let opts = honoured.as_ref().unwrap_or(opts);
-    // rounds whose chain passes a vertex where two plane faces only touch: the round between
-    // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
-    // the rounds of a cone's rim and a flat's outline on it that run into each other, touch or
-    // not: each cut where it meets the other (row PF6586, decided from the geometry)
-    let made = match crate::cone_flat::first(body, asks, opts, cx)? {
-        Some(made) => made,
-        None => match crate::touching_faces::first(body, asks, opts, cx)? {
-            Some(made) => made,
-            None => blend_rims(body, asks, opts, cx)?,
-        },
+    // an edge wider than its face up to a wall's foot keeps the foot in a larger request too, apart from
+    // the others' corners (row PF7858): each built alone, the others after
+    // (on one allowance with the blend; a request that holds no such edge has been read for one:
+    // the report's work too)
+    let mut left = cx.budget();
+    let feet = cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cx))?;
+    let decided;
+    let opts = if opts.edge_overflow == crate::EdgeOverflow::KeepGrooveRim {
+        decided = BlendOptions {
+            edge_overflow: crate::EdgeOverflow::FeetDecided,
+            ..opts.clone()
+        };
+        &decided
+    } else {
+        opts
+    };
+    let (made, read) = if let Some(made) = feet {
+        (made, 0)
+    } else {
+        let read = left.used();
+        let made = cx.metered(&mut left, |cx| picked_whole(body, asks, opts, cx))?;
+        (made, read)
     };
     let mut made = fins_noted(body, asks, made, cx)?;
+    made.done.report.work += read;
     let noted = cx.scratch.take_warnings(warned);
     if !unhonoured.is_empty() || !noted.is_empty() {
         let warnings = &mut made.done.report.warnings;
@@ -3934,6 +3964,148 @@ fn blend_picked_once(
         warnings.dedup();
     }
     Ok(made)
+}
+
+/// `asks` built together, each edge picked once.
+fn picked_whole(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    // rounds whose chain passes a vertex where two plane faces only touch: the round between
+    // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
+    // the rounds of a cone's rim and a flat's outline on it that run into each other, touch or
+    // not: each cut where it meets the other (row PF6586, decided from the geometry)
+    if let Some(made) = crate::cone_flat::first(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    blend_rims(body, asks, opts, cx)
+}
+
+/// A request of several edges, some of whose blends would each keep a wall's foot if asked alone (row
+/// `PF7858`, [`crate::outline::decided`]) and share no corner with another picked edge: those
+/// built first, one after another, each as alone, then the others together. A picked edge that
+/// shares a corner with one, or stands on the foot, leaves that one with the others: the kept
+/// section would need a corner of its own there, which is not built, so it rolls past, and that is said
+/// ([`crate::outline::feet_passed`]). Where another pick's cut overlaps one that keeps its foot, or
+/// reaches that foot ([`crate::outline::with_room`]), none is kept apart and the request is built as
+/// a whole at once (`None`), its feet rolled past. All of it is read on `body` before anything is
+/// cut; a turn that is refused is the request's refusal.
+///
+/// # Errors
+///
+/// A turn's refusal, a spent budget or a stop.
+// perf: [`crate::outline::foot_beside`] per asked edge; a plan of one edge for each found
+fn feet_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    // the option of a request of several edges that asks to keep edges ([`ordinary`])
+    if opts.edge_overflow != crate::EdgeOverflow::KeepGrooveRim
+        || opts.wall_foot != WallFoot::Stop
+        || !(opts.setbacks.is_empty() && opts.edge_turns.is_empty() && opts.corner_at.is_empty())
+        || body.resolution() != cx.doc.resolution()
+    {
+        return Ok(None);
+    }
+    let alone = BlendOptions {
+        edge_overflow: crate::EdgeOverflow::KeepEdges,
+        ..opts.clone()
+    };
+    let ends = |e: EdgeId| body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());
+    let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let tolerance = cx.doc.resolution().approx();
+    let mut budget = cx.budget();
+    let mut alone_kept: Vec<(crate::outline::KeptPick, BlendAsk)> = Vec::new();
+    for ask in asks {
+        for &e in &ask.edges {
+            let foot = crate::outline::foot_beside(body, ask, e, &mut budget, cx.stop)?;
+            let Some(foot) = foot.filter(|f| !f.slanted && !f.outer) else {
+                continue;
+            };
+            let own_ends = ends(e);
+            let near = |v: VertexId| {
+                own_ends.contains(&v)
+                    || body
+                        .vertex(v)
+                        .is_some_and(|x| crate::outline::on_foot(body, e, foot.edge, x.point()))
+            };
+            if asked
+                .iter()
+                .any(|&o| o != e && ends(o).into_iter().any(near))
+            {
+                continue;
+            }
+            let own = [BlendAsk {
+                edges: vec![e],
+                size: ask.size.clone(),
+                section: ask.section,
+            }];
+            let plan = checked_plan(
+                body,
+                &own,
+                &alone,
+                Earlier::default(),
+                tolerance,
+                cx,
+                &mut budget,
+            );
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                    return Err(e);
+                }
+                // not planned alone: the request as a whole says why
+                Err(_) => continue,
+            };
+            let kept = crate::outline::kept_pick(body, &plan, &own, &alone, &mut budget, cx)?;
+            let [own] = own;
+            alone_kept.extend(kept.map(|k| (k, own)));
+        }
+    }
+    let picks: Vec<_> = alone_kept.iter().map(|(k, _)| *k).collect();
+    let room = crate::outline::with_room(body, &picks, asks, &mut budget, cx.stop)?;
+    let mut turns: Vec<Vec<BlendAsk>> = Vec::new();
+    if room {
+        turns.extend(alone_kept.into_iter().map(|(_, own)| vec![own]));
+    }
+    let work = budget.used();
+    cx.scratch.note_charged(work);
+    if turns.is_empty() {
+        return Ok(None);
+    }
+    let first: Vec<EdgeId> = turns
+        .iter()
+        .flatten()
+        .flat_map(|a| a.edges.clone())
+        .collect();
+    let rest: Vec<BlendAsk> = asks
+        .iter()
+        .filter_map(|a| {
+            let edges: Vec<EdgeId> = a
+                .edges
+                .iter()
+                .copied()
+                .filter(|e| !first.contains(e))
+                .collect();
+            (!edges.is_empty()).then(|| BlendAsk {
+                edges,
+                size: a.size.clone(),
+                section: a.section,
+            })
+        })
+        .collect();
+    let feet = turns.len();
+    if !rest.is_empty() {
+        turns.push(rest);
+    }
+    in_turns(body, asks, &turns, work, Later::Feet(feet), opts, cx)
 }
 
 /// `made`, the blend of `asks` on `body`, with each fin its rounds' run-ons took off
@@ -5328,7 +5500,7 @@ fn blend_uncut(
                     None,
                     cx,
                 )?;
-                return made.ok_or(refused);
+                return angle_into_wall(body, asks, opts, made.ok_or(refused), cx);
             }
             // a rail passing over its end face where that face is the wall of an opening cut
             // through the part (row PF6211; the pin refuses it TooLarge, docs/12
@@ -5550,6 +5722,56 @@ fn wall_stopped(
         side: face,
         foot: across,
     })
+}
+
+/// The warning that the blend of `edge` rolls past the far edge of a face beside it.
+const fn rolled_past(edge: EdgeId) -> Warning {
+    Warning {
+        entity: Entity::Edge(edge),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::EdgeRolledPast,
+        },
+    }
+}
+
+/// `made`, a chamfer's answer by the wall's route: where a typed angle was kept past a face's far
+/// edge ([`crate::outline::angle_past`], row PF7858) that is said, or the refusal names the
+/// distance that ends at that edge.
+// perf: on a chamfer of a distance and an angle into a wall's foot only: its plan read again
+fn angle_into_wall(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    made: Result<Blended, InsertError>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let typed = asks.iter().any(|a| {
+        matches!(
+            a.size,
+            crate::Size::Chamfer(crate::Chamfer::DistanceAngle { .. })
+        )
+    });
+    if !typed {
+        return made;
+    }
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let earlier = Earlier::default();
+    let past = checked_plan(body, asks, opts, earlier, tolerance, cx, &mut budget)
+        .and_then(|p| crate::outline::angle_past(body, &p, asks, opts, &mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used());
+    match (made, past?) {
+        (Ok(done), Some((edge, _))) => {
+            cx.scratch.note_warning(rolled_past(edge));
+            Ok(done)
+        }
+        (Err(e), Some((edge, fits)))
+            if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) =>
+        {
+            Err(InsertError::too_large(edge, fits))
+        }
+        (made, _) => made,
+    }
 }
 
 /// Whether a blend's refusal `e` is one at a corner no kind builds, after which the pin tries
@@ -6759,7 +6981,7 @@ fn in_turns(
     let mut changes: Option<Changes> = None;
     let (mut made, mut fills) = (Vec::new(), Vec::new());
     let mut chains = 0;
-    for turn in turns {
+    for (k, turn) in turns.iter().enumerate() {
         // the turn's asks on `at`, each one's place in `asks`, and the turn rules of its
         // asked edges carried to the edges the turn blends (the pin's `turns_for_at`, #25510)
         let (mut asked, mut places, mut rules) = (Vec::new(), Vec::new(), Vec::new());
@@ -6785,16 +7007,41 @@ fn in_turns(
             places.extend(now.iter().map(|_| place(a)));
             asked.extend(now);
         }
-        let own = BlendOptions {
+        let mut own = BlendOptions {
             edge_turns: rules,
             ..opts.clone()
         };
+        if let Later::Feet(n) = later {
+            own.edge_overflow = if k < n {
+                crate::EdgeOverflow::KeepEdges
+            } else {
+                crate::EdgeOverflow::FeetDecided
+            };
+        }
+        let warned = cx.scratch.owed_mark();
         let done = match later {
             Later::Meeting(meets) => {
                 blend_meeting(&at, &asked, &own, &ends_now(body, meets, &of, &at), cx)?
             }
-            Later::Carried | Later::Whole => blend_seams(&at, &asked, &own, cx)?,
+            // the picks left after the feet, by every route they have as a request of their own
+            Later::Feet(n) if k >= n => {
+                let made = picked_whole(&at, &asked, &own, cx)?;
+                for w in &made.done.report.warnings {
+                    if matches!(w.kind, WarningKind::PickNotHonoured { .. }) {
+                        cx.scratch.note_warning(*w);
+                    }
+                }
+                made
+            }
+            Later::Carried | Later::Whole | Later::Feet(_) => blend_seams(&at, &asked, &own, cx)?,
         };
+        // what a foot's turn says names the pick and the far edge as asked, not their pieces of now
+        if let (Later::Feet(_), Some(before)) = (later, &changes) {
+            for mut w in cx.scratch.take_warnings(warned) {
+                as_asked(&mut w, body, before);
+                cx.scratch.note_warning(w);
+            }
+        }
         let Blended {
             done,
             made: m,
@@ -6829,6 +7076,24 @@ fn in_turns(
     )))
 }
 
+/// Names a pick's warning by the edges of `body` that what it names now are pieces of, after the
+/// edits `before`.
+fn as_asked(w: &mut Warning, body: &Brep, before: &Changes) {
+    let of = |x: EdgeId| {
+        let first = |b: &scx_brep::Edge| pieces_of(b.id(), before).contains(&x);
+        if body.edge(x).is_some() {
+            return x;
+        }
+        body.edges().find(first).map_or(x, scx_brep::Edge::id)
+    };
+    if let (Entity::Edge(e), WarningKind::PickNotHonoured { why }) = (&mut w.entity, &mut w.kind) {
+        *e = of(*e);
+        if let NotHonoured::DistanceStopsAtEdge { edge } = why {
+            *edge = of(*edge);
+        }
+    }
+}
+
 /// How a turn of [`in_turns`] stands to the turns before it.
 #[derive(Clone, Copy)]
 enum Later<'a> {
@@ -6841,6 +7106,9 @@ enum Later<'a> {
     /// The turns are the passes of [`crate::crossing_ends`]: these ends of the asked edges
     /// meet a chamfer of another turn (row `PF7628`, [`blend_meeting`]).
     Meeting(&'a [(EdgeId, VertexId)]),
+    /// Carried, and this many turns first are one edge each that keeps its far edge
+    /// ([`feet_in_turns`]).
+    Feet(usize),
 }
 
 /// A pass of chamfers of lines between planes ([`crate::crossing_ends`]), `ends` those of its
@@ -10268,6 +10536,7 @@ fn rims_give_way(
         cx,
         budget,
         in_scratch,
+        &mut None,
     )?;
     let (out, changes, new, fills) =
         crate::groove_ring::merged(&first.done.body, plan, asks, with, &first.made, budget, cx)?;
@@ -11345,9 +11614,35 @@ fn blend_after(
     // builds another route names only what that one built (row PF4830)
     let noted = cx.scratch.owed_mark();
     let mut in_scratch = 0;
-    let done = blend_metered(body, asks, opts, earlier, cx, &mut budget, &mut in_scratch);
+    let mut angle = None;
+    let done = blend_metered(
+        body,
+        asks,
+        opts,
+        earlier,
+        cx,
+        &mut budget,
+        &mut in_scratch,
+        &mut angle,
+    );
     cx.scratch
         .note_charged(budget.used().saturating_sub(in_scratch));
+    // a typed angle is kept past a face's far edge (row PF7858): said, or refused naming the
+    // distance that ends at that edge
+    let done = match (done, angle) {
+        (Ok(done), Some((edge, _))) => {
+            cx.scratch.note_warning(rolled_past(edge));
+            Ok(done)
+        }
+        // (judged into a wall's foot: the wall's route says it, [`angle_into_wall`])
+        (Err(e), Some(_)) if wall_stopped(asks, &e, opts).is_some() => Err(e),
+        (Err(e), Some((edge, fits)))
+            if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) =>
+        {
+            Err(InsertError::too_large(edge, fits))
+        }
+        (done, _) => done,
+    };
     if done.is_err() {
         drop(cx.scratch.take_warnings(noted));
     }
@@ -11404,8 +11699,9 @@ fn checked_plan(
 }
 
 /// [`blend_once`] on `budget`; `in_scratch` is what of it a step has noted in the scratch
-/// itself (row `PF7084`), not to be noted again.
-#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
+/// itself (row `PF7084`), not to be noted again; `angle` is set where the chamfer asked keeps a
+/// typed angle past a face's far edge ([`crate::outline::angle_past`]).
+#[allow(clippy::too_many_arguments)] // the blend's own, and the accounts
 fn blend_metered(
     body: &Brep,
     asks: &[BlendAsk],
@@ -11414,6 +11710,7 @@ fn blend_metered(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     in_scratch: &mut u64,
+    angle: &mut Option<(EdgeId, f64)>,
 ) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
@@ -11428,6 +11725,12 @@ fn blend_metered(
         // its rails' smooth crossings were read in `f64` at their ends (row PF7319)
         cx.scratch.rest_on(owed);
     }
+    *angle = crate::outline::angle_past(body, &plan, asks, opts, budget, cx.stop)?;
+    let past = angle.is_some().then(|| BlendOptions {
+        edge_overflow: crate::EdgeOverflow::RollPast,
+        ..opts.clone()
+    });
+    let opts = past.as_ref().unwrap_or(opts);
     // a run's trace that fell back to the edge's own march (row PF1616, `Run::retried`)
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
@@ -16831,6 +17134,13 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    // a lone convex blend wider than a face beside it whose far edge is a foot keeps that foot
+    // (row PF7858, the pin's `EdgeOverflow::KeepEdges`): cut there, built whole; before the rail
+    // past it is read as running into the material, since none does
+    if let Some(made) = crate::outline::keep(body, plan, asks, opts, true, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
     let (owed, floors) = into_material(body, plan, asks, opts, budget, cx)?;
@@ -16871,13 +17181,13 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
-    // a lone convex round wider than a face beside it keeps that face's far edge (row
-    // PF3892, the pin's `EdgeOverflow::KeepEdges`): the ball touches the edge, built whole
-    if let Some(made) = crate::outline::keep(body, plan, asks, opts, budget, cx)? {
+    // a lone convex round wider than a face beside it keeps that face's outer far edge (row
+    // PF3892): the ball touches the edge, built whole
+    if let Some(made) = crate::outline::keep(body, plan, asks, opts, false, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
-    // the same beside a curved net, whose kept edge is not built: refused, not rolled past (row
+    // a lone round beside a curved net, whose kept edge is not built: refused, not rolled past (row
     // PF7881)
     if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx)? {
         return Err(refused);
@@ -38143,8 +38453,12 @@ mod tests {
     /// normal, both ways round. The material's angle at its end ruling is 60 degrees, not 120: a
     /// round of 1 reaches `sqrt(3)` over it, not `1 / sqrt(3)`, so a foot 1 in from the edge does
     /// not stand clear of it, and one past `sqrt(3)` does. The step standing there is never cut
-    /// under: the round takes what lies before it where the flat net is read as a plane, and is
-    /// refused for the wall's foot where it is not.
+    /// under: rolled past ([`crate::EdgeOverflow::RollPast`]), the round takes what lies before it
+    /// where the flat net is read as a plane, and is refused for the wall's foot where it is not.
+    /// By default (row PF7858) its far edge is kept either way: the round is tangent to the side
+    /// and ends on the foot, 1 along the top and so `h = sin 60` from the side, touching the side
+    /// `s = 1/2 + sqrt(1 - (1 - h)^2)` from the edge. By the length it takes the triangle
+    /// `s h / 2` less the segment of the angle `acos(1 - h)`.
     #[test]
     fn a_flat_patch_is_read_on_its_own_side_not_its_corners() {
         use super::{Budget, Curve, Extent1d, InsertError, Point3, RollWhy, Stop, Vec3};
@@ -38201,19 +38515,34 @@ mod tests {
                     .with_geometry_promotion_disabled(bare);
                 let (mut scratch, stop) = (Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let vol = |b: &Brep| {
+                    let rel = scx_mass::RelAccuracy::new(1e-12).unwrap();
+                    let (mut scratch, mut all) = (Scratch::new(), Budget::unlimited());
+                    let v = scx_mass::volume(b, rel, &mut scratch, &mut all, &stop);
+                    v.unwrap().value
+                };
                 let opts = super::BlendOptions::default();
+                let kept = super::blend_with(&body, &[round_of(edge, 1.0)], &opts, &mut cx);
+                let kept = kept.unwrap_or_else(|e| panic!("{proofs:?}, {bare}: {e:?}"));
+                let h = 0.5 * 3.0_f64.sqrt();
+                let turn = fmath::acos(1.0 - h);
+                let s = 0.5 + fmath::sin(turn);
+                let want = 2.0 * 0.5 * (s * h - (turn - fmath::sin(turn)));
+                let took = vol(&body) - vol(&kept.done.body);
+                assert!(
+                    (took - want).abs() < 1e-6,
+                    "{proofs:?}, promotion off {bare}: {took}, not {want}"
+                );
+                let opts = super::BlendOptions {
+                    edge_overflow: crate::EdgeOverflow::RollPast,
+                    ..super::BlendOptions::default()
+                };
                 let got = super::blend_with(&body, &[round_of(edge, 1.0)], &opts, &mut cx);
                 // read as a plane, the net is put on it and the round goes into the wall; not
                 // read so, the route has no wall to take and the judgement of the foot stands:
                 // in the band by Sample's stations, by Prove only not shown clear
                 match (bare, proofs, got) {
                     (false, _, Ok(made)) => {
-                        let vol = |b: &Brep| {
-                            let rel = scx_mass::RelAccuracy::new(1e-12).unwrap();
-                            let (mut scratch, mut all) = (Scratch::new(), Budget::unlimited());
-                            let v = scx_mass::volume(b, rel, &mut scratch, &mut all, &stop);
-                            v.unwrap().value
-                        };
                         let took = vol(&body) - vol(&made.done.body);
                         assert!(
                             (took - takes).abs() < 1e-6,

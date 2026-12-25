@@ -409,6 +409,11 @@ pub(crate) struct Touch {
     /// line.
     pub(crate) kept_centre: Option<Point2>,
     pub(crate) kept_side: Side,
+    /// A chamfer (row `PF7858`): the section region is the triangle `P F Q`, its cut the chord
+    /// `F Q`; no ball, so `c` and `r` are read by nothing.
+    pub(crate) chord: bool,
+    /// The chamfer's side of the face it passes, where [`Self::chord`].
+    pub(crate) off_side: Option<Side>,
 }
 
 /// A round rolled past the face's far rim (row `PF5931`, [`Touch::rolled`]).
@@ -1396,6 +1401,8 @@ fn taken(
         r,
         kept_centre,
         kept_side: side_k,
+        chord: false,
+        off_side: None,
     }))
 }
 
@@ -1404,8 +1411,19 @@ fn taken(
 /// between the kept face and a surface tangent to the ball along the edge); with it, the
 /// ball's foot on the kept face, its rail there.
 pub(crate) fn kept_support(t: &Touch, res: Resolution) -> Option<(Support, Curve)> {
-    let s_kept = &t.kept_as;
-    let f3 = t.sect.lift(t.f);
+    support_at(t, &t.kept_as, t.kept_side, t.f, res)
+}
+
+/// The support `on`, the blend on its side `side`, its rail through the section's point `at`;
+/// with that rail.
+pub(crate) fn support_at(
+    t: &Touch,
+    on: &Surface,
+    side: Side,
+    at: Point2,
+    res: Resolution,
+) -> Option<(Support, Curve)> {
+    let f3 = t.sect.lift(at);
     let rail_k = match &t.spine {
         Curve::Line(l) => {
             let du = l.direction();
@@ -1417,23 +1435,37 @@ pub(crate) fn kept_support(t: &Touch, res: Resolution) -> Option<(Support, Curve
             let a: Vec3 = t.sect.frame.y().into();
             let o = t.sect.frame.origin();
             let x0: Vec3 = c.frame().x().into();
-            let fr = Frame::new(o + a * t.f.y, a, x0)?;
-            Curve::Circle(Circle::new(fr, Length::from_mm(t.f.x), c.sense()).ok()?)
+            let fr = Frame::new(o + a * at.y, a, x0)?;
+            Curve::Circle(Circle::new(fr, Length::from_mm(at.x), c.sense()).ok()?)
         }
         _ => return None,
     };
     let support = Support::new(
-        Arc::new(s_kept.clone()),
-        t.kept_side,
-        pcurve_of(&rail_k, s_kept, t.over, res).ok()?,
+        Arc::new(on.clone()),
+        side,
+        pcurve_of(&rail_k, on, t.over, res).ok()?,
     );
     Some((support, rail_k))
 }
 
 /// Whether `s` is the round of touch `t`: the torus about the axis through the ball's centre
-/// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge).
+/// `C` (circle edge), or the cylinder of radius `r` along the edge through `C` (line edge); of a
+/// chamfer's ([`Touch::chord`]) the plane or cone its chord sweeps, the one face of the region
+/// through both its ends that is not square to the edge.
 pub(crate) fn is_round(t: &Touch, s: &Surface, tol: f64) -> Option<ExactRound> {
     let du: Vec3 = t.sect.frame.z().into();
+    if t.chord {
+        return match *s {
+            Surface::Cone(c) if t.sect.circle => Some(ExactRound::Cone(c)),
+            Surface::Plane(p) if !t.sect.circle => {
+                let n: Vec3 = p.frame().z().into();
+                let off = |x: Point2| (t.sect.lift(x) - p.frame().origin()).dot(n).abs();
+                (n.dot(du).abs() <= 1e-9 && off(t.f) <= tol && off(t.q) <= tol)
+                    .then_some(ExactRound::Plane(p))
+            }
+            _ => None,
+        };
+    }
     match *s {
         Surface::Torus(tor) if t.sect.circle => {
             let a: Vec3 = t.sect.frame.y().into();
@@ -1853,6 +1885,15 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
             },
         ),
     };
+    if t.chord {
+        let (a, b) = if ccw { (t.f, t.q) } else { (t.q, t.f) };
+        let segs = vec![
+            Segment::line(t.p, a),
+            Segment::line(a, b),
+            Segment::line(b, t.p),
+        ];
+        return Region::new(segs, Vec::new(), res).ok();
+    }
     let segs = match (t.rolled.map(|x| x.x), ccw) {
         (None, true) => vec![
             kept(t.p, t.f),

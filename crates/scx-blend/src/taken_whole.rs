@@ -1769,6 +1769,7 @@ fn hull_of(mut points: Vec<Point2>) -> Vec<Point2> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use std::sync::Arc;
 
     use super::*;
@@ -2477,5 +2478,54 @@ mod tests {
             [1.0, 2.0],
             [0.0, 2.0]
         ]));
+    }
+    /// Rounds of `10 - 0.9e-5` on the top of a block 30 x 20 x 18, which closes at 10: between
+    /// planes the ring is taken at its limit; with the short sides curved (cylinders of radius
+    /// 24 about axes in the top's plane) one ball does not tell the limit, so nothing is moved.
+    /// The plan alone: what the strip left there builds to is another row's.
+    #[test]
+    fn a_ring_is_moved_to_its_limit_between_planes_only() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let up = Frame::new(Point3::new(0.0, 0.0, -18.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&up, [mm(30.0), mm(20.0), mm(18.0)], &mut cx);
+        let block = block.unwrap().body;
+        let mut round_sided = block.clone();
+        for x in [24.0, 6.0] {
+            let at = Point3::new(x, -5.0, 0.0);
+            let f = Frame::new(at, Vec3::new(0.0, 1.0, 0.0), Vec3::X).unwrap();
+            let side = scx_make::cylinder(&f, mm(24.0), mm(40.0), &mut cx);
+            let side = side.unwrap().body;
+            let cut = boolean(&round_sided, &side, BooleanOp::Intersect, &mut cx);
+            round_sided = cut.unwrap().body;
+        }
+        for (what, body, moved) in [("planes", block, true), ("curved", round_sided, false)] {
+            let top = |e: &scx_brep::Edge| {
+                let ends = [e.start().point(), e.end().point()];
+                ends.iter().all(|p| p.z.abs() < 1e-9)
+            };
+            let edges: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| top(e))
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(edges.len(), 4, "{what}");
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(10.0 - 0.9e-5)),
+                section: Section::Circle,
+            };
+            let taken = taken_whole(&body, &[ask], true, &mut cx).unwrap();
+            assert_eq!(matches!(taken, Taken::AtLimit(_)), moved, "{what}");
+            assert!(!matches!(taken, Taken::Refused(_)), "{what}");
+        }
     }
 }
