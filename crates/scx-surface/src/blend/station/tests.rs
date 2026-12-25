@@ -2597,6 +2597,70 @@ fn a_rib_within_a_rounding_of_the_start_is_part_of_the_section() {
     }
 }
 
+/// t2 1279K: a section that keeps beside a line for most of its way and then crosses it. The face is
+/// `(v, max(u, 0) - q v, min(u, 0) + h max(u, 0) - h f(v))`, `f = (v + 5/8)^2 - (r + 5/8)^2` up to
+/// 3/2 and constant from there, `q = f(1)`; its section by `z = 0` has `u = h f(v)` up to `r` and
+/// `u = f(v)` past it, so at `h = 2^-35` its start stands 6.5e-11 off the line it crosses at
+/// `r = 127/128`. Newton along the line from that start ends where `f` is constant.
+#[test]
+fn a_line_crossed_far_from_the_end_beside_it_is_crossed_there() {
+    let (r, m) = (127.0 / 128.0, 0.625);
+    let from_r = -(r + m) * (r + m);
+    let f = |v: f64| (v + m) * (v + m) + from_r;
+    let q: f64 = f(1.0);
+    // the poles of `v` and of `f` on the two quadratic spans
+    let top = f(1.5);
+    let poles = [
+        (-0.5, f(-0.5)),
+        (0.5, (m - 0.5) * (m + 1.5) + from_r),
+        (1.5, top),
+        (2.25, top),
+        (3.0, top),
+    ];
+    let arc = |s: f64| 0.5 * (s * scx_num::fmath::hypot(1.0, s) + scx_num::fmath::asinh(s));
+    let slope = |v: f64| 2.0 * (v + m) - q;
+    let want = r * scx_num::fmath::hypot(1.0, q) + 0.5 * (arc(slope(1.0)) - arc(slope(r)));
+    assert!((want - 1.018_823_748).abs() < 1e-9, "{want}");
+    for k in [0, 20, 35] {
+        let h = scx_num::fmath::powi(2.0, -k);
+        let at = |u: f64, (v, f): (f64, f64)| {
+            let (up, down) = (u.max(0.0), u.min(0.0));
+            [v, up - q * v, down + h * up - h * f]
+        };
+        let us = KnotVector::new(1, vec![-8.0, -8.0, 0.0, 8.0, 8.0]).unwrap();
+        let vs = vec![-0.5, -0.5, -0.5, 1.5, 1.5, 3.0, 3.0, 3.0];
+        let vs = KnotVector::new(2, vs).unwrap();
+        let rows = [-8.0, 0.0, 8.0];
+        let by_u = rows.iter().flat_map(|&u| poles.map(|p| at(u, p)));
+        let by_v = poles.iter().flat_map(|&p| rows.map(|u| at(u, p)));
+        let faces = [
+            (
+                Net::new(3, 5, by_u.collect()).unwrap(),
+                us.clone(),
+                vs.clone(),
+                Point2::new(q, 1.0),
+            ),
+            (
+                Net::new(5, 3, by_v.collect()).unwrap(),
+                vs,
+                us,
+                Point2::new(1.0, q),
+            ),
+        ];
+        for (axis, (net, us, vs, foot)) in faces.into_iter().enumerate() {
+            let face = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
+            let len = super::alone(|w| {
+                super::section_arc(&face, Vec3::ZERO, Vec3::Z, Vec3::ZERO, foot, w)
+            })
+            .unwrap_or_else(|| panic!("h 2^-{k}, axis {axis}: not read"));
+            assert!(
+                (len - want).abs() < 1e-8,
+                "h 2^-{k}, axis {axis}: {len} for {want}"
+            );
+        }
+    }
+}
+
 /// The line the section runs along may be a crease: a roof `z = x (1 - x) + slope |y|`, its slopes
 /// apart, cut along its ridge and leaned off it by a rounding and more, either way. The section's
 /// points are the ridge's, one curve read from either side, so its length is that of the parabola

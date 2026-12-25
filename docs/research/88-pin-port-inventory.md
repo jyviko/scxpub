@@ -161564,12 +161564,15 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   the mouth and the hole's 1e-9 degrees off it, refused the same way.
 - **Cause.** The section runs along a knot line of the net, the station's plane a rounding off it. The rate across the line has
   one sign, so `cover::stretch` asked for the one place the plane meets the line, and there is none to find.
-- **Cure.** The crossing is solved for first, and a place found is a cut. Where none is found, an end of the stretch stands for it
-  only if the way across from that end to the line is no longer than 1e-9 mm in space, by the partial across the line enclosed over
-  a box that holds the way (`cover::beside`). Else the stretch is halved, and at the shortest the section does not read. Nearness
-  in the parameter alone shows nothing: on a net whose parameters are 2^-35 wide a whole rib lies within a rounding of the start
-  (t2 1277O: 1 mm read for 1.396112823; `a_rib_within_a_rounding_of_the_start_is_part_of_the_section`). A section is held to
-  run along a line (`cover::along`) by the same distance.
+- **Cure.** The crossing is solved for first, and a place found in the box that holds the section is a cut. Where none is found,
+  an end of the stretch stands for it in two cases (`cover::met_at_end`): the section runs along the line, its velocity across
+  over the whole stretch no more than 1e-9 mm; or the crossing is no farther from the end than 1e-9 mm along the section, by how
+  far off the line the end may be over the least rate across. Else the stretch is halved, and at the shortest the section does not read.
+- **Nearness of an end is not enough,** in the parameter or in space. On a net whose parameters are 2^-35 wide a whole rib lies
+  within a rounding of the start (t2 1277O: 1 mm read for 1.396112823;
+  `a_rib_within_a_rounding_of_the_start_is_part_of_the_section`). A section may start 6.5e-11 mm beside a line and cross it 0.99
+  mm on (t2 1279K: 1.000320743 for 1.018823748; `a_line_crossed_far_from_the_end_beside_it_is_crossed_there`). A section whose
+  rate has no one sign is held to run along a line (`cover::along`) only where both ends are beside it in space too.
 - **Sides.** A section along a line is read on the span above it. Its length is the same from either side, on a crease too
   (`a_section_along_a_crease_reads_alike_from_both_sides`).
 - **Truth** by an integral of the sections square to the rim: 0.094222086, 0.866824107 and 10.360511596 mm3 for chamfers of 0.1,

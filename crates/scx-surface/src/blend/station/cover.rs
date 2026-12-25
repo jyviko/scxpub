@@ -16,8 +16,9 @@
 //! [`GROWN`] part of itself: a section that touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is not
 //! known, and the section does not read.
 //!
-//! A section that runs along a line may meet it nowhere in the stretch; an end stands for the crossing
-//! then only where the way across to the line is nothing in space ([`beside`]). Such a section is read
+//! Where no crossing of a line is found in a stretch, one of its ends stands for it only where the
+//! section is shown to run along the line, or to cross it no farther off than a node may stand
+//! ([`met_at_end`]); else the stretch is halved. Such a section is read
 //! on the span above the line. The line's points are both spans'
 //! own, so the length is the same from either side, on a crease too.
 //!
@@ -222,6 +223,22 @@ impl<'a> Graph<'a> {
         })
     }
 
+    /// How far the section at the node of `p` may stand from `p`'s parameter of `axis`: what is left of
+    /// its two equations there and their rounding, through their Jacobian's inverse.
+    fn known(&self, axis: usize, p: &Place) -> f64 {
+        let (x, inv) = if axis == 0 {
+            (p.1.x, [p.2.inv[0], p.2.inv[1]])
+        } else {
+            (p.1.y, [p.2.inv[2], p.2.inv[3]])
+        };
+        let size = self.c.length().max(self.from.length()).max(p.2.p.length());
+        let size = size.max((self.from + self.e).length());
+        let left = |g: f64, n: f64| g.abs() + 8.0 * f64::EPSILON * size * n;
+        inv[0].abs() * left(p.2.g[0], self.d.length())
+            + inv[1].abs() * left(p.2.g[1], self.ee.sqrt())
+            + 8.0 * f64::EPSILON * x.abs()
+    }
+
     /// What a `tau` read off a point of the section is known to, by the rounding of the points alone,
     /// with room for the nodes of a stretch to be told apart.
     fn told(&self) -> f64 {
@@ -267,8 +284,15 @@ impl<'a> Graph<'a> {
     }
 
     /// Where the section crosses the line `k` of `axis` between the places `a` and `b`: Newton along
-    /// the line onto the plane. `None` where it finds no place between them.
-    fn crossing(&self, axis: usize, k: f64, a: &Place, b: &Place) -> Option<(f64, Point2)> {
+    /// the line onto the plane. `None` where it finds no place between them in `held`, the box that
+    /// holds the section: that says nothing of whether they are on either side of the line.
+    fn crossing(
+        &self,
+        (axis, k): (usize, f64),
+        a: &Place,
+        b: &Place,
+        held: [Ivl; 2],
+    ) -> Option<(f64, Point2)> {
         let pair = |p: Point2| if axis == 0 { [p.x, p.y] } else { [p.y, p.x] };
         let on = |w: f64| {
             if axis == 0 {
@@ -298,7 +322,10 @@ impl<'a> Graph<'a> {
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let off = (p - self.c).dot(self.d).abs() / self.d.length();
         let tau = (p - self.from).dot(self.e) / self.ee;
-        let between = tau <= a.0 + self.told() && tau >= b.0 - self.told();
+        let within = if axis == 0 { held[1] } else { held[0] };
+        let between = tau <= a.0 + self.told()
+            && tau >= b.0 - self.told()
+            && (within.lo..=within.hi).contains(&w);
         (between && off <= WALKED + 64.0 * f64::EPSILON * p.length())
             .then_some((tau.clamp(b.0, a.0), on(w)))
     }
@@ -532,6 +559,54 @@ fn along(
         .is_ok_and(|curve| !curve.points().iter().any(far))
 }
 
+/// Where a section is held to meet the line `k` of `axis` in the stretch from `a` back to `b` in which
+/// no crossing was found ([`Graph::crossing`]): at one of the two ends, and only where that is shown to
+/// leave out nothing. The section's rate across the line has one sign in the stretch. `None` where
+/// neither of these holds, and the stretch is halved:
+///
+/// - it runs along the line: its velocity across, at every place of the stretch, times the whole
+///   stretch is no longer than [`WALKED`], so no place of it is farther from the line, on either
+///   span, and what the spans differ by in its length is nothing;
+/// - the crossing is at the end: how far off the line the end may be, over the least rate across, is
+///   the most of the chord there can be between them, and the section is no longer than [`WALKED`]
+///   over it.
+///
+/// That an end is near the line says neither: the section may keep beside the line for the whole
+/// stretch and leave it far from that end (t2 1279K).
+fn met_at_end(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, k): (usize, f64),
+    [a, b]: [&Place; 2],
+    (held, rates): ([Ivl; 2], [Ivl; 2]),
+    work: &mut Work<'_>,
+) -> Option<(f64, Point2)> {
+    let over = Extent2d::from_bounds(held[0].lo, held[1].lo, held[0].hi, held[1].hi)?;
+    let parts = cut.partials(g.s, over, work)?;
+    let most = |by: usize| {
+        let of = |(su, sv): &(Vec3<Ivl>, Vec3<Ivl>)| {
+            let s = if by == 0 { *su } else { *sv };
+            s.dot(s).hi.max(0.0).sqrt()
+        };
+        parts.iter().map(of).fold(0.0, f64::max)
+    };
+    let speeds = [most(0) * rates[0].mag(), most(1) * rates[1].mag()];
+    let rate = if axis == 0 { rates[0] } else { rates[1] };
+    let (across, least) = (
+        if axis == 0 { speeds[0] } else { speeds[1] },
+        rate.lo.max(-rate.hi),
+    );
+    if across * (a.0 - b.0) <= WALKED {
+        return Some((b.0, b.1));
+    }
+    let located = |p: &&Place| {
+        let x = if axis == 0 { p.1.x } else { p.1.y };
+        let off = (x - k).abs() + g.known(axis, p);
+        least > 0.0 && off / least * (speeds[0] + speeds[1]) <= WALKED
+    };
+    [a, b].into_iter().find(located).map(|p| (p.0, p.1))
+}
+
 /// The lines crossed in the stretch from `a` back to `b`, or `None` where the stretch is not proved.
 fn stretch(
     g: &Graph<'_>,
@@ -582,13 +657,10 @@ fn stretch(
             };
             for (k, _) in cut.between(axis, lo, hi) {
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
-                // rounding, or nowhere: an end the line is beside is then where it is met (row
-                // PF8352). What lies between that end and the true place adds nothing in space
-                let met = g.crossing(axis, k, a, b).or_else(|| {
-                    let mut ends = [a, b].into_iter();
-                    let end = ends.find(|p| beside(g, cut, (axis, k), p, held, work))?;
-                    Some((end.0, end.1))
-                });
+                // rounding, or nowhere (row PF8352)
+                let line = (axis, k);
+                let met = g.crossing(line, a, b, held);
+                let met = met.or_else(|| met_at_end(g, cut, line, [a, b], (held, rates), work));
                 crossed.push(met?);
             }
             continue;
