@@ -1661,9 +1661,12 @@ pub(crate) fn sheet_of(
         for p in pieces {
             // a piece whose stretch of the spine (the link's edge) is one place, within the
             // zone (a support swap at the run's reach, within rounding of it: the next link's
-            // run carries on from there), makes no face
+            // run carries on from there), makes no face. A closed edge's whole turn ends where
+            // it starts and is no such piece: its middle stands off (row PF8635)
             let [a, b] = p.over;
-            if (spine.point(b) - spine.point(a)).length() <= zone {
+            let from = spine.point(a);
+            let near = |t: f64| (spine.point(t) - from).length() <= zone;
+            if near(b) && near(0.5 * (a + b)) {
                 continue;
             }
             let Some(one) = place(&p, run.sole(), link.is_forward(), tol, budget, cx)? else {
@@ -2127,7 +2130,11 @@ fn written(
             });
         }
         // the loop in turn: start section, one rail, end section, the other rail back
-        let order = loop_order(&uses, &edges);
+        let order = if closed && n == 1 {
+            ring_order(&uses, &edges, rising)
+        } else {
+            loop_order(&uses, &edges)
+        };
         let Some(uses) = order else {
             return Ok(None);
         };
@@ -2193,6 +2200,36 @@ fn loop_order(uses: &[RegionUse], edges: &[RegionEdge]) -> Option<Vec<RegionUse>
         at = next;
     }
     (at == s).then_some(out)
+}
+
+/// The loop of a ring of one piece (a chain of one closed edge, row `PF8635`): its section is
+/// both its end and its start, and each rail comes back to its own vertex, so the vertices
+/// alone don't tell which way a rail runs ([`loop_order`]). `uses` as [`written`] makes them:
+/// the section at the net's end, at its start, the rail on the low `v` side and on the high
+/// one, each rail's edge on the net's own `u`, which rises along the chain where `rising`. The
+/// loop runs up the end section, back along the high rail, down the start section and out
+/// along the low rail; `None` where a rail does not close at the section's vertex on its side.
+fn ring_order(uses: &[RegionUse], edges: &[RegionEdge], rising: bool) -> Option<Vec<RegionUse>> {
+    let [end, start, low, high] = uses else {
+        return None;
+    };
+    let ends = |u: &RegionUse| edges.get(u.edge).map(|e| e.ends);
+    let [v0, v1] = ends(end)?;
+    if start.edge != end.edge || ends(low)? != [v0; 2] || ends(high)? != [v1; 2] {
+        return None;
+    }
+    let (out, back) = if rising {
+        (Sense::Forward, Sense::Reversed)
+    } else {
+        (Sense::Reversed, Sense::Forward)
+    };
+    let turned = |u: &RegionUse, sense: Sense| RegionUse { sense, ..u.clone() };
+    Some(vec![
+        turned(end, Sense::Forward),
+        turned(high, back),
+        turned(start, Sense::Reversed),
+        turned(low, out),
+    ])
 }
 
 #[cfg(test)]
