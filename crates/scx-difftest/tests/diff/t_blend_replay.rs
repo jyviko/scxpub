@@ -4559,11 +4559,14 @@ fn a_wide_chamfer_among_rounds_at_a_corner_has_no_edge_found_too_sharp() {
                 &BlendOptions::default(),
             )
             .unwrap_or_else(|e| panic!("{at} {d}: {:?}", e.map(|e| format!("{e:?}"))));
-            let doc = Document::with_resolution(done.resolution());
-            let full =
-                scx_check::check(&done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
-                    .unwrap();
-            assert!(full.list.is_empty(), "{at} {d}: {:?}", full.list);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let doc = Document::with_resolution(done.resolution());
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let full = scx_check::check(&done, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(full.list.is_empty(), "{at} {d} {proofs:?}: {:?}", full.list);
+            }
         }
     }
 }

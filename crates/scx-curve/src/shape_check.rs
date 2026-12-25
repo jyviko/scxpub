@@ -610,7 +610,7 @@ impl ShapeCheck {
                     every: !first_only,
                 };
                 if let Some(v) =
-                    sampled::tests_12_14(licence, self, &tests, &mut fail, budget, stop)?
+                    sampled::tests_12_14(licence, self, &tests, &mut fail, &mut note, budget, stop)?
                 {
                     return Ok(v);
                 }
@@ -3035,7 +3035,8 @@ mod tests {
     /// step (its chamfer 1.8 and 2.0; degree 11, rational). Each starts at rest and bends only by
     /// the rounding of its points, by `1.4e-12` and `1.8e-12` of `|C''|^2`: past the pin's zero,
     /// so test 14 failed there. The turn is within their rounding, so it is left open. The same
-    /// points with the fourth put aside by `1e-12` turn by themselves, and fail as before.
+    /// points with the fourth put aside by `1e-12` turn by themselves, and fail as before (proving:
+    /// the sampled search misses a turn that small, as it did before).
     #[test]
     fn a_start_at_rest_bent_by_rounding_alone_is_no_finding() {
         let weights = [
@@ -3114,6 +3115,11 @@ mod tests {
             for reversed in [false, true] {
                 let check = leaves_at_rest(&points, Some(&weights), reversed);
                 assert_eq!(at_rest(&check, reversed), "open", "reversed {reversed}");
+                let sampled = verdict_in(&check, Proofs::Sample).0;
+                assert!(
+                    !matches!(sampled, ShapeVerdict::Fails { .. }),
+                    "{sampled:?}"
+                );
                 let mut aside = points;
                 aside[3][1] += 1e-12;
                 let check = leaves_at_rest(&aside, Some(&weights), reversed);

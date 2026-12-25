@@ -29,10 +29,11 @@
 //! beside the end. Where the stored control points themselves are such a stop
 //! ([`ShapeCheck::stops_straight`], decided exactly) an answer beside the end is passed over as
 //! far as the radius is proved past the tolerance, from the end itself out
-//! ([`ShapeCheck::proved_from_stop`]; row `PF6392`: the oloid's rims). Any other stop keeps its
-//! finding: the certified arm's reading of one that only rounds to a stop
-//! ([`ShapeCheck::limit_start`], row `PF2421`) passes a first piece it does not prove, and a
-//! real tight turn can lie inside it.
+//! ([`ShapeCheck::proved_from_stop`]; row `PF6392`: the oloid's rims). Where they only round to
+//! one ([`rounds_to_straight`]) such an answer is left open, as the certified arm leaves the end
+//! ([`ShapeCheck::limit_start`], rows `PF2421`, `PF6654`, `PF9038`): it is the rounding of the
+//! points, or a real tight turn no larger. Any other stop keeps its finding: the first piece
+//! `limit_start` does not prove can hold a real tight turn.
 //!
 //! The search has no value at a stop itself, so it misses a straight stop whose limit radius is
 //! below the tolerance; that limit is read enclosed at the end ([`ShapeCheck::tight_stop`], row
@@ -56,9 +57,11 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use super::minimum::{Named, NoValue};
 use super::{
-    EndSupport, Io, Run, ShapeCheck, ShapeTest, ShapeVerdict, cross, distinct_inner, norm,
+    EndSupport, Io, Run, ShapeCheck, ShapeTest, ShapeVerdict, Undecided, cross, distinct_inner,
+    norm,
 };
 use crate::property::{charge_units, enclosure_units, pieces};
+use crate::straight_stop::rounds_to_straight;
 use crate::{Curve, PropertyError};
 
 /// The fork's sampled arm: [`ShapeCheck::scan_with`] with tests 12 and 14 read here. It
@@ -103,6 +106,7 @@ pub(super) fn tests_12_14(
     check: &ShapeCheck,
     tests: &Tests,
     fail: &mut dyn FnMut(ShapeTest, f64, bool) -> Option<ShapeVerdict>,
+    note: &mut dyn FnMut(ShapeTest, Undecided),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<ShapeVerdict>, PropertyError> {
@@ -186,6 +190,7 @@ pub(super) fn tests_12_14(
     // Test 14: the first answer not inside a zero-speed end's stretch. The stretches are read
     // only where an answer is below the tolerance (perf: `grows` is a certified search).
     let mut stretch = [None; 2];
+    let mut open = [None; 2];
     if radii.first().is_some_and(|&(_, r)| r < tests.radius_tol) {
         for (end, slot) in stretch.iter_mut().enumerate() {
             if !tests.stops.get(end).copied().unwrap_or(false) {
@@ -196,6 +201,9 @@ pub(super) fn tests_12_14(
                 continue;
             }
             let Some((s, local)) = check.stretch(end, tests.radius_tol) else {
+                if let Some(slot) = open.get_mut(end) {
+                    *slot = opened(licence, check, end, tests.radius_tol, budget, stop)?;
+                }
                 continue;
             };
             // a tangent end's stretch is the pin's reading; a planar outline's is proved to hold
@@ -220,6 +228,19 @@ pub(super) fn tests_12_14(
         if radius < tests.radius_tol && growth(at) {
             continue;
         }
+        // what the search reads beside an end that only rounds to a stop is that rounding, or a
+        // tight turn no larger: neither a finding nor a pass (row `PF9038`)
+        if radius < tests.radius_tol {
+            let [at_lo, at_hi] = open;
+            let near = [(at_lo, lo_t), (at_hi, hi_t)];
+            let end = near
+                .into_iter()
+                .find(|&(s, t)| s.is_some_and(|s| (at - t).abs() <= s));
+            if let Some((_, at)) = end {
+                note(ShapeTest::Radius, Undecided::Touch { at });
+                continue;
+            }
+        }
         if radius >= tests.radius_tol {
             break;
         }
@@ -231,6 +252,30 @@ pub(super) fn tests_12_14(
         }
     }
     Ok(None)
+}
+
+/// How far from end `end` an answer of the search under `tol` is left open, `None` where it is
+/// a finding: where the stored points leave a tangent end at rest and straight as far as they
+/// were rounded ([`rounds_to_straight`]), so far as [`ShapeCheck::limit_start`] begins and the
+/// radius is proved past `tol` from there ([`ShapeCheck::cleared`]).
+fn opened(
+    _: &Licence<'_>,
+    check: &ShapeCheck,
+    end: usize,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PropertyError> {
+    let tangent = check.ends.get(end) == Some(&EndSupport::FacesTangent);
+    if !tangent || !rounds_to_straight(&check.curve, end) {
+        return Ok(None);
+    }
+    let Some((from, local)) = check.limit_start(end, tol) else {
+        return Ok(None);
+    };
+    let d = check.curve.domain();
+    let at = if end == 0 { d.min() } else { d.max() };
+    ShapeCheck::cleared(&local, end, from, (at, d.length()), tol, budget, stop).map(Some)
 }
 
 /// The pin's objective `(F, F')` of `which` at `t` (`CurvePropertyEfo`), read inside the piece
