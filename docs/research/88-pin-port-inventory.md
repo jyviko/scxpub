@@ -161571,11 +161571,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   bracket, certified on the edge's own faces where they allow it (`Claim::CurveOnSurfaces`); one proved past it to the writer's width, or as the use's
   certified bound where that is less. Never less than the gap. A first form recorded every such gap at the wider bound, `Measured`, and took the place of an opened
   mouth's corner record (PF3159) and of a torus seam's (PF3550); their tests caught it.
+- **An unfinished search is no measurement** (review 1276F). A search the budget ends is the Boolean's exhaustion, a stop its cancel, and its own fault the defect `EdgeGap`,
+  here and where the edge's own faces are asked for the certificate; only a bracket floating point ended is read. Every search ends before the first
+  record is written, and the merged face's splice records only once its loops are placed.
 - **Callers of the fitting writer.** The two loop writes of `imprint` (whole faces, and faces cut) are where the cases land. The merged face's splice and a contact
   drawn on a face (`build`) and a net written as its analytic surface (`analytics`) dropped the gap in the same way and ask it too; no case here reaches those
   three. `build::wafer` proves its arc inside the resolution, and `build::lens` records its fit's bound already.
 - **Swept.** 21 slopes, 6 shapes, gaps 0.9, 0.999, 1 and 1.001, both orders, 1,008 unions under the Full check: 8 with a definite finding before, none after; 104 of one
   solid left open before (`EdgeOffFace`, `AtAllowance`), none after; the 120 of two bodies at 1.001 stay open (`FacesCross`). Nothing else changed.
   Round plugs in round holes the resolution apart and rods along a flat face, 4 radii, 4 places, 864 operations: 12 left open by the same thing before, none after.
-- Tests: `leaning_gap::a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face`, with nothing left open; `a_round_plug_the_resolution_smaller_than_its_hole_leaves_no_rim_open`.
+- Tests: `leaning_gap::a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face`, with nothing left open; `a_round_plug_the_resolution_smaller_than_its_hole_leaves_no_rim_open`. `imprint::left_off_tests`: exhaustion, a stop, and what a record keeps.
 - sampled: none. retries: none. pin-shape: none. slow-downs: one certified curve-surface gap for each use whose bound is past its edge's reach; not measured.

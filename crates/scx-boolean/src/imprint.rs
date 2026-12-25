@@ -2056,12 +2056,19 @@ impl Build<'_> {
         stop: &Stop,
     ) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
-        for l in left_off(&self.draft, uses, fitted, surface, zone, budget, stop)? {
+        let left = left_off(&self.draft, uses, fitted, surface, zone, budget, stop)?;
+        // every certificate is sought before the first record is written
+        let mut certs = Vec::with_capacity(left.len());
+        for l in &left {
             let shape = self.draft.edge(l.edge).map(|v| v.geometry().shape.clone());
             let Some(EdgeShape::Curve { curve, interval }) = shape else {
                 continue;
             };
-            match self.on_own_faces(l.edge, &curve, interval, l.mm, l.held, budget, stop)? {
+            let cert = self.on_own_faces(l.edge, &curve, interval, l.mm, l.held, budget, stop)?;
+            certs.push((l, cert));
+        }
+        for (l, cert) in certs {
+            match cert {
                 Some(cert) => self.record_cert(l.edge, cert)?,
                 None => self.record_gap(l.edge, l.mm)?,
             }
@@ -2115,13 +2122,13 @@ impl Build<'_> {
             return Ok(None);
         }
         for s in faces {
-            match curve_surface_gap(curve, &interval, s, Aim::Against(mm), budget, stop) {
-                Ok(gap) if gap.exceeds(mm) == Some(false) => {}
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                _ => return Ok(None),
+            let gap = match curve_surface_gap(curve, &interval, s, Aim::Against(mm), budget, stop) {
+                Ok(gap) => gap,
+                Err(GapError::Undecided { reached, why }) => reached_by(edge, reached, why)?,
+                Err(_) => return Ok(None),
+            };
+            if gap.exceeds(mm) != Some(false) {
+                return Ok(None);
             }
         }
         Ok(Some(Cert {
@@ -4060,6 +4067,26 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
     Ok(())
 }
 
+/// What a gap search that ended before its aim says of `edge`: the bracket it `reached` where
+/// floating point ended it, a sound one that no more work narrows.
+///
+/// # Errors
+///
+/// The budget's exhaustion, a stop's cancel, and the search's own fault as
+/// [`BooleanDefect::EdgeGap`]: none of them is a measurement.
+const fn reached_by(edge: EdgeId, reached: Bracket, why: Short) -> Result<Bracket, BooleanError> {
+    match why {
+        Short::Precision => Ok(reached),
+        Short::Exhausted(e) => Err(BooleanError::of_budget(e)),
+        Short::Stopped => Err(BooleanError::Cancelled),
+        Short::Defect(cause) => Err(BooleanError::Defect(BooleanDefect::EdgeGap { edge, cause })),
+        _ => Err(BooleanError::Defect(BooleanDefect::EdgeGap {
+            edge,
+            cause: "the search ended for a reason of another query",
+        })),
+    }
+}
+
 /// An edge a fitting writer left farther off a face than the edge's reach says ([`left_off`]).
 pub(crate) struct LeftOff {
     edge: EdgeId,
@@ -4082,6 +4109,10 @@ pub(crate) struct LeftOff {
 /// A gap told from the reach is stated as the loops writer states one ([`Build::write_loops`]):
 /// to its search's width, which the check's own search can confirm, or as the use's certified
 /// bound where that is less.
+///
+/// # Errors
+///
+/// A search ended by the budget, a stop or its own fault ([`reached_by`]).
 // perf: one certified curve-surface gap for each such use, whose bound is past the edge's reach.
 pub(crate) fn left_off<'u>(
     draft: &Draft,
@@ -4118,14 +4149,12 @@ pub(crate) fn left_off<'u>(
             .iter()
             .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
             .fold(0.0, f64::max);
+        // a short search asks the stop nowhere itself
+        stop.check()?;
         let aim = Aim::finest(scale);
         let gap = match curve_surface_gap(curve, interval, surface, aim, budget, stop) {
             Ok(gap) => gap,
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => return Err(BooleanError::Cancelled),
-            Err(GapError::Undecided { reached, .. }) => reached,
+            Err(GapError::Undecided { reached, why }) => reached_by(u.edge, reached, why)?,
             Err(_) => continue,
         };
         let held = match gap.exceeds(reach) {
@@ -4133,13 +4162,16 @@ pub(crate) fn left_off<'u>(
             Some(true) => false,
             None => true,
         };
-        let wide = gap.upper() + zone / 64.0;
-        let mm = if held {
+        let upper = if held {
             gap.upper()
-        } else if matches!(stated.basis, Basis::Certified(_)) {
-            wide.min(bound)
         } else {
-            wide
+            gap.upper() + zone / 64.0
+        };
+        // the use's certified bound holds the gap too, also where the search has no upper end
+        let mm = if matches!(stated.basis, Basis::Certified(_)) {
+            upper.min(bound)
+        } else {
+            upper
         };
         if mm.is_finite() {
             left.push(LeftOff {
@@ -4152,7 +4184,12 @@ pub(crate) fn left_off<'u>(
     Ok(left)
 }
 
-/// Records on each edge [`left_off`] finds how far it stands off `surface`.
+/// Records on each edge [`left_off`] finds how far it stands off `surface`, `Measured`, a debt the
+/// edge has kept. Every search ends before the first record is written.
+///
+/// # Errors
+///
+/// As [`left_off`], the draft unchanged.
 pub(crate) fn record_left_off<'u>(
     draft: &mut Draft,
     uses: impl IntoIterator<Item = &'u EdgeUse>,
@@ -4948,6 +4985,9 @@ mod doubled;
 mod ends_off;
 mod paired;
 mod pole_pass;
+
+#[cfg(test)]
+mod left_off_tests;
 
 #[cfg(test)]
 mod lens_tests;

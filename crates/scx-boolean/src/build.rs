@@ -3794,23 +3794,25 @@ fn spliced(
             {
                 Ok((mut alone, fit)) => {
                     crate::imprint::certified(&fit, operand, survivor)?;
-                    let uses = alone.iter().flat_map(|l| &l.record().uses);
-                    let zone = doc.resolution().zone().mm();
-                    crate::imprint::record_left_off(
-                        &mut m.draft,
-                        uses,
-                        &fit,
-                        &surface,
-                        zone,
-                        budget,
-                        stop,
-                    )?;
                     if let Some(k) = outer_to_front(&alone, |lp| lp.record().is_outer(&surface))
                         && let Some(head) = alone.get_mut(..=k)
                     {
                         head.rotate_right(1);
                     }
-                    scx_brep::pcurve::placed(&surface, alone)
+                    let placed = scx_brep::pcurve::placed(&surface, alone);
+                    // only once the loops are placed: a refused placement leaves the draft as it was
+                    if let Ok(loops) = &placed {
+                        crate::imprint::record_left_off(
+                            &mut m.draft,
+                            loops.iter().flat_map(|l| &l.uses),
+                            &fit,
+                            &surface,
+                            doc.resolution().zone().mm(),
+                            budget,
+                            stop,
+                        )?;
+                    }
+                    placed
                 }
                 Err(e) => Err(e),
             };
