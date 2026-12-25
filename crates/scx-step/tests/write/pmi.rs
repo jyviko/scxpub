@@ -22,6 +22,8 @@ use scx_surface::Surface;
 mod edition;
 #[path = "left_out.rs"]
 mod left_out;
+#[path = "losses.rs"]
+mod losses;
 
 /// The face of `b` on the plane `axis = v`.
 fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
@@ -115,6 +117,7 @@ fn to(letters: &str, material: Option<Material>) -> Compartment {
 fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
         letters: letters.into(),
+        entity: None,
         material,
     }
 }
@@ -132,6 +135,7 @@ fn dim(
         limits,
         qualifier,
         datum: datum.map(str::to_owned),
+        datum_entity: None,
     }
 }
 
@@ -154,10 +158,12 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
         datums: vec![
             Datum {
                 letters: "A".into(),
+                entity: None,
                 items: vec![face(2, 0.0)],
             },
             Datum {
                 letters: "B".into(),
+                entity: None,
                 items: vec![on(0, Item::Edge(bottom))],
             },
         ],
@@ -329,14 +335,20 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
     Ok(written)
 }
 
+/// The first part of `read` on `built`, and what is left out of it.
+fn first_on_bodies(read: &Read, built: &[scx_step::Built]) -> (Pmi<On>, Vec<(Record, FileItem)>) {
+    let first = on_bodies(read, built).parts.remove(0);
+    (first.pmi, first.left)
+}
+
 /// The first part's `pmi` on the file's entities the write gave for each item.
 fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     on_file_of(w, 0, pmi)
 }
 
-/// The same of the part `part`.
+/// The same of the part `part`, its datums those the file has with their letters.
 fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
-    let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
+    let (mut got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
         Ok(match o.item {
             Item::Face(f) => w.faces[part][o.body]
                 .iter()
@@ -361,6 +373,28 @@ fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
         })
     });
     assert!(left.is_empty());
+    let ex = w.clone().into_parts().0.exchange;
+    let datums = named(&ex, "DATUM");
+    let entity = |letters: &str| {
+        let has = |e: &Instance| e.params()[4] == Param::Str(letters.to_owned());
+        Some(datums.iter().find(|(_, e)| has(e)).unwrap().0)
+    };
+    for d in &mut got.datums {
+        d.entity = entity(&d.letters);
+    }
+    for d in &mut got.dimensions {
+        d.datum_entity = d.datum.as_deref().and_then(entity);
+    }
+    for t in &mut got.targets {
+        t.datum_entity = entity(&t.datum);
+    }
+    let mut frames: Vec<&mut Tolerance<FileItem>> = got.tolerances.iter_mut().collect();
+    while let Some(t) = frames.pop() {
+        for d in t.datums.iter_mut().flat_map(|c| &mut c.0) {
+            d.entity = entity(&d.letters);
+        }
+        frames.extend(&mut t.lower);
+    }
     got
 }
 
@@ -428,7 +462,7 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
     let w = export(&bodies, pmi.clone()).unwrap();
     let (ex, imp) = read_back(&w.clone().into_parts().0.text);
     let got = read_pmi(&ex);
-    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    let (back, left) = first_on_bodies(&got, &imp.built);
     assert_eq!(left, vec![]);
     // Each imported item named by the file entity it came from.
     let (to_file, _) = back.map(|o: &On| -> Result<Vec<FileItem>, ()> {
@@ -508,7 +542,7 @@ fn a_file_without_pmi_reads_none_and_what_did_not_come_in_is_listed() {
         .filter(|b| b.faces.len() == 6)
         .collect();
     assert_eq!(block.len(), 1);
-    let (back, left) = on_bodies(&read_pmi(&ex).parts[0].pmi, &block);
+    let (back, left) = first_on_bodies(&read_pmi(&ex), &block);
     assert_eq!(back.datums.len(), 2);
     assert_eq!(
         back.tolerances
@@ -548,18 +582,22 @@ fn datums_and_frames_are_written_on_their_faces_and_the_file_imports_the_same() 
         datums: vec![
             Datum {
                 letters: "A".into(),
+                entity: None,
                 items: vec![face(2, 0.0)],
             },
             Datum {
                 letters: "B".into(),
+                entity: None,
                 items: vec![face(0, 0.0)],
             },
             Datum {
                 letters: "C".into(),
+                entity: None,
                 items: vec![face(1, 0.0)],
             },
             Datum {
                 letters: "D".into(),
+                entity: None,
                 items: vec![on(
                     0,
                     Item::Edge(edge(&b, |p| {
@@ -660,6 +698,7 @@ fn a_datum_and_a_frame_on_edges_are_written_on_their_edge_curves() {
     let pmi = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
+            entity: None,
             items: vec![on(0, Item::Edge(left))],
         }],
         tolerances: vec![tol(
@@ -737,7 +776,7 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
         )],
         ..Pmi::default()
     };
-    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
     let sized = named(ex, "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE");
     let [(id, e)] = sized.as_slice() else {
@@ -762,7 +801,8 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts[0].pmi.dimensions[0].datum.as_deref(), Some("E"));
-    assert_eq!(got.parts[0].pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(read_back(&w.clone().into_parts().0.text).1.built.len(), 1);
 }
 
@@ -1129,7 +1169,7 @@ fn a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_with
         assert_eq!(got.parts.len(), 1);
         assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
         let (_, back) = read_back(&file.text);
-        let (carried, left) = on_bodies(&got.parts[0].pmi, &back.built);
+        let (carried, left) = first_on_bodies(&got, &back.built);
         assert_eq!(left, vec![]);
         let [d] = &carried.dimensions[..] else {
             panic!("one dimension");
@@ -1235,10 +1275,12 @@ fn a_feature_of_several_faces_is_one_usage_and_equal_datum_systems_are_one() {
         datums: vec![
             Datum {
                 letters: "A".into(),
+                entity: None,
                 items: vec![face(2, 0.0)],
             },
             Datum {
                 letters: "B".into(),
+                entity: None,
                 items: vec![face(0, 0.0)],
             },
         ],
@@ -1526,6 +1568,7 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
 fn target(p: &Pmi<On>, datum: &str, id: &str, shape: TargetShape) -> Target<On> {
     Target {
         datum: datum.into(),
+        datum_entity: None,
         id: id.into(),
         kind: TargetKind::Placed {
             shape,
@@ -1740,10 +1783,12 @@ END-ISO-10303-21;
         vec![
             Datum {
                 letters: "A".into(),
+                entity: Some(20),
                 items: vec![FileItem::Face(11), FileItem::Face(12)],
             },
             Datum {
                 letters: "B".into(),
+                entity: Some(50),
                 items: vec![FileItem::Face(13)],
             },
         ]
@@ -1826,6 +1871,7 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
+        entity: None,
         items: vec![item],
     };
     let common = Compartment(vec![one("A", Some(Material::Maximum)), one("B", None)]);
@@ -1892,10 +1938,8 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
     ));
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
-    assert_eq!(
-        got.parts[0].pmi.tolerances[0].datums,
-        vec![common, to("C", None)]
-    );
+    assert_eq!(pmi.tolerances[0].datums, vec![common, to("C", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
 }
 
@@ -2462,7 +2506,8 @@ END-ISO-10303-21;
         got.skipped,
         vec![Skipped {
             entity: 45,
-            why: Skip::NotAnItem { entity: 17 }
+            why: Skip::NotAnItem { entity: 17 },
+            lost: vec![],
         }]
     );
     let [part] = got.parts.as_slice() else {
@@ -2482,7 +2527,7 @@ END-ISO-10303-21;
         ]
     );
     // No imported body has any of it: each record with some is left out, with its first.
-    let (on, left) = on_bodies(&part.pmi, &[]);
+    let (on, left) = first_on_bodies(&got, &[]);
     assert!(on.tolerances.is_empty());
     assert_eq!(
         left,
@@ -2572,6 +2617,7 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
+        entity: None,
         items: vec![item],
     };
     let frame = |name: &str, value: f64, datums: Vec<Compartment>, lower: Vec<Tolerance<On>>| {
@@ -2993,6 +3039,7 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
+        entity: None,
         items: vec![item],
     };
     let one_part = |name, pmi| Part {
@@ -3140,11 +3187,13 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
     );
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
+        entity: None,
         items: vec![item],
     };
     let down = [0.0, 0.0, -1.0];
     let placed = |datum: &str, id: &str, shape, at: Frame, on: Vec<On>, movable| Target {
         datum: datum.into(),
+        datum_entity: None,
         id: id.into(),
         kind: TargetKind::Placed {
             shape,
@@ -3525,7 +3574,7 @@ DATA;
     assert!(on.is_empty() && movable.is_none());
     assert_eq!(at.origin().z, 3.0);
     // Left out of the bodies: an area names a face none has here, a curve is supplemental.
-    let (on, left) = on_bodies(&part.pmi, &[]);
+    let (on, left) = first_on_bodies(&got, &[]);
     assert_eq!(on.targets.len(), 1);
     assert_eq!(
         left,
@@ -3559,6 +3608,7 @@ fn pmi_on_a_whole_spheres_seam_has_it_written() {
         if !items.is_empty() {
             pmi.datums = vec![Datum {
                 letters: "A".into(),
+                entity: None,
                 items: items.clone(),
             }];
         }

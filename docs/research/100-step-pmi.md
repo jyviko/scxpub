@@ -3,7 +3,7 @@
 Status: 12-10, slices 1 and 2 built (area-step-pmi-1-1, finished on area-step-pmi-2-1); slice 3
 (area-step-pmi-3-1) reads the NIST structures the census skipped; slice 4 (area-step-pmi-3-2) adds
 common datums; slice 5 (area-step-pmi-3-3) the dimensioning standard (ruling Q4); slice 6 (area-step-pmi-3-4) the
-part-level validation properties. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
+part-level validation properties; slice 12 (12-24) names what the reader does not keep. Source: SolidCraft main a3eca1c3c1. Row PF2596 (tier S, a SolidCraft swap blocker).
 
 ## What and where from
 
@@ -508,6 +508,83 @@ with the listed records taken out by hand, and the plan gives the same list. The
 together, and that a record which does not write asks for no edition, are in
 `src/write/edition/tests.rs`.
 
+## Slice 12: what the reader does not keep is named (12-24, scx issue 421)
+
+A record that was read used to drop in silence what it has no field for: a projected zone, a
+free state, a statistical size. Nothing more is kept now, but everything the reader comes across
+and leaves out is named. The code is `pmi/losses.rs`.
+
+- **`Read::partial`.** One `Partial { entity, lost }` for each thing a record that was read does
+  not hold: the record's entity and a `Loss`, with the numbers where the file has some. `Loss` has
+  the tolerance's modifiers but Ⓜ/Ⓛ, projected and non-uniform zones, affected planes, the unit
+  basis, the disposition (Ⓤ) and the maximum tolerance; a datum reference's modifiers, with their
+  value; a dimension's notes; and `Entity`, for a record of a complex instance or a zone definition
+  that has no reading here (`RUNOUT_ZONE_DEFINITION`).
+- **`Skipped::lost`.** The same of an entity that was skipped. In stc_07 the four tolerances with
+  its 8 projected zones are all skipped (a centre of several faces): the zones would be lost
+  with them. `Read::losses` gives both lists. An entry is a loss of a record and not an entity of
+  the file: a projected zone of two tolerances is two entries, and past a bound (below)
+  `Loss::More` stands for what is not listed. A count of entries is a count of the file's entities
+  only where neither happens, as in the NIST files, whose zones have one tolerance each.
+- **More skips.** `Skip::Kind` names a dimension or tolerance the reader has no record for:
+  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a
+  `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
+  `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
+  `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
+- **Zone names (RP 4.1 Table 13).** `within a circle` and `within a cylinder` are Ø, `within a
+  sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
+  is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
+  are not of one width give a `Loss::NonUniformZone` instead: `non uniform` is `Zone::Unknown`,
+  the two between non-equidistant lines or surfaces are a width. A form named `unknown`, or with
+  no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
+  `Zone::Unknown` as `unknown`.
+- **Datums by entity.** `Datum::entity` is the file's `DATUM`; `DatumRef::entity`,
+  `Dimension::datum_entity` and `Target::datum_entity` name it. Two datums of a part with the
+  same letters are told apart by it, and the pair is one `Loss::DuplicateDatumLetters`. None for
+  PMI that is made and not read; the writer goes by the letters as before.
+- **`on_bodies`** takes the `Read` and gives an `OnBodies`: each part on the bodies with what was
+  left out of it, and both lists.
+- **One reading for each way of writing.** A datum, a datum system and its references, a value and
+  its notes, a location, a target and the links between them have the same reading as a simple instance and as a complex
+  one, whose attributes are each in the record of their entity; the lists of RP 4.1 may be one
+  member without a list. Of an id two `DATA` sections define, the first is meant.
+- **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
+  two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
+  it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work
+  is bounded too: a read looks at 16 times as many members of the lists that records share, so
+  4000 tolerances on one zone of 4000 definitions are not 16 million looks.
+
+What the 17 AP242 files of NIST have, all named now
+(`the_nist_files_say_what_the_records_do_not_hold` checks each file):
+
+| what | number | files |
+|---|---|---|
+| modifiers but Ⓜ/Ⓛ | 24: free state 14, tangent plane 6, separate requirement 2, statistical 2 | ftc_07, ftc_08, ftc_09, ftc_11, stc_07, stc_08 |
+| projected zones | 27 | ctc_04, ftc_07, ftc_09, ftc_10, stc_07, stc_09, stc_10 |
+| unit basis | 5 | ctc_03, ftc_07, ftc_10, stc_07, stc_10 |
+| unequally disposed | 3 | ctc_02 |
+| dimension modifiers | 7: statistical 3, continuous feature 2, controlled radius 2 | ctc_05, ftc_06, ftc_07, stc_06, stc_07 |
+| value ranges | 35 | ctc_01 2, ftc_07 1, stc_07 32 |
+| value qualifiers | 3: average 2, maximum 1 | ftc_11 |
+| tolerance principle | 4: independency | stc_07 |
+| size as an angle | 1 | ctc_04 |
+| notes | 96 | 13 files |
+| drawn callouts | 840 | 16 files |
+
+The value ranges are the ones to look at first: these 35 dimensions state their limits as an
+`upper limit` and a `lower limit` beside the nominal value (RP 4.1 §5.2.4) and not as a
+`PLUS_MINUS_TOLERANCE`, so they read as dimensions without a tolerance.
+
+The records read stay (102 datums, 262 dimensions, 348 tolerances, 21 targets), as do the 21
+entities skipped before: 12 centres of several faces, 5 without a value, 4 without an item.
+
+Not named: the description text of a tolerance (stc_07 has 7 such as `4 COPLANAR SURFACES`), the
+angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4.1 §4.1, §6.3),
+the qualification of a limit (`MEASURE_QUALIFICATION`), and annotations outside a callout (the
+tessellated ones of the ftc_08 `-tg` file).
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
+- Records for what slice 12 names: the value ranges first, then modifiers, zones, unit basis and
+  notes.

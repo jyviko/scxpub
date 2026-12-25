@@ -40,7 +40,7 @@ pub struct Stated {
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
     let mut out: Vec<Stated> = Vec::new();
-    for (_, link) in ex.instances() {
+    for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
         };
