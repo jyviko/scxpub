@@ -4753,6 +4753,12 @@ fn apart_along_axis(
 /// A cone longer round than that (a hole's chamfer past more than half of its rim, row PF8080) is
 /// cut in two at its middle, and the net is apart from it where it is apart from both halves, each
 /// by a plane of its own. The hulls are read as [`apart_along_axis`] reads them.
+///
+/// The cone's `u` may be lifted by whole turns, and the farther it is the coarser it is stored: the
+/// middle and the quarter the direction is read in each round by up to half an ulp of it, together
+/// at most `EPSILON` of a turn for each turn of the lift. The margin grows with the lift, ten times
+/// that, so a plane read that far off still has the cone on its side of the margin. At a lift where
+/// a quarter turn is lost it is wider than the cone, and nothing beside the cone is said apart.
 fn apart_across_meridian(
     [a, b]: [&Surface; 2],
     [ea, eb]: [Extent2d; 2],
@@ -4798,8 +4804,12 @@ fn apart_across_meridian(
     let size = o.length()
         + radii.iter().fold(0., |m: f64, r| m.max(*r))
         + t.y_min().abs().max(t.y_max().abs());
-    let margin = reach + 64. * f64::EPSILON * size;
     let (u0, u1) = (t.x_min(), t.x_max());
+    let lift = u0.abs().max(u1.abs()).max(1.);
+    let margin = reach + 64. * f64::EPSILON * size * lift;
+    if !margin.is_finite() {
+        return Ok(false);
+    }
     let turns = u1 - u0;
     if turns > 1. || turns.is_nan() {
         return Ok(false);
@@ -9088,6 +9098,45 @@ mod tests {
         assert!(!apart(&net, &cone, bx(0.7, 0.75), bx(0.2, 0.9), 0.));
         assert!(!apart(&net, &cone, bx(0.05, 0.2), bx(0.2, 0.9), 0.));
         assert!(!apart(&net, &cone, bx(0.9, 0.95), bx(0.2, 0.9), 0.));
+    }
+
+    /// Row PF8080 (t2 1278U): a cone's box lifted by so many turns that its middle and its quarters
+    /// round is no proof. At `2^50` turns the planes stood at 45, 225 and 236 degrees for 0, 135
+    /// and 270, and a net on the cone itself was said apart from it. A lift that is read finely
+    /// still parts what is apart.
+    #[test]
+    fn a_cone_lifted_past_its_quarters_is_not_parted_from_its_own_net() {
+        use scx_num::frame::Sense;
+        let c = scx_surface::Cone::new(Frame::WORLD, Length::from_mm(5.), 0.7, Sense::Forward)
+            .unwrap_or_else(|_| panic!("cone"));
+        let cone = Surface::Cone(c);
+        let bx = |lo, hi| Extent2d::from_bounds(lo, 0., hi, 8.).unwrap_or_else(|| panic!("box"));
+        let net = Surface::Nurbs(Arc::new(
+            c.to_nurbs(&bx(0., 1.)).unwrap_or_else(|_| panic!("net")),
+        ));
+        let stop = Stop::new();
+        let apart = |n: Extent2d, k: Extent2d| {
+            let ask = |s: [&Surface; 2], e| {
+                apart_across_meridian(s, e, 1e-5, &mut Budget::unlimited(), &stop)
+                    .unwrap_or_else(|_| panic!("halt"))
+            };
+            let got = ask([&net, &cone], [n, k]);
+            assert_eq!(got, ask([&cone, &net], [k, n]), "either order");
+            got
+        };
+        for exp in [0_u64, 20, 30, 40, 48, 49, 50, 51] {
+            for sign in [1., -1.] {
+                let lift = sign * f64::from_bits((1023 + exp) << 52);
+                let k = bx(lift, lift + 0.75);
+                assert!(!apart(bx(0.02, 0.04), k), "on the cone, 2^{exp} {sign}");
+                assert!(
+                    !apart(bx(0.5, 0.6), k),
+                    "on its second half, 2^{exp} {sign}"
+                );
+                let beside = apart(bx(0.8, 0.95), k);
+                assert_eq!(beside, exp <= 40, "beside it, 2^{exp} {sign}");
+            }
+        }
     }
 
     /// Row PF4980: the asks keep each piece's image and spent reading by its box's bits, so
