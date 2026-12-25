@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Mm, Report, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FinishCause};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -825,28 +825,12 @@ pub fn emboss(
             }
         }
     }
-    // A profile's side that just meets an opening's rim can leave two parts of the solid with that
-    // point alone between them; where they are joined elsewhere the cut has opened it (PF8475).
-    let touches = scx_check::pinched(&done.body);
-    if !touches.is_empty() {
-        let had: Vec<VertexId> = scx_check::pinched(body).iter().map(|t| t.vertex).collect();
-        warnings.extend(
-            touches
-                .iter()
-                .filter(|t| !had.contains(&t.vertex))
-                .filter_map(|t| {
-                    let at = done.body.vertex(t.vertex)?.point();
-                    Some(Warning {
-                        entity: Entity::Vertex(t.vertex),
-                        kind: WarningKind::Pinched {
-                            at: [at.x, at.y, at.z].map(Mm::new),
-                        },
-                    })
-                }),
-        );
-    }
     done.report
         .extend(Report::new(warnings, Vec::new(), Vec::new(), 0));
+    // A profile's side that just meets an opening's rim can leave two parts of the solid with that
+    // point alone between them; where they are joined elsewhere the cut has opened it (PF8475). The
+    // Boolean passed over what its tool had: the tool is built here, so only `body`'s own is old.
+    let done = done.say_pinched(&[body]);
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
 }
 

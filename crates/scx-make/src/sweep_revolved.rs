@@ -49,8 +49,8 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::{Cx, Mm, Warning, WarningKind};
-use scx_brep::{Brep, Entity, FaceId, FaceSide, PcurveWriteError};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -1102,25 +1102,12 @@ fn square(
         return Ok(filled);
     }
     let missed: Vec<&Brep> = missed.iter().collect();
-    let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?;
-    let mut warnings = done.report.warnings;
     // Two pits left either side of the narrowest height of a ring's hole touch where the slide
     // is as long as the hole is wide there: the solid is so, and said to be.
-    for touch in scx_check::pinched(&done.body) {
-        let Some(vertex) = done.body.vertex(touch.vertex) else {
-            continue;
-        };
-        let at = vertex.point();
-        warnings.push(Warning {
-            entity: Entity::Vertex(touch.vertex),
-            kind: WarningKind::Pinched {
-                at: [at.x, at.y, at.z].map(Mm::new),
-            },
-        });
-    }
+    let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?.say_pinched(&[]);
     Ok(Swept {
         body: done.body,
-        warnings,
+        warnings: done.report.warnings,
         ..filled
     })
 }

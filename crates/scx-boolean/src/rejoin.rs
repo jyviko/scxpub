@@ -599,5 +599,6 @@ fn steps(
     let mut budget = Budget::new(limit.saturating_sub(report.work));
     let body = settle_necks(body, &held, &mut budget, cx).map_err(whole_limit)?;
     report.work = report.work.saturating_add(budget.used());
-    Ok(Done::new(body, changes, report))
+    // Two parts of one operand may meet at a vertex alone: that touch is the operand's own.
+    Ok(Done::new(body, changes, report).say_pinched(&[a, b]))
 }

@@ -114,6 +114,7 @@ mod pf48_49;
 mod pf983;
 mod piece_at_curved_end;
 mod pin_in_hole;
+mod pinch_said;
 mod pm14_boolean;
 mod pocket_corner_hole;
 mod pocket_on_cutter;
