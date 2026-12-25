@@ -160229,9 +160229,12 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Cure**, `scx-local/src/swept.rs` `stands_on`: a new face of the result on such a side is no passed end where one of its edges is of an inner loop of the wall it lies on. The wall has material all round that
   loop, so what stands there is a boss's foot, and the boss stays whole over the moved plane. Beyond the wall's own outline (a shelf, an open notch, a pad that comes up from the part's foot) no such edge is
   reached, and the move is refused as before. Asked at the outline of a cut only: the walls of a hole in the moved face are held as strictly as they were.
+- **Only on a wall nothing else in the move comes to** (`keeps_clear`). Another moved face's space can lead the foot onto what ends the wall before the cut: a knob's underside and the top moved down together, a pad
+  under the knob. An edge of the old loop then still stands, on the wall's outline. Where another space of the move comes within two resolutions of the wall's box, the foot is refused as an end, in either order.
 - A flat end beside a knob on the part's side is the same case and builds in the plain move too, the knob whole (D129).
 - Not covered: a boss whose foot reaches the wall's outline has no inner loop, and stays refused.
-- Tests: `direct::a_bevel_can_pass_the_end_of_a_round_and_return`, `direct::arc::a_bevel_passes_a_post_only_where_it_stands_clear`, `past_a_hole_floor::a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole`.
+- Tests: `direct::a_bevel_can_pass_the_end_of_a_round_and_return`, `direct::arc::a_bevel_passes_a_post_only_where_it_stands_clear`, `past_a_hole_floor::a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole` and
+  `a_knob_grown_onto_a_pad_in_the_same_move_is_refused`.
 - sampled: none. retries: none. slow-downs: the inner loops of the walls at a cut's outline are read once a side, only where the space is made. Not measured.
 
 ## PF8128 as built (2026-12-24): a rod within the resolution of a post under a slanted flange

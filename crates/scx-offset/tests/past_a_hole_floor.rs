@@ -376,6 +376,63 @@ fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
     }
 }
 
+/// The knob's underside moved down with the top brings the knob onto a pad that ends the wall. Its
+/// foot is then no loop in the wall, though its upper edge stands: refused, whichever is asked first.
+#[test]
+fn a_knob_grown_onto_a_pad_in_the_same_move_is_refused() {
+    let stock = less(
+        &block([0.; 3], [40., 40., 60.]),
+        &[ball([20., 20., 50.], 3.)],
+    );
+    let knob = joined(&stock, &block([40., 5., 38.], [6.; 3]), BooleanOp::Union);
+    let b = joined(
+        &knob,
+        &block([40., 9., 0.], [8., 7., 36.]),
+        BooleanOp::Union,
+    );
+    let under = b
+        .faces()
+        .find(|f| {
+            let on = f.bounding_box().unwrap();
+            (on.z_min() - 38.).abs() < 1e-6 && (on.z_max() - 38.).abs() < 1e-6
+        })
+        .unwrap()
+        .id();
+    let top = level(&b, 60.);
+    let down = |f: FaceId, z: f64| {
+        let at = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
+        let Surface::Plane(p) = b.face(f).unwrap().surface() else {
+            panic!("a flat face")
+        };
+        let n = p.frame().z().as_vec();
+        let at = if n.z < 0. {
+            Frame::new(at.origin(), -Vec3::Z, Vec3::X).unwrap()
+        } else {
+            at
+        };
+        (f, Surface::Plane(scx_surface::Plane::new(at)))
+    };
+    let asks = [down(under, 11.), down(top, 33.)];
+    let turned = [asks[1].clone(), asks[0].clone()];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for with in [&asks, &turned] {
+            let moved = run(proofs, |cx| {
+                scx_local::moved_through::<()>(&b, with, cx)
+                    .map(|made| made.map(|m| clean_volume(&m.body, cx)))
+            });
+            assert!(
+                matches!(
+                    &moved,
+                    Err(LocalError::Refused(LocalRefusal::Move(
+                        MoveRefusal::PassesEnd { .. }
+                    )))
+                ),
+                "{moved:?}"
+            );
+        }
+    }
+}
+
 /// A boss sunk into its plate past a void. Of planes alone, Offset Face builds the pocket it leaves,
 /// whole or as a notch where the boss is flush with the plate's side. What is swept is refused with
 /// the shelves for now.

@@ -37,7 +37,9 @@
 //! would be right, but only a foot shown to run all round it in one plate would tell it from a shelf.
 //! Not so what stands on such a wall, its foot all round it a hole in the wall ([`stands_on`]): the wall
 //! goes on past it, so the space ends there on the boss's own foot, which stays whole over the
-//! moved face. A bevel runs in under a post so (row PF8580).
+//! moved face. A bevel runs in under a post so (row PF8580). That holds only while the wall is as it
+//! was: where the space of another face moved with it comes to the wall, such a foot is refused too
+//! ([`keeps_clear`]).
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
@@ -482,6 +484,22 @@ fn inner_edges(body: &Brep, f: FaceId) -> BTreeSet<EdgeId> {
 fn stands_on(made: &Brep, piece: FaceId, feet: &BTreeSet<EdgeId>) -> bool {
     made.face(piece)
         .is_some_and(|g| g.uses().any(|u| feet.contains(&u.edge().id())))
+}
+
+/// Whether every space but the one at `own` stays clear of the face `wall` of `body`. One that comes
+/// to it can open a loop in it, or lead material on from there past the wall's end, and what is
+/// left of the loop then says nothing of the wall.
+fn keeps_clear(body: &Brep, wall: FaceId, spaces: &[Space], own: usize) -> bool {
+    let zone = body.resolution().zone().mm();
+    let Some(at) = body.face(wall).and_then(Face::bounding_box) else {
+        return false;
+    };
+    let mut others = spaces.iter().enumerate().filter(|&(i, _)| i != own);
+    others.all(|(_, s)| {
+        s.body
+            .bounding_box()
+            .is_some_and(|b| b.min_distance(&at) > 2.0 * zone)
+    })
 }
 
 /// Whether the face across `edge` runs the way the moved face goes: into the material where the
@@ -1013,7 +1031,7 @@ fn summed<K>(
 ) -> Result<Option<(Done<K>, Stands)>, LocalError> {
     let mut made: Option<Done<K>> = None;
     let mut stands = Stands::default();
-    for s in order.into_iter().filter_map(|i| spaces.get(i)) {
+    for (i, s) in order.into_iter().filter_map(|i| Some((i, spaces.get(i)?))) {
         let from = made.as_ref().map_or(body, |d| &d.body);
         let step = joined(from, &s.body, s.add, cx)?;
         let mut changes = step.changes;
@@ -1034,6 +1052,9 @@ fn summed<K>(
             let mut stand = made_of(&changes.faces, &BTreeSet::from([g]));
             if !stand.is_empty()
                 && let Some(edges) = s.feet.get(&g)
+                && s.lies
+                    .get(&g)
+                    .is_some_and(|&wall| keeps_clear(body, wall, spaces, i))
             {
                 let edges = feet(edges);
                 // A face of the body's own that took a piece in holds more than that piece.
