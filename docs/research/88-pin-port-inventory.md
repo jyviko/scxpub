@@ -161587,4 +161587,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   379, each solid, checked clean and within the zone's bound of its integral. None is lost. The other 21 all have the hole's seam
   at 0.01 degrees, are refused on the shaft as made too, and have another cause: `SeamUndecided` for the chamfer of 0.3,
   `EdgeEndOffVertex` for the round of 0.5 under Prove (2.24e-5 where 2e-5 is allowed).
-- sampled: no new site (`Owed::ChamferAlong` as before). retries: none. slow-downs: each crossing takes a few reads and one enclosure more. No pin function was ported.
+- sampled: no new site (`Owed::ChamferAlong` as before). retries: none. slow-downs: each crossing takes a few reads and one enclosure
+  more. One section of a bent sheet, before and after: 2 spans 7.3 to 9.0 us along a line, 7.5 to 10.2 aslant; 8 spans 17.0 to 26.2
+  and 24.2 to 36.6. Timed on two machines, of which the second was 1.1 times as slow on a sheet of one span, where nothing changed. No pin function was ported.

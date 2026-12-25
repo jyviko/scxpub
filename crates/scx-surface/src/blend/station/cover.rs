@@ -318,6 +318,8 @@ impl<'a> Graph<'a> {
         }
         let rises = below < above;
         let mut w = wa + (wb - wa) * ((k - ka) / (kb - ka));
+        // perf: the bracket and the enclosure below make reading a bent sheet's section 1.1 to 1.4 times
+        // as long as Newton alone did (row PF8352)
         let mut closed = false;
         for n in 0..CLOSING {
             if n % HALVED == HALVED - 1 || !(lo < w && w < hi) {
