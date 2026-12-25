@@ -164344,3 +164344,23 @@ it was, for walls of any kind; this reads the crossings of an edge with a wall, 
 - Not cured: seams nearer the touch than 2.5e-6 mm, which solidcore joins; `star=0,45,90,135` with its seams at 1 degree and five spindles 36 degrees apart are refused.
 - Tests: scx-make `near_spindles.rs`, `turned_spindles.rs`; scx-ssi `general/tests/difference.rs`, `spindle_edge.rs`, `zeros/tests.rs`, `field/tests.rs`; lab `star_made_45` and its twin match.
 - Sampled: spans under `MarchCert`, nodes and the edges read on the form under `BandNode`. Retries: none.
+
+## PF8727 as built (2026-12-25): an upright beside a rounded junction ends square on the analytic body too
+
+**The case.** A 6 x 4 box out of a ball of radius 10, their junction rounded, then one of the box's upright edges alone. The two junction rounds beside the edge begin at different heights. The edge ends at the higher one's start and runs on smoothly there into an edge not asked: an End at a smooth vertex. Refused at its corner (row BL10) at every size; the NURBS twin builds since PF8645.
+
+**Cause.** One rail rolls onto the higher round before the End. The other leaves its side over the lower round's start, past the End's plane, across a seam that is not at the End's vertex. `onto_ends` took a crossing past the plane for one the cap cuts only where its seam is at the vertex, so that rail counted as unread and no piece was rolled on.
+
+**Built.** `plan::cap_cuts_short_of`: a crossing over another seam is the cap's too where it stands past the edge's own end along the run and past the End's plane, square and held alike. Until then the rail is on its face, so nothing rolls on. The pin ends both rails on the End's plane (`Recovery::end_vertex`).
+
+| junction / upright | truth (integral) | pin | scx, proved |
+|---|---|---|---|
+| 1 / 0.3 | 4268.27292106 | 4268.272921057 | 4268.272921058 |
+| 1 / 0.5 | 4268.17512757 | 4268.175126839 | 4268.175126839 |
+| 0.6 / 0.3 | 4266.84863806 | 4266.848637781 | 4266.848637781 |
+
+- Open: at 1 / 0.8, 0.6 / 0.5 and 0.6 / 0.8 the ball reaches both sides' rounds before the End, so the round needs a second piece rolled on. The pin refuses all three on both forms (`Unported`); so does scx, by name. Truths 4267.93707540, 4266.73994506, 4266.47582892.
+- Open (PF8734): with proofs the full check finds nothing wrong but leaves one pair undecided at 1 / 0.5 and 0.6 / 0.3 (none at 1 / 0.3, none sampled): the lower junction round and the upright's round, `Unresolved`, where the latter's surface run on past its cap touches the former. The two share no edge and are apart: the junction round lies outside the box's side, the upright's inside, and on that side the rail ends 0.012 (0.0045) above the junction round's start.
+- Tests: scx-blend `sphere_box_seam_corner` (both forms, four uprights, sampled; analytic with proofs); lab `sphere_box` later_upright and its NURBS twin.
+- The pin has 16 faces for scx's 13, its junction round having 13 for 10 before the upright is rounded: one more at the ball's seam and two where its union splits the foot mid-side (docs/12 `pin-sphere-seam-adds-a-blend-face`, `union-splits-foot-arcs-mid-face`).
+- Sampled: none new. Retries: none. Slow-downs: none.

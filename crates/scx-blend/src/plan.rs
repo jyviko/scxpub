@@ -1232,7 +1232,7 @@ fn onto_ends(
         if l.smooth()
             && smooth.get(l.end()) == Some(&true)
             && let Some(&v) = vertices.get(l.end())
-            && cap_cuts(body, run, v, &l)
+            && (cap_cuts(body, run, v, &l) || cap_cuts_short_of(body, run, v, &l))
         {
             capped.push((l.end(), l.rail()));
         }
@@ -2337,6 +2337,41 @@ fn cap_cuts(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
     at_v(l.edge())
         && ahead_of_cap(body, run, v, l)
             .is_some_and(|ahead| ahead.hi <= body.resolution().approx().mm())
+}
+
+/// Row `PF8727`: whether the End's cap at the smooth vertex `v` cuts the rail of `run` before it
+/// reaches the crossing `l`, over a seam that is not at `v`: the rail is on its face up to the
+/// cap, so nothing rolls on. A box's upright beside its rounded foot, whose two foot rounds
+/// begin at different heights: the edge ends where the higher one does, and the rail on the
+/// other side leaves it over that side's own, lower round. The crossing stands past the edge's
+/// own end along the run, and past the cap's plane there, the square one and a held one
+/// ([`crate::corner::held_out`]) alike, not before either by more than the approximation
+/// tolerance.
+fn cap_cuts_short_of(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+        return false;
+    };
+    if body.edge(l.edge()).is_none_or(|g| g.ends().contains(&v)) {
+        return false;
+    }
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return false;
+    };
+    // along the run, not only by the plane: a bent edge's far part can stand behind it too
+    let [lo, hi] = l.t();
+    let past_end = if l.end() == 0 {
+        lo.max(hi) <= interval.min()
+    } else {
+        lo.min(hi) >= interval.max()
+    };
+    let tol = body.resolution().approx().mm();
+    past_end
+        && ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead.hi <= tol)
+        && match crate::corner::held_out(body, run, v) {
+            Some(Some(m)) => past_held(run, l, vertex.point(), m).lo >= -tol,
+            Some(None) => true,
+            None => false,
+        }
 }
 
 /// Row PF4311: whether a leave `ahead` before the plane square to the edge at the vertex
