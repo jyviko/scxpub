@@ -17,6 +17,15 @@
 //! side are one touch over a lens that thin, and their rims touch with them. Where a face is a
 //! NURBS face, the same is asked of the faces' normals at the crossings ([`parts`]), and on a
 //! NURBS wall both crossings are proved by the curve-net solve ([`on_net`]).
+//!
+//! The touch stands, too, where no section leads away from the crossings:
+//! - the edge's own wall comes back through the other as it leaves the edge ([`opens`]): the dip
+//!   closes over a lens (a rod's foot a hair inside a cone that narrows beside it);
+//! - the other wall ends on its rim in the edge's plane and the two stand on opposite sides of it
+//!   ([`one_side`]): a boss standing on a frustum's top a hair over its rim.
+//!
+//! Left as a touch without that reason: a cone held as a NURBS face that ends on its rim in the edge's
+//! plane. The two rims cross each other there, and only one of them would be read at the crossings.
 
 use core::f64::consts::{PI, TAU};
 
@@ -227,4 +236,84 @@ pub(crate) fn on_net(
     };
     let places = [x.point, y.point];
     Ok(parts((body, ed), wall, places, reach, budget, stop)?.then(|| vec![x, y]))
+}
+
+/// Whether `fc` and every curved face beside the circle edge `ed` stand on one side of the edge's
+/// plane, each read at the middle of its box.
+pub(crate) fn one_side((body, ed): (&Brep, Edge<'_>), fc: Face<'_>) -> bool {
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = ed.shape()
+    else {
+        return false;
+    };
+    let Some(h) = height(c, fc) else {
+        return false;
+    };
+    ed.fins()
+        .filter_map(|x| body.face(x.face))
+        .filter(|g| !matches!(g.surface(), Surface::Plane(_)))
+        .all(|g| height(c, g).is_some_and(|k| h * k > 0.0))
+}
+
+/// Whether the walls beside the circle edge `ed`, a hair through `wall` at its point `p`, go deeper
+/// through it as they leave the edge, so that the sections lead away from the crossings. `false`
+/// too where the rounding of the coordinates explains the dip.
+///
+/// # Errors
+///
+/// The drops' onto the surfaces.
+// perf: two drops, asked only where the crossings are proved.
+pub(crate) fn opens(
+    (body, ed): (&Brep, Edge<'_>),
+    wall: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = ed.shape()
+    else {
+        return Ok(false);
+    };
+    let above = [Approach::Above; 2];
+    let at = wall.invert(p, None, None, budget, stop)?.into_foot().at;
+    let Some(n) = wall.normal(at, above).map(UnitVec3::as_vec) else {
+        return Ok(false);
+    };
+    let dip = (p - wall.point(at)).dot(n);
+    // Each operand's placement rounds its coordinates on its own: a few roundings of their size.
+    let size = [p, c.frame().origin()]
+        .into_iter()
+        .map(|q| (q - Point3::ORIGIN).length())
+        .fold(c.radius().mm(), f64::max);
+    if dip.abs() <= 16.0 * f64::EPSILON * size {
+        return Ok(false);
+    }
+    let z = c.frame().z().as_vec();
+    let along = z.cross(p - c.frame().origin());
+    for g in ed.fins().filter_map(|x| body.face(x.face)) {
+        if matches!(g.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let (Some(m), Some(k)) = (normal(g.surface(), p, budget, stop)?, height(c, g)) else {
+            return Ok(false);
+        };
+        // Along the wall, square to the edge, into the face.
+        let into = m.cross(along);
+        let into = into * (into.dot(z) * k).signum();
+        if into.dot(n) * dip <= 0.0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// How far the middle of the face `g`'s box stands from the plane of `c`, along its normal.
+fn height(c: &Circle, g: Face<'_>) -> Option<f64> {
+    let at = g.surface().point(g.uv_box()?.mid());
+    Some((at - c.frame().origin()).dot(c.frame().z().as_vec()))
 }

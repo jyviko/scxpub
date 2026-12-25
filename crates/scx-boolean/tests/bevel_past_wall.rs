@@ -34,14 +34,21 @@ fn along(degrees: f64) -> Vec3 {
 }
 
 /// The bar and the cone, their seams at the angles given; they pass each other at angle 0.
-fn operands(dip: f64, [bar, hood]: [f64; 2]) -> [Brep; 2] {
+fn operands(dip: f64, seams: [f64; 2]) -> [Brep; 2] {
+    ending(dip, seams, 0.5)
+}
+
+/// The same with the cone's end `over` above the bar's cap.
+fn ending(dip: f64, [bar, hood]: [f64; 2], over: f64) -> [Brep; 2] {
     let (mm, doc) = (Length::from_mm, Document::default());
     let rim = RADIUS - WIDTH;
     let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, along(bar)).unwrap();
     let bar = cylinder(&at, mm(RADIUS), mm(HEIGHT), &doc).unwrap().body;
     let at = Frame::new(Point3::new(WIDTH + dip, 0.0, -1.0), Vec3::Z, along(hood)).unwrap();
-    let radii = [mm(rim + HEIGHT + 1.0), mm(rim - 0.5)];
-    let hood = cone(&at, radii, mm(HEIGHT + 1.5), &doc).unwrap().body;
+    let radii = [mm(rim + HEIGHT + 1.0), mm(rim - over)];
+    let hood = cone(&at, radii, mm(HEIGHT + 1.0 + over), &doc)
+        .unwrap()
+        .body;
     [bar, hood]
 }
 
@@ -191,5 +198,20 @@ fn as_nets_the_rim_is_crossed_twice_too() {
         sound(&body, dip, kept, name);
         let rest = run(pair, BooleanOp::Subtract, name);
         sound(&rest, dip, bar_volume - kept, name);
+    }
+}
+
+/// The cone ends in the plane of the bar's cap, on the circle that passes the wall.
+#[test]
+fn a_cone_that_ends_flush_with_the_cap_crosses_the_rim_twice_too() {
+    let (dip, bar_volume) = (1e-8, PI * RADIUS * RADIUS * HEIGHT);
+    let kept = inside(dip);
+    for seams in [[37.0, 0.0], [0.0, 90.0]] {
+        let at = format!("flush, seams {seams:?}");
+        let [bar, hood] = ending(dip, seams, 0.0);
+        let body = run([&bar, &hood], BooleanOp::Intersect, &at);
+        sound(&body, dip, kept, &at);
+        let rest = run([&bar, &hood], BooleanOp::Subtract, &at);
+        sound(&rest, dip, bar_volume - kept, &at);
     }
 }

@@ -161567,7 +161567,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   crossings, `2 (2 R d)^(1/2)` apart with `R` 123 (3.1e-3 at `d` 1e-8). Lines had their two crossings back already (PF2234, PF3258, PF3434); circles did not.
 - Now (`rim_crossings.rs`): a circle edge meets a cone or a cylinder at both crossings where the closed form, in intervals, proves them farther apart than the reach, whatever the
   seams. On a net both are proved by the curve-net solve (`net_crossings`, the line's own, with the curve's bend in its starts). Where rounding explains the dip, the touch stands.
-  Left as touches: two walls that are one touch over the lens between them (two cylinders side by side, a crescent pair).
+  Left as touches: two walls that are one touch over the lens between them (two cylinders side by side, a crescent pair); a dip that the rounding of the coordinates explains (630 m
+  out, at contact); a dip that closes again as the walls leave the edge (a rod's foot 1e-5 inside a cone that narrows beside it); a wall that ends on its rim in the edge's plane with
+  the two walls on opposite sides of it (a boss over a frustum's rim). A cone held as a net that ends on its rim there is left as main reads it: not covered.
 - Changed answers: `d` of 1e-10 and 1e-9 have two crossings with every seam, not one vertex with some. With both seams on the contact the body is as before and carries the
   `FeatureRemoved` warning the cone's seam alone already gave.
 - Checked: `d` 1e-12 to 1e-4, nine seam placements, both orders, subtraction and both parts of a split: Full clean, volumes within 1e-9 mm3 of an integral. 1 m and 100 m out, turned:

@@ -4892,18 +4892,52 @@ fn on_face(
             else {
                 continue;
             };
-            if at_net {
-                if let Some(x) =
-                    crate::rim_crossings::on_net(rim, fc, t, reach, budget, stop).map_err(failed)?
-                {
-                    net_crossings.push((t, x));
-                }
-            } else if let Some(x) =
-                crate::rim_crossings::crossings(rim, fc, &surface, t, reach, budget, stop)
-                    .map_err(failed)?
+            let (net, read) = if at_net {
+                let x = crate::rim_crossings::on_net(rim, fc, t, reach, budget, stop);
+                (x.map_err(failed)?, None)
+            } else {
+                let x = crate::rim_crossings::crossings(rim, fc, &surface, t, reach, budget, stop);
+                (None, x.map_err(failed)?)
+            };
+            let places = match (&net, read) {
+                (Some(x), _) => x.iter().map(|x| x.point).collect(),
+                (None, Some(ts)) => ts.map(|t| curve.point(t)).to_vec(),
+                (None, None) => continue,
+            };
+            if !crate::rim_crossings::opens(rim, &surface, curve.point(t), budget, stop)
+                .map_err(failed)?
             {
-                rim_crossings.push((t, x));
+                continue;
             }
+            // Where the wall ends on its rim there, the two walls must stand on one side of the
+            // edge's plane: on opposite sides no section leads from the crossings, and the
+            // rims touch (a boss over a frustum's rim).
+            let mut on_rim = false;
+            for p in places {
+                on_rim |= match boundary_near(ops, touched, fside, f, p, None, None, budget, stop)?
+                {
+                    Near::Clear => false,
+                    Near::Vertex(..) => true,
+                    Near::Edges(near) => near.iter().any(|(e, ..)| {
+                        let e = ops.of(fside).edge(*e);
+                        e.is_none_or(|e| e.fins().any(|x| x.face != f))
+                    }),
+                };
+            }
+            // Both rims are asked then, each against the other's wall: with a cone held as a net
+            // on either side only one would be read at the crossings, so neither is. (A cylinder
+            // held as a net is read as one; an edge's own net against a cylinder is a cone's.)
+            let cone_net = net.is_some()
+                || matches!(&*surface, Surface::Cylinder(_))
+                    && ed.fins().any(|x| {
+                        let g = ops.of(side).face(x.face);
+                        g.is_none_or(|g| matches!(g.surface(), Surface::Nurbs(_)))
+                    });
+            if on_rim && (cone_net || !crate::rim_crossings::one_side(rim, fc)) {
+                continue;
+            }
+            net_crossings.extend(net.map(|x| (t, x)));
+            rim_crossings.extend(read.map(|x| (t, x)));
         }
     }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the
