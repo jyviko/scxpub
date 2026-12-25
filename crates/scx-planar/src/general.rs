@@ -1836,12 +1836,40 @@ impl Cell {
     }
 }
 
-/// The halvings of a corner's neighbourhood tried before its corner is left undecided.
+/// The halvings of a wall's length tried from a corner before the corner is left undecided.
 const CELL_HALVINGS: usize = 40;
+
+/// A cell's side ends where a further piece of a sixteenth of its length is not proved.
+const CELL_FINENESS: f64 = 1.0 / 16.0;
+
+/// How far from a joint a wall is `ahead`, as a part of its length: pieces are proved one
+/// after another from the joint on, each half the last where that one is not proved, until the
+/// whole wall is or the next piece would add less than [`CELL_FINENESS`]. `None` where no
+/// piece at the joint is proved. Every end is a dyadic fraction, so the pairs' halvings reach
+/// it exactly.
+fn cell_side(ahead: impl Fn(f64, f64) -> bool) -> Option<f64> {
+    let (mut proved, mut len) = (0.0, 1.0);
+    let mut halvings = 0;
+    while proved < 1.0 {
+        if ahead(proved, proved + len) {
+            proved += len;
+        } else {
+            len *= 0.5;
+            halvings += 1;
+            if halvings > CELL_HALVINGS || len < CELL_FINENESS * proved {
+                break;
+            }
+        }
+    }
+    (proved > 0.0).then_some(proved)
+}
 
 /// The cell of the corner from slot `a`'s end to slot `c`'s start, or `None` where no
 /// neighbourhood is found whose tangents keep within an open half turn about the bisector
-/// of the joint's two tangents.
+/// of the joint's two tangents. The bisector is one for both walls, so each is followed as far
+/// as its own tangents allow ([`cell_side`]): halved together, a curved wall would cut a
+/// straight one short, and a line at a corner of two lines, which is held by distance alone,
+/// has nothing else to prove it clear of the curve beside the cell (PF8650).
 fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
     let (sa, sc) = (slots.get(a)?, slots.get(c)?);
     let unit = |s: &Slot, t: f64| {
@@ -1861,15 +1889,9 @@ fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
         let d = s.param.deriv(Iv(Ivl::new(t0, t1)));
         (d.x * w.x + d.y * w.y).pos() == Verdict::Yes
     };
-    let mut len = 1.0;
-    for _ in 0..=CELL_HALVINGS {
-        let (alpha, gamma) = (1.0 - len, len);
-        if ahead(sa, sa.turned(alpha, 1.0)) && ahead(sc, sc.turned(0.0, gamma)) {
-            return Some(Cell { a, c, alpha, gamma });
-        }
-        len *= 0.5;
-    }
-    None
+    let alpha = 1.0 - cell_side(|s0, s1| ahead(sa, sa.turned(1.0 - s1, 1.0 - s0)))?;
+    let gamma = cell_side(|s0, s1| ahead(sc, sc.turned(s0, s1)))?;
+    Some(Cell { a, c, alpha, gamma })
 }
 
 /// Whether every segment of `region`, each point `p` moved to `p + v offset n(p)` for `v`
@@ -2493,6 +2515,31 @@ mod tests {
         let x = x(t0) + s * (x(t1) - x(t0));
         let k = x.floor();
         mid(k) + 2.0 * fmath::atan((2.0 * (x - k) - 1.0) * fmath::tan(FRAC_PI_8))
+    }
+
+    /// A corner cell's side reaches as far as its wall is proved ahead, to a sixteenth, at one
+    /// question for a wall that is ahead all along (PF8650).
+    #[test]
+    fn a_corner_cells_side_follows_its_wall_as_far_as_it_is_proved() {
+        let side = |ends: f64| {
+            let asked = core::cell::Cell::new(0);
+            let got = cell_side(|_, s1| {
+                asked.set(asked.get() + 1);
+                s1 <= ends
+            });
+            (got, asked.get())
+        };
+        assert_eq!(side(1.0), (Some(1.0), 1));
+        for ends in [0.9, 0.34, 0.1, 1e-3, 1e-9] {
+            let (got, asked) = side(ends);
+            let got = got.unwrap();
+            assert!(
+                got <= ends && got > ends * (1.0 - 0.125),
+                "{got} for {ends}"
+            );
+            assert!(asked < 50, "{asked} for {ends}");
+        }
+        assert_eq!(side(0.0).0, None);
     }
 
     /// The wall ruled from an ellipse arc to its moved arc cut at a corner is where the clearance
