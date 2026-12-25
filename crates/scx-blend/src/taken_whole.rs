@@ -435,11 +435,12 @@ pub(crate) fn taken_whole(
         }
     }
     // where the ball fills the part across at the bound the rounds build there: it is the size
-    // named (row `PF8765`)
+    // named (rows `PF8765`, `PF8908`)
     if past
         && mitres
         && let Some((named, _)) = &mut least
-        && crate::ball_filled::at_limit(body, asks, bound, &mut budget, cx.stop)?
+        && (crate::ball_filled::at_limit(body, asks, bound, &mut budget, cx.stop)?
+            || crate::ball_ends::at_limit(body, asks, bound, &mut budget, cx)?)
     {
         *named = bound;
     }
@@ -1289,7 +1290,8 @@ fn sized_edges(asks: &[BlendAsk]) -> BTreeMap<EdgeId, &BlendAsk> {
 /// meet as one ball, a full round that builds), the blend is refused as too large
 /// on that edge, naming the length over what its ends take per radius, less the pin's fit
 /// margin (open: at it the edge has no length left), in the ask's own size; the least over
-/// the edges so taken.
+/// the edges so taken. `mitres`: the caller's options leave the rounds their plain corners, so
+/// that length itself builds where [`crate::ball_ends`] takes it, and is then named.
 ///
 /// Decided before the blend, as [`taken_whole`]: scx refused these at the corner
 /// ([`InsertError::CornerSolve`] or an unrolled overflow), naming no size.
@@ -1300,7 +1302,8 @@ fn sized_edges(asks: &[BlendAsk]) -> BTreeMap<EdgeId, &BlendAsk> {
 pub(crate) fn corners_take(
     body: &Brep,
     asks: &[BlendAsk],
-    cx: &Cx<'_>,
+    mitres: bool,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let sized = sized_edges(asks);
     // a corner that takes needs three asked edges
@@ -1309,6 +1312,8 @@ pub(crate) fn corners_take(
     }
     let mut budget = cx.budget();
     let mut least: Option<(f64, EdgeId)> = None;
+    // that size before its margin
+    let mut bound = 0.0;
     for (&e, &ask) in &sized {
         budget.charge(1)?;
         let Some(edge) = body.edge(e) else { continue };
@@ -1393,7 +1398,16 @@ pub(crate) fn corners_take(
         let named = (length / per * roll.per_radius - FIT_MARGIN * accuracy).max(0.0);
         if least.is_none_or(|(l, _)| named < l) {
             least = Some((named, e));
+            bound = length / per * roll.per_radius;
         }
+    }
+    // where the rounds build at the length itself, the ball then standing at the edge's end, it
+    // is the size named (row `PF8803`)
+    if mitres
+        && let Some((named, _)) = &mut least
+        && crate::ball_ends::at_limit(body, asks, bound, &mut budget, cx)?
+    {
+        *named = bound;
     }
     Ok(least.map(|(fits, edge)| InsertError::too_large(edge, fits)))
 }

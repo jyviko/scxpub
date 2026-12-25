@@ -1221,6 +1221,15 @@ pub enum InsertError {
         /// The step's failure.
         cause: Box<RunOutWhy>,
     },
+    /// Rounds at the size where the ball they meet in stands on a face not rounded (rows `PF8803`,
+    /// `PF8908`, [`crate::ball_ends`]) were not made on the part with that face moved out, or
+    /// not cut off at it.
+    BallEnds {
+        /// The first asked edge.
+        edge: EdgeId,
+        /// The failure of the step.
+        cause: Box<RunOutWhy>,
+    },
     /// A setback corner's hole or fill is refused ([`crate::setback_fill`]) other than as a
     /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
     /// or a patch not made.
@@ -1685,7 +1694,7 @@ impl InsertError {
             Self::EndFaces { cause, .. } | Self::BesidePole { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
-            Self::RunOutDefect { cause, .. } => cause.kind(),
+            Self::RunOutDefect { cause, .. } | Self::BallEnds { cause, .. } => cause.kind(),
             Self::CrossingPasses { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
@@ -1746,6 +1755,7 @@ impl InsertError {
             Self::CornerFace { .. } => "blend_corner_face",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::BallFilled { .. } => "blend_ball_filled",
+            Self::BallEnds { .. } => "blend_ball_ends",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
@@ -2041,6 +2051,10 @@ impl fmt::Display for InsertError {
                 f,
                 "an asked edge that another round of the same blend takes away whole is not \
                  rounded (row PF2798): {cause}"
+            ),
+            Self::BallEnds { cause, .. } => write!(
+                f,
+                "the rounds that meet in a ball standing on a face not rounded were not made past that face and cut off at it: {cause}"
             ),
             Self::RunOutDefect { cause, .. } => write!(
                 f,
@@ -4655,7 +4669,7 @@ fn corner_faces(
 }
 
 /// [`blend_with`], its corner refusals as the blend gives them.
-fn blend_asked(
+pub(crate) fn blend_asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -4790,6 +4804,13 @@ fn blend_asked(
     {
         return Ok(made);
     }
+    // some edges of such a part, at the size where the ball they meet in stands on a face they do
+    // not round, or fills those they do (rows `PF8803`, `PF8908`)
+    if mitres_free(opts)
+        && let Some(made) = crate::ball_ends::blend(body, asks, opts, cx)?
+    {
+        return Ok(made);
+    }
     // corner faces their rounds use up whole: taken off, the corner rounded as the sharp one it
     // closes to (row `PF8547`), decided from closed forms before a face taken whole is refused
     if mitres_free(opts) {
@@ -4862,7 +4883,9 @@ fn blend_asked(
         .map_or((body, asks), |c| (&c.body, c.asks.as_slice()));
     // a corner the saddle passes build is not refused here (row PF5591): the pin decides its
     // `mixed_saddle_passes` before the session that reads its corners taking an edge
-    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, cx)?
+    // (the length itself is named where the rounds build at it on the body as asked)
+    let whole = clean.is_none() && mitres_free(opts);
+    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, whole, cx)?
         && !saddle_ahead(sized_body, sized_asks, opts, cx)?
     {
         return Err(refused);
@@ -5883,7 +5906,7 @@ fn turned_over_in_turns(
 /// `at`, did, named on `at`: its changes, and `alone`'s made faces and fills where the cut
 /// left them. `via` gives what an entity of the tool is of `alone` (operand 1): itself where
 /// the tool is `alone`'s whole body, its source where the tool is the region it takes away.
-fn project_cut(
+pub(crate) fn project_cut(
     at: &Brep,
     alone: &Blended,
     cut: &Done<scx_boolean::NoItems>,
@@ -36018,6 +36041,7 @@ impl scx_brep::Located for InsertError {
             | Self::LoopSense { face } => face.loci(),
             Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
+            | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::RimRemoval { face, cause }
@@ -36070,6 +36094,7 @@ impl InsertError {
             | Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
             | Self::FaceUsedUp { edge, .. }
+            | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),

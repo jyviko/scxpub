@@ -54,29 +54,38 @@ const PARALLEL: f64 = 1.0e-9;
 
 /// What the ball of every edge's round fills.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Filled {
+pub(crate) enum Filled {
     /// The ball about `centre`.
     Ball { centre: Point3, radius: f64 },
     /// The cylinder about the segment between `ends`, closed by the half balls at its ends.
     Capsule { ends: [Point3; 2], radius: f64 },
 }
 
+impl Filled {
+    /// The ball's radius.
+    pub(crate) const fn radius(self) -> f64 {
+        match self {
+            Self::Ball { radius, .. } | Self::Capsule { radius, .. } => radius,
+        }
+    }
+}
+
 /// One face's plane: its outward unit normal and offset, `n . x <= d` inside.
 #[derive(Debug, Clone, Copy)]
-struct Under {
-    n: Vec3,
-    d: f64,
+pub(crate) struct Under {
+    pub(crate) n: Vec3,
+    pub(crate) d: f64,
 }
 
 /// One solid of the body, convex between planes.
-struct Lump {
-    region: RegionId,
-    planes: Vec<Under>,
-    faces: Vec<FaceId>,
-    edges: BTreeSet<EdgeId>,
-    vertices: BTreeSet<VertexId>,
+pub(crate) struct Lump {
+    pub(crate) region: RegionId,
+    pub(crate) planes: Vec<Under>,
+    pub(crate) faces: Vec<FaceId>,
+    pub(crate) edges: BTreeSet<EdgeId>,
+    pub(crate) vertices: BTreeSet<VertexId>,
     /// The largest accuracy of its edges.
-    accuracy: f64,
+    pub(crate) accuracy: f64,
 }
 
 /// The solids of `body` whose every edge `asks` round with one radius, with it, each convex
@@ -177,26 +186,34 @@ fn under(
             None => return Ok(None),
         },
     };
-    let under = Under {
-        n,
-        d: n.dot(at.to_vec()),
-    };
-    let within = lump.vertices.iter().all(|v| {
-        body.vertex(*v)
-            .is_some_and(|v| under.over(v.point()) <= lump.accuracy)
-    });
-    Ok(within.then_some(under))
+    Ok(Under::holding(body, lump, n, at))
 }
 
 impl Under {
+    /// The plane through `at` with the outward unit normal `n`; `None` where a vertex of `lump` stands
+    /// over it.
+    pub(crate) fn holding(body: &Brep, lump: &Lump, n: Vec3, at: Point3) -> Option<Self> {
+        let under = Self {
+            n,
+            d: n.dot(at.to_vec()),
+        };
+        lump.vertices
+            .iter()
+            .all(|v| {
+                body.vertex(*v)
+                    .is_some_and(|v| under.over(v.point()) <= lump.accuracy)
+            })
+            .then_some(under)
+    }
+
     /// How far `p` stands over the plane.
-    fn over(self, p: Point3) -> f64 {
+    pub(crate) fn over(self, p: Point3) -> f64 {
         self.n.dot(p.to_vec()) - self.d
     }
 }
 
 /// The point three planes meet in; `None` where two are nearly parallel.
-fn meet(a: Under, b: Under, c: Under) -> Option<Point3> {
+pub(crate) fn meet(a: Under, b: Under, c: Under) -> Option<Point3> {
     let bc = b.n.cross(c.n);
     let det = a.n.dot(bc);
     (det.abs() >= PARALLEL)
@@ -217,6 +234,7 @@ fn reaches(
     (p, v): (Point3, Vec3),
     across: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<f64, InsertError> {
     // what rounding moves a plane's room by: its normal's and its offset's
     let size = p.to_vec().length() + across + r;
@@ -225,6 +243,7 @@ fn reaches(
     for (i, &a) in planes.iter().enumerate() {
         for (j, &b) in planes.iter().enumerate().skip(i + 1) {
             budget.charge(planes.len() as u64)?;
+            stop.check()?;
             for &c in planes.iter().skip(j + 1) {
                 let (bc, ca, ab) = (b.n.cross(c.n), c.n.cross(a.n), a.n.cross(b.n));
                 let det = a.n.dot(bc);
@@ -252,6 +271,7 @@ fn holds_all(
     fill: Filled,
     (tol, across): (f64, f64),
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, InsertError> {
     let ([a, b], z, past, made) = match fill {
         Filled::Ball { centre, radius } => ([centre; 2], Vec3::Z, 4.0 * tol, radius),
@@ -276,7 +296,7 @@ fn holds_all(
         (a, y, 4.0 * tol),
         (a, -y, 4.0 * tol),
     ] {
-        let far = reaches(planes, r, (p, v), across, budget)?;
+        let far = reaches(planes, r, (p, v), across, budget, stop)?;
         if far.is_nan() || far > most {
             return Ok(false);
         }
@@ -295,11 +315,12 @@ fn depth(planes: &[Under], p: Point3) -> f64 {
 /// `E` (module docs) of the solid under `planes` for the radius `r`, within `tol`.
 // perf: every three planes against every plane, on a part whose every edge is rounded at a size
 // `volume` lets through alone
-fn filled(
+pub(crate) fn filled(
     planes: &[Under],
     r: f64,
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Filled>, InsertError> {
     let moved: Vec<Under> = planes
         .iter()
@@ -309,6 +330,7 @@ fn filled(
     for (i, &a) in moved.iter().enumerate() {
         for (j, &b) in moved.iter().enumerate().skip(i + 1) {
             budget.charge(moved.len() as u64)?;
+            stop.check()?;
             for &c in moved.iter().skip(j + 1) {
                 points.extend(meet(a, b, c).filter(|&p| moved.iter().all(|q| q.over(p) <= tol)));
             }
@@ -479,7 +501,7 @@ fn may_fill(body: &Brep, lump: &Lump, r: f64, tol: f64) -> bool {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn ahead(
+pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
     budget: &mut Budget,
@@ -494,10 +516,17 @@ fn ahead(
         if !may_fill(body, &lump, r, tol) {
             return Ok(None);
         }
-        let Some(fill) = filled(&lump.planes, r, tol, budget)? else {
+        let Some(fill) = filled(&lump.planes, r, tol, budget, stop)? else {
             return Ok(None);
         };
-        if !holds_all(&lump.planes, r, fill, (tol, widest(body, &lump)), budget)? {
+        if !holds_all(
+            &lump.planes,
+            r,
+            fill,
+            (tol, widest(body, &lump)),
+            budget,
+            stop,
+        )? {
             return Ok(None);
         }
         out.push((lump, fill));
@@ -518,8 +547,12 @@ pub(crate) fn at_limit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let sized: Vec<BlendAsk> = asks
-        .iter()
+    Ok(ahead(body, &sized(asks, size), budget, stop)?.is_some())
+}
+
+/// `asks` with every radius `size` in place of its own.
+pub(crate) fn sized(asks: &[BlendAsk], size: f64) -> Vec<BlendAsk> {
+    asks.iter()
         .map(|a| BlendAsk {
             size: match a.size {
                 Size::Radius(_) => Size::Radius(Length::from_mm(size)),
@@ -527,8 +560,7 @@ pub(crate) fn at_limit(
             },
             ..a.clone()
         })
-        .collect();
-    Ok(ahead(body, &sized, budget, stop)?.is_some())
+        .collect()
 }
 
 /// The rounds `asks` where their ball fills each solid across: the ball or the capsule in each
@@ -735,10 +767,11 @@ mod tests {
     fn a_corner_that_cannot_be_told_is_not_left_out() {
         let tol = 1e-5;
         let mut budget = Budget::new(1_000_000);
+        let stop = Stop::new();
         let mut read = |k: f64, r: f64| {
             let planes = bar(k);
-            let fill = filled(&planes, r, tol, &mut budget).unwrap()?;
-            let whole = holds_all(&planes, r, fill, (tol, 400_100.0), &mut budget).unwrap();
+            let fill = filled(&planes, r, tol, &mut budget, &stop).unwrap()?;
+            let whole = holds_all(&planes, r, fill, (tol, 400_100.0), &mut budget, &stop).unwrap();
             let long = match fill {
                 Filled::Ball { .. } => 0.0,
                 Filled::Capsule { ends: [a, b], .. } => (b - a).length(),
@@ -805,7 +838,7 @@ mod tests {
         let found = lumps(&bar, &asks, &mut budget, &stop).unwrap().unwrap();
         let (lump, r) = &found[0];
         assert!(may_fill(&bar, lump, *r, lump.accuracy));
-        let little = filled(&lump.planes, *r, lump.accuracy, &mut budget).unwrap();
+        let little = filled(&lump.planes, *r, lump.accuracy, &mut budget, &stop).unwrap();
         assert!(
             matches!(little, Some(Filled::Capsule { ends: [a, b], .. }) if (b - a).length() < 1.0),
             "{little:?}"

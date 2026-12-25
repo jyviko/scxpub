@@ -300,7 +300,9 @@ fn flat_at(
     // the plane square to the edges at q1 (one 3 x 3 solve by Cramer's rule); A and B
     // parallel hold no corner
     let den = n_a.dot(n_b.cross(t1));
-    if den.abs() <= f64::EPSILON {
+    // (parallel too where they part by no more than the tolerance over the flat, as two nets put
+    // on their planes do by their roundings: the corner would be as far off as those say)
+    if den.abs() * len1.max(len2).max(w) <= tol {
         return None;
     }
     let at = |ha: f64, hb: f64| -> Point3 {

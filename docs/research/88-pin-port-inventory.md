@@ -163452,6 +163452,37 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Neither.** A plate at half its thickness keeps its flats and is built by the usual rounds (40 x 30 x 20 at 10:
   17613.568166). With an edge left out nothing is filled, and the usual rounds answer.
 - **Past the limit** the refusal names the limit itself, 10, not a step under it, since 10 now builds.
-- **Open.** Eight edges of the cube at 10, the four uprights and the top's: refused (`TooLarge`, 9.99); the
-  shape is a cylinder under a half ball, 5235.987756. Three edges at one corner of a cube at its whole side: refused; an
-  eighth of the ball, 4188.790205.
+- Some edges of such a part at their limit: "PF8803, PF8908 as built".
+
+## PF8803, PF8908 as built (2026-12-25)
+
+- **Rounds that meet in a ball standing on a face not rounded (`scx_blend::ball_ends`).** Cube 20, its three edges at
+  one corner at 20: an eighth of the ball, 4188.790205, 4 faces (PF8803). Cube 20, its uprights and its top's edges at
+  10: a cylinder under a half ball, 5235.987756, 3 faces (PF8908). Both were refused as too large.
+- **How.** The asked edges are every edge between two faces of a set `A` of a convex part of planes; `B` is its other
+  faces. The ball rolls on `A` alone and `B` only ends the rounds, so the answer is `R` cut by `C`: `R` the
+  rounds on the part with `B` moved out by 3 radii, `C` the part with `A` moved out as far. Where the balls fill `A`
+  (PF8908) `R` is PF8765's capsule on that longer part. One Boolean, no face of one on a face of the other.
+- **When.** Read from the planes before anything is planned: a ball at a corner of three faces of `A` has its centre on
+  a plane of `B` within the edges' accuracy, or the balls fill `A` to a point or a segment. The radius taken is the
+  limit's. Past one face square to its edge the two passes of PF5630 build, as before. Any other rounds, below the limit or past it, are answered as before; past it the
+  refusal names the limit itself, as PF8765's does.
+- **How near is near.** The size is judged, not the centre: a centre that comes to a slope at 0.0007 of the radius's
+  growth is within 1e-5 of it 14e-3 either side of the limit, and there each size is rounded as asked. The limit is taken
+  where it is within the edges' accuracy of the size asked, roundings of both readings counted in. That the balls fill
+  `A` is held on the longer part at the size asked, as PF8765 holds its own, before a body is made or a size named.
+- **Order.** The whole pick first: PF8765's ball, then this, then a corner face used up (PF8547), then a face taken whole.
+  A cube with a small corner cut off, the cut's edges asked too, is not this until the cut is off: the corner face takes
+  it, and what is left is asked again.
+- **Cost where it does not apply.** One corner of a prism picked, rounded 0.5, against the same without this step:
+  instructions +1.1 % at 24 sides, +2.6 % at 120, +3.9 % at 480, +5.2 % at 1200.
+- **Checked.** Blocks with sides 20, 30 and 40 in every order, the rounded faces one corner, a corner and the side across, or five; at
+  the limit and 1e-7 under it: 84 of 84 right against a closed form, along the axes, turned, as nets, turned nets, Sample
+  and Prove. Also a triangular post at its inscribed circle, and a wedge whose slope runs through the ball's centre. Main
+  built 53 of the 84 along the axes, those where one side is used up, and of the corners not the ones 1e-7 under.
+- **Nets.** A net proved a plane is put on it first: a net cannot be moved past its end. PF3962's narrow flat no longer
+  takes two walls for a corner that part by less than the tolerance over the flat's length: a block of turned nets
+  rounded at half its width was refused there by its roundings.
+- The pin refuses both (docs/12 `rounds-meeting-in-a-ball-at-a-sharp-face`).
+- **Open.** A part that is not convex, or one of several solids: a cube standing on a plate, its uprights and top at half
+  its side.

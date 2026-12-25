@@ -219,7 +219,7 @@ fn a_cube_with_an_edge_left_sharp_is_no_ball() {
 }
 
 /// The block `size` from the origin less its far corner, past the plane `t` in along each edge.
-fn less_corner(size: [f64; 3], t: f64) -> Brep {
+pub fn less_corner(size: [f64; 3], t: f64) -> Brep {
     let n = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3f64.sqrt());
     let x = Vec3::new(1.0, -1.0, 0.0) * (1.0 / 2f64.sqrt());
     let y = n.cross(x);
