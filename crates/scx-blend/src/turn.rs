@@ -2389,9 +2389,10 @@ enum MitreRoute {
     March,
 }
 
-/// Whether the two shared rails of a mitre of chamfers run on into each other along one curve
-/// (row `PF8080`): the two edges continue each other at the turn's vertex, beside one support, and
-/// neither blend touches it. A cylinder's flat top over walls that meet in a crease has such a
+/// Whether the two shared rails of a mitre of chamfers are taken to run on into each other along
+/// one curve (row `PF8080`): the two edges leave the turn's vertex opposite each other, beside one
+/// support, and the blends do not both touch it. It chooses the route and proves nothing: opposed
+/// tangents do not make one curve, and the rib marched is proved, or owed, as any other. A cylinder's flat top over walls that meet in a crease has such a
 /// corner: both chamfers' feet on the top lie on one circle. Run on past the corner, the two nets
 /// then share that circle beside the rib, at a vanishing angle toward the rib's end, so the
 /// intersector has a second branch there that it can't decide within the tolerance. The march

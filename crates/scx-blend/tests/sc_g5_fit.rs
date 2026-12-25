@@ -95,12 +95,24 @@ fn a_chained_chamfer_into_a_rounded_corner_builds_below_the_radius() {
             let found = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full)).unwrap();
             let band = |f| matches!(b.face(f).unwrap().surface(), Surface::Procedural(_));
             let flat = |f| matches!(b.face(f).unwrap().surface(), Surface::Plane(_));
+            // the joint the two share: the section square to the upright edge at its upper end
+            let share = |a, c| {
+                let mut shared = (b.edges()).filter(|e| {
+                    let on = |f| e.fins().any(|fin| fin.face == f);
+                    on(a) && on(c)
+                });
+                let at = |e: scx_brep::Edge<'_>| {
+                    [e.start().point(), e.end().point()].map(|p| (p.z - 18.0).abs())
+                };
+                matches!((shared.next(), shared.next()), (Some(e), None)
+                    if at(e).iter().all(|off| *off < 1e-5))
+            };
             let known = |u: &scx_check::Undecided| match u {
                 scx_check::Undecided::SsiRefused {
                     a,
                     b,
                     cause: SsiError::Procedural { .. },
-                } => band(*a) != band(*b) && [*a, *b].into_iter().any(flat),
+                } => band(*a) != band(*b) && [*a, *b].into_iter().any(flat) && share(*a, *b),
                 _ => false,
             };
             let open = &found.undecided;
