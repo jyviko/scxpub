@@ -5977,8 +5977,13 @@ pub(super) fn vanishing_run(
     let Surface::Nurbs(net) = s else {
         return out;
     };
-    let supports = bs.base().blend().supports();
-    let [s0, s1] = [supports[0].surface(), supports[1].surface()];
+    // the supports where the face stands (row PF8767)
+    let [Some(s0), Some(s1)] = bs.base().blend().supports().each_ref().map(|s| {
+        let placed = s.surface().transformed(bs.place());
+        placed.ok().map(|(s, _)| s)
+    }) else {
+        return out;
+    };
     let theirs: Vec<VertexId> = g
         .loops()
         .flat_map(|l| l.uses().map(|u| u.start().id()).collect::<Vec<_>>())
@@ -6006,7 +6011,7 @@ pub(super) fn vanishing_run(
             };
             let run = Run {
                 net,
-                sups: [s0, s1],
+                sups: [&s0, &s1],
                 allowed,
                 dir,
                 stop,
