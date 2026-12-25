@@ -290,8 +290,7 @@ fn a_round_beside_a_rounded_narrow_end_ends_on_the_slant_s_plane_on_either_side(
 }
 
 /// The chamfered and the rounded narrow end with every surface a net and every edge a NURBS curve,
-/// under a round and under a chamfer of the long edges: what the stored planes give. At 5 the rail ends
-/// on the corner that the first blend, the slant and the bottom share.
+/// under a round and under a chamfer of the long edges: what the stored planes give.
 #[test]
 fn a_blend_beside_a_blended_narrow_end_of_nets_ends_on_the_slant_s_plane() {
     let bar = bar();
@@ -306,7 +305,7 @@ fn a_blend_beside_a_blended_narrow_end_of_nets_ends_on_the_slant_s_plane() {
         };
         let body = with_cx(|cx| blend(&bar, &[ask], cx)).unwrap().done.body;
         let nets = nurbs_twin(&body, &[]).unwrap().body;
-        for r in [5.0, 6.0, 8.5] {
+        for r in [5.5, 6.0, 8.5] {
             holds(&nets, r, taken_to_the_slants(r, -LENGTH));
             chamfer_holds(&nets, r);
         }

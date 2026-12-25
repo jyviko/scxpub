@@ -160775,8 +160775,7 @@ another angle round the pole.
 - The narrow part's wall curved. `run_out` asked the face past the foot for a plane and gave no cap. It now reads a curved one by its outward normal at the foot, from its own surface and side, and gives it
   the square stop alone (rule 2), a chamfer too, as the pin does. A face that rounds the narrow part's bottom edge is tangent to the bottom: it bevels it, and the plane's cut stands (rule 3). A face that runs on smoothly from the slanted wall (`crease::SMOOTH`) is not read: a rounded foot is row PF8462.
 - Flat narrow walls: 168 rounds and chamfers on seven bars give the same volumes and vertices, to the bit, before and after.
-- Not cured: the chamfered narrow end written as nets, promotion on. `ended_past_side` and `corner::reflex_at` read stored lines and planes only, so the round still runs on through the end there, and so
-  does a chamfer (round 9 beside a narrow part 6 long takes 1086.700833 for 1077.909665), as before. Curved walls written as nets do stop at the foot.
+- The chamfered or rounded narrow end written as nets, promotion on, was left open here: row PF8606.
 - sampled: none. retries: none. slow-downs: none measured; one normal and one edge tangent at an end whose far face is curved. splits: none added.
 - Tests: `scx-blend/tests/round_past_narrowed_end.rs`, the PR's bar, with its walls curved, and with its narrow edges chamfered or rounded; closed forms.
 ### PF8506 as built (12-24)
@@ -161557,3 +161556,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8606 as built (12-25): a chamfered or rounded narrow end written as nets
+
+- **What was wrong.** PF8446's end, with every face a net and every edge a NURBS curve, promotion on: the blend still ran on through the narrow end. Of 80 bodies
+  (narrow part 2 and 6 long, its bottom edge chamfered or rounded 1, rounds and chamfers of 4.5 to 9) 64 were wrong, each clean under the full check and with no
+  message, under Sample and under Prove (round 9 beside a part 6 long: 1086.700833 taken for 1077.909665). Ten were right and six refused.
+- **Cause.** `crease.rs` `ended_past_side` asked the side edge for a stored `Curve::Line` and `corner::reflex_at` asked the support for a stored `Surface::Plane`. The end face
+  itself was read as the plane it is already.
+- **Cure.** The side edge is read by `line_of`, within the body's resolution, as `turned_back::at_rail` reads it. The support is read as the end face is (`Flats::reflex_read`): a net not
+  asked yet is proved a plane first, where the operation promotes, and its loop's turn is read about the net's own normal at the vertex. A net that is no plane is not read, as a stored
+  curved face is not. With promotion off no net is read as a plane here.
+- **Now** all 64 give the closed form, which stored planes give, under Sample and Prove. The flat and the bulging narrow wall, stored planes, and every body with promotion off answer as before.
+- **Open.** At size 5 the rail ends on the corner that the first blend, the slanted wall and the bottom share. Six of the 80 net bodies refuse there by name under Sample, as before; stored planes
+  build. The straight bar as nets with promotion off ends on the slant's plane (PF8461).
+- sampled: none. retries: none. slow-downs, not measured: one plane proof of a net support at an end whose rail passes its side edge's far end. splits: none.
+- Tests: `scx-blend/tests/round_past_narrowed_end.rs`, `a_blend_beside_a_blended_narrow_end_of_nets_ends_on_the_slant_s_plane`, closed forms, rounds and chamfers.
