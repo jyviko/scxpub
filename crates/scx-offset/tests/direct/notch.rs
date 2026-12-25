@@ -3,7 +3,7 @@
 //! what stays as it was drawn.
 use super::bar::in_both;
 use super::*;
-use scx_blend::{Chamfer, CornerKind, EndKind, InsertError};
+use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Proofs;
 use scx_num::cert::{Basis, Owed};
@@ -173,94 +173,11 @@ fn a_bevel_or_a_round_on_a_square_end_follows_its_round() {
     });
 }
 
-/// The chamfer of 0.05 along `edge`, the third blend of the two tests below, is refused today, by
-/// name: its end at the vertex where the second blend stops is taken as an end at a smooth vertex,
-/// and no cap closes it (row PF8828). The volume of the notched block with it is 6718.342857, by the
-/// integral from the input; before PF1992 it was built 1.0e-3 over that. The day it is built again
-/// this fails: take the `ignore` off the two tests, which hold what the moves of that body answer,
-/// and drop this one.
-fn third_is_refused(b: &Brep, edge: EdgeId, cx: &mut Cx<'_>) {
-    let ask = BlendAsk {
-        edges: vec![edge],
-        size: Size::Chamfer(Chamfer::Equal(mm(0.05))),
-        section: Section::Chord,
-    };
-    let made = scx_blend::blend(b, &[ask], cx);
-    assert!(
-        matches!(
-            made,
-            Err(InsertError::Corner {
-                kind: CornerKind::End(EndKind::AtSmooth { .. }),
-                ..
-            })
-        ),
-        "{:?}",
-        made.map(|m| valid(&m.done.body, cx))
-    );
-}
-
-/// The third blend of the next two tests, at each of their three places ([`third_is_refused`]).
-/// With the second blends alone the floor moves by the area under it, 336 or 240 for each unit.
-#[test]
-fn a_third_blend_beside_the_second_is_refused_at_its_end() {
-    in_both(|cx| {
-        let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
-            .unwrap()
-            .body;
-        for (at, floor, side, ends, area) in [
-            (
-                frame(12., 12., -2.),
-                Point3::new(1., 1., 0.),
-                12.,
-                [12.; 2],
-                336.,
-            ),
-            (
-                frame(-5., 8., 8.),
-                Point3::new(1., 9., 8.),
-                8.,
-                [0., 20.],
-                240.,
-            ),
-        ] {
-            let tool = scx_make::block(&at, [mm(35.); 3], cx).unwrap().body;
-            let stock = boolean(&cube, &tool, BooleanOp::Subtract, cx).unwrap().body;
-            let ids = [
-                plane(&stock, Vec3::Z, floor),
-                plane(&stock, Vec3::Y, Point3::new(15., side, 15.)),
-                plane(&stock, Vec3::X, Point3::new(ends[0], 15., 15.)),
-                plane(&stock, Vec3::X, Point3::new(ends[1], 15., 15.)),
-            ];
-            let edge = shared(&stock, ids[0], ids[1]);
-            let first = (Size::Radius(mm(1.)), Section::Circle);
-            let (b, round, [floor, wall, near, far]) = put(&stock, edge, first, ids, cx);
-            let second = || (Size::Radius(mm(0.4)), Section::Circle);
-            let edge = shared(&b, round, near);
-            let (mut b, patch, [round, mut floor, mut wall, far]) =
-                put(&b, edge, second(), [round, floor, wall, far], cx);
-            let mut patches = vec![patch];
-            if ends[0] < ends[1] {
-                let edge = shared(&b, round, far);
-                let ids = [patch, floor, wall];
-                let (next, other, kept) = put(&b, edge, second(), ids, cx);
-                b = next;
-                [floor, wall] = [kept[1], kept[2]];
-                patches = vec![kept[0], other];
-            }
-            let before = valid(&b, cx);
-            let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(0.1)), cx).unwrap();
-            assert!((valid(&made.body, cx) - before - 0.1 * area).abs() < 1e-6);
-            for patch in patches {
-                third_is_refused(&b, shared(&b, patch, wall), cx);
-            }
-        }
-    });
-}
-
 /// A third blend, on the edge where the second meets the wall, stands on a face that comes off
-/// before it. Its move is refused, naming a blend. No body comes back.
+/// before it. Its move is refused, naming a blend. No body comes back. The body's volume is the
+/// integral from the input: a chamfer held at its distances to the vertex the second blend stops
+/// at, where the walls' own edge runs straight on (row PF8828).
 #[test]
-#[ignore = "PF8828: the third blend is refused since PF1992"]
 fn a_third_blend_on_the_second_is_refused_by_name() {
     in_both(|cx| {
         let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
@@ -280,6 +197,10 @@ fn a_third_blend_on_the_second_is_refused_by_name() {
         let (b, round, ids) = put(&stock, edge, first, ids, cx);
         let second = (Size::Radius(mm(0.4)), Section::Circle);
         let (b, patch, ids) = put(&b, shared(&b, round, ids[2]), second, ids, cx);
+        // With the second blend alone the floor moves, by the area under it for each unit.
+        let before = valid(&b, cx);
+        let made = direct::move_faces(&b, &[ids[0]], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert!((valid(&made.body, cx) - before - 0.1 * 336.).abs() < 1e-6);
         let third = (Size::Chamfer(Chamfer::Equal(mm(0.05))), Section::Chord);
         let (b, _, ids) = put(&b, shared(&b, patch, ids[1]), third, ids, cx);
         assert!((valid(&b, cx) - 6718.342857).abs() < 1e-5);
@@ -300,7 +221,6 @@ fn a_third_blend_on_the_second_is_refused_by_name() {
 /// A step whose round has a second round at each of its square ends, one of them with a third
 /// blend on it. That one can't be read, whichever end it is and whichever the round lists first.
 #[test]
-#[ignore = "PF8828: the third blend is refused since PF1992"]
 fn a_third_blend_is_seen_at_either_end_of_a_round() {
     in_both(|cx| {
         let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)

@@ -823,11 +823,30 @@ pub(crate) fn along_reach(
     if most > 0.0 { 2.0 * most + radius } else { 0.0 }
 }
 
+/// Whether the side edge on `curve`, from the parameter `near` at a vertex to `far`, is proved to
+/// run straight on from an edge that leaves the vertex along the unit vector `back`: the curve lies
+/// along the line between its ends ([`crate::flat::line_of`]), and its far end on the line through
+/// the vertex against `back`, both within `zone`. A side at an angle to that line does not, and
+/// neither does one that bends.
+fn runs_straight_on(
+    curve: &scx_curve::Curve,
+    [near, far]: [f64; 2],
+    back: Vec3,
+    zone: f64,
+) -> bool {
+    let straight = scx_num::extent1d::Extent1d::new(near.min(far), near.max(far))
+        .is_some_and(|i| crate::flat::line_of(curve, i, zone).is_some());
+    let along = curve.point(far) - curve.point(near);
+    straight && along.dot(back) < 0.0 && along.cross(back).length() <= zone
+}
+
 /// How far past its end vertex `v` a held chamfer's rail can run along the edge `e` before it
 /// meets a side edge of one of its `faces` that leaves `v` on past the end at a shallow angle:
 /// twice the largest `d cos / sin` of those sides' angles with the edge, plus `radius`, and no
-/// farther than the side is long. `0` where every side leaves `v` square to the edge or back
-/// along it.
+/// farther than the side is long. `0` where every side leaves `v` square to the edge, back along
+/// it, or straight on from it ([`runs_straight_on`]): a rail held beside the edge's line comes no
+/// nearer to a side on that line, however long (row PF8828). Any other side at a small angle, or
+/// one that bends, is allowed its whole length.
 ///
 /// [`along_reach`] is the pin's, for straight sides only, and grows the supports' domains. The
 /// pin's chamfer keeps the offsets of its middle section, and where the faces open towards the
@@ -843,6 +862,7 @@ pub(crate) fn side_reach(
 ) -> f64 {
     /// The chords a side's length is summed over.
     const CHORDS: i32 = 16;
+    let zone = body.resolution().zone().mm();
     let leaving = |x: EdgeId| -> Option<(Vec3, f64)> {
         let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
         let [a, b] = body.edge(x)?.ends();
@@ -864,6 +884,16 @@ pub(crate) fn side_reach(
     let (Some((into, _)), Some(vertex)) = (leaving(e), body.vertex(v)) else {
         return 0.0;
     };
+    let straight_on = |side: scx_brep::Edge<'_>| {
+        crate::chain::curve_of(body, side.id()).is_ok_and(|(curve, [t0, t1])| {
+            let run = if side.start().id() == v {
+                [t0, t1]
+            } else {
+                [t1, t0]
+            };
+            runs_straight_on(curve, run, into, zone)
+        })
+    };
     let mut most = 0.0_f64;
     for side in vertex.edges() {
         if side.id() == e || !side.fins().any(|f| faces.contains(&f.face)) {
@@ -875,7 +905,13 @@ pub(crate) fn side_reach(
         let (cos, sin) = (-out.dot(into), out.cross(into).length());
         if cos > 0.0 {
             let far = 2.0 * d * cos / sin + radius;
-            most = most.max(if far.is_finite() { far.min(long) } else { long });
+            most = most.max(if far <= long {
+                far
+            } else if straight_on(side) {
+                0.0
+            } else {
+                long
+            });
         }
     }
     most
@@ -1161,6 +1197,124 @@ mod tests {
             };
             let got = room.pieces_until(&[span], a, 1).unwrap();
             assert!((got - (a + f * (b - a))).abs() <= 2.0 * ulp, "{f}: {got}");
+        }
+    }
+
+    /// A plate 1 thick with the vertex v at (0, 0, 1), its top's edge from there back to
+    /// (-10, 0, 1) and its top's edge from there along `side`, in that order.
+    fn two_in_a_row(side: scx_planar::Segment) -> (Brep, [EdgeId; 2], scx_brep::VertexId) {
+        use scx_planar::Segment;
+        let [back, v, far, aside] = [
+            Point2::new(-10.0, 0.0),
+            side.start(),
+            side.end(),
+            Point2::new(60.0, 200.0),
+        ];
+        let ring = vec![
+            Segment::line(back, v),
+            side,
+            Segment::line(far, aside),
+            Segment::line(aside, back),
+        ];
+        let doc = scx_brep::Document::default();
+        let region = scx_planar::Region::new(ring, Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let mut plain = scx_brep::op::PlainCx::new();
+        let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc));
+        let b = made.unwrap().body;
+        let at = |q: Point2| {
+            let q = Point3::new(q.x, q.y, 1.0);
+            let v = b.vertices().find(|v| (v.point() - q).length() < 1e-9);
+            v.unwrap().id()
+        };
+        let v = at(v);
+        let edges = [back, far].map(|q| {
+            let ends = [v, at(q)];
+            let e = b.edges().find(|e| {
+                ends.iter()
+                    .all(|&x| e.start().id() == x || e.end().id() == x)
+            });
+            e.unwrap().id()
+        });
+        (b, edges, v)
+    }
+
+    /// The straight side from (0, 0) to `far`.
+    fn to(far: [f64; 2]) -> scx_planar::Segment {
+        scx_planar::Segment::line(Point2::new(0.0, 0.0), Point2::new(far[0], far[1]))
+    }
+
+    /// [`side_reach`] at the end `v` of the edge `e` of `b`, feet `d` off it.
+    fn reach_at(b: &Brep, e: EdgeId, v: scx_brep::VertexId, d: f64) -> f64 {
+        let mut fins = b.edge(e).unwrap().fins();
+        let faces = [fins.next().unwrap().face, fins.next().unwrap().face];
+        side_reach(b, e, faces, v, [d, 0.0])
+    }
+
+    /// Row PF8828 (review 1282J): the picked edge runs back along -x and the next side goes on to
+    /// (120, 1.5). The rail 1 off the edge crosses that side at x 80. Twice that, 160, is past the
+    /// side's end, so the reach is the side's length; at 0.5 it is 80. With the other edge picked
+    /// the side is the one 10 long. The same with the side turned the other way.
+    #[test]
+    fn a_straight_side_at_a_small_angle_is_reached_for_over_its_whole_length() {
+        for y in [1.5, -1.5] {
+            let (b, [back, on], v) = two_in_a_row(to([120.0, y]));
+            let long = scx_num::fmath::hypot(120.0, 1.5);
+            assert!((reach_at(&b, back, v, 1.0) - long).abs() < 1e-9);
+            assert!((reach_at(&b, back, v, 0.5) - 80.0).abs() < 1e-9);
+            assert!((reach_at(&b, on, v, 1.0) - 10.0).abs() < 1e-9);
+        }
+    }
+
+    /// Row PF8828, the control: the side goes on along the edge's own line, so a rail beside the
+    /// edge never meets it, from either of the two. A hair more than the zone off that line at its
+    /// far end, it is a side at an angle again.
+    #[test]
+    fn a_side_straight_on_from_the_edge_adds_no_reach() {
+        let (b, [back, on], v) = two_in_a_row(to([120.0, 0.0]));
+        for d in [0.05, 1.0] {
+            assert_eq!(reach_at(&b, back, v, d), 0.0);
+            assert_eq!(reach_at(&b, on, v, d), 0.0);
+        }
+        let zone = b.resolution().zone().mm();
+        let (b, [back, _], v) = two_in_a_row(to([120.0, 1.5 * zone]));
+        assert!((reach_at(&b, back, v, 1.0) - 120.0).abs() < 1e-9);
+    }
+
+    /// Row PF8828: a side that leaves along the edge's own line and bends off it, to 10 at its far
+    /// end, does not run straight on, and keeps its whole length.
+    #[test]
+    fn a_side_that_bends_off_the_edges_line_keeps_its_whole_length() {
+        let [a, b, c, d] = [[0.0, 0.0], [40.0, 0.0], [80.0, 0.0], [120.0, 10.0]]
+            .map(|[x, y]: [f64; 2]| Point2::new(x, y));
+        let (b, [back, _], v) = two_in_a_row(scx_planar::Segment::cubic(a, b, c, d));
+        let reach = reach_at(&b, back, v, 0.05);
+        assert!(reach > 120.0 && reach < 130.0, "{reach}");
+    }
+
+    /// Row PF8828 (review 1282J): a side's curve read from either end. One with all its points on
+    /// the edge's line runs straight on; the same with a bow 1.5 high between x 60.1 and 61, which
+    /// stands between two of 64 even stations, does not; nor does the straight one from an edge
+    /// that leaves the vertex the same way it does.
+    #[test]
+    fn a_bow_between_stations_is_not_straight_on() {
+        let side = |high: f64| {
+            let knots = vec![0.0, 0.0, 0.0, 60.1, 60.4, 60.7, 61.0, 120.0, 120.0, 120.0];
+            let poles = [0.0, 30.05, 60.25, 60.55, 60.85, 90.5, 120.0]
+                .map(|x| [x, if x == 60.55 { high } else { 0.0 }, 0.0]);
+            let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::new(knots, poles.to_vec(), None).unwrap();
+            scx_curve::Curve::Nurbs(Arc::new(curve))
+        };
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        for (run, back) in [([0.0, 120.0], -x), ([120.0, 0.0], x)] {
+            assert!(runs_straight_on(&side(0.0), run, back, 1e-5));
+            assert!(!runs_straight_on(&side(0.0), run, -back, 1e-5));
+            assert!(!runs_straight_on(&side(2.0), run, back, 1e-5));
+        }
+        assert!((side(2.0).point(60.55).y - 1.5).abs() < 1e-9);
+        for i in 0..=64 {
+            assert_eq!(side(2.0).point(120.0 * f64::from(i) / 64.0).y, 0.0);
         }
     }
 }

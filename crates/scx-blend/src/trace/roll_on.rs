@@ -890,11 +890,10 @@ fn march_piece(
     // the piece keeps them unless both seams are crossed (row PF5535)
     // Row `PF5548`: a chamfer held from the edge runs on the curve the edge's faces meet in
     // ([`super::rim`]): its planes are the edge's.
-    let on_rim = matches!(own.size(), Size::Chords(_))
-        && own.spine().is_single()
-        && edge_curve.as_line().is_none()
-        && super::edge_piece(body, e, edge_curve, edge_t).is_none();
-    let centred_run = own.spine().single() != Some(edge_curve) && !on_rim;
+    // Row PF8828: so does every other piece of one: it has no ball, its lengths are measured from
+    // its spine's point, and the spine is the edge's curve with what was run on past its ends.
+    let held_from_spine = matches!(own.size(), Size::Chords(_));
+    let centred_run = own.spine().single() != Some(edge_curve) && !held_from_spine;
     // a piece of a run whose ball was grown is that ball rolled on ([`Run::grown`])
     let mut grown = run.grown();
     // Row `PF5771`: a ball of one radius off a centred run toward the join the run ends at
