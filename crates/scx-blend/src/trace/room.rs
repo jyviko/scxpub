@@ -447,16 +447,10 @@ pub(crate) fn flat_past(
     }
 }
 
-/// The surface `s` a chamfer held from its edge rolls off, for the lead that measures over it
-/// ([`scx_surface::blend::RolledOff`]): a net carried on past its domain by its own end pieces'
-/// polynomials, as far as the pin grows a support's ([`SURFACE_EXTENSION`]), a periodic direction
-/// as it is. Past the edge's open end the section meets the seam past the net's end, where a
-/// point of the net itself is searched for no farther than its domain (row `PF1992`). A net that
-/// has no such continuation is given as it is: a section past its end then has no length.
-pub(crate) fn led_from(s: &Arc<Surface>) -> Arc<Surface> {
-    let Surface::Nurbs(n) = s.as_ref() else {
-        return s.clone();
-    };
+/// The domain a net's stations are read over past its own: grown on each side as far as the pin
+/// grows a support's ([`SURFACE_EXTENSION`]), a periodic direction as it is. `None` where the net's
+/// domain is none.
+pub(crate) fn continued(n: &NurbsSurface<3>) -> Option<Extent2d> {
     let d = n.domain();
     let size = d.max() - d.min();
     let by = |axis: ParamAxis, w: f64| {
@@ -473,8 +467,21 @@ pub(crate) fn led_from(s: &Arc<Surface>) -> Arc<Surface> {
         d.max().x + bu,
         d.max().y + bv,
     )
-    .and_then(|to| n.extended(to).ok())
-    .map_or_else(|| s.clone(), |x| Arc::new(Surface::Nurbs(Arc::new(x))))
+}
+
+/// The surface `s` a chamfer held from its edge rolls off, for the lead that measures over it
+/// ([`scx_surface::blend::RolledOff`]): a net carried on past its domain by its own end pieces'
+/// polynomials, as far as the pin grows a support's ([`SURFACE_EXTENSION`]), a periodic direction
+/// as it is. Past the edge's open end the section meets the seam past the net's end, where a
+/// point of the net itself is searched for no farther than its domain (row `PF1992`). A net that
+/// has no such continuation is given as it is: a section past its end then has no length.
+pub(crate) fn led_from(s: &Arc<Surface>) -> Arc<Surface> {
+    let Surface::Nurbs(n) = s.as_ref() else {
+        return s.clone();
+    };
+    continued(n)
+        .and_then(|to| n.extended(to).ok())
+        .map_or_else(|| s.clone(), |x| Arc::new(Surface::Nurbs(Arc::new(x))))
 }
 
 /// How far, relative to the size of its coordinates, a net that is flat may read off its

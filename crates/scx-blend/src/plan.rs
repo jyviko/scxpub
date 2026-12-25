@@ -6371,6 +6371,15 @@ pub(crate) fn continues_at(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId) -> bo
     }
 }
 
+/// Whether another edge at `v` runs on from `e` there ([`continues_at`]) along a face of `e`.
+pub(crate) fn runs_on_beside(body: &Brep, e: EdgeId, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges().any(|o| {
+            o.id() != e && shares_face(body, e, o.id()) && continues_at(body, e, o.id(), v)
+        })
+    })
+}
+
 /// Whether the blend of `run` ends at `seam`, a rail's crossing of a smooth seam, where the
 /// other rail runs out (row `PF936`): at the open end `v` an edge that is not asked continues
 /// the run's edge and turns into the face they share, so the blend runs out of the part

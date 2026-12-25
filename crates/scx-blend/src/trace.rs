@@ -6256,7 +6256,7 @@ fn run<R: Reach>(
     let past_open = |spine: Spine,
                      supports: &[Support],
                      budget: &mut Budget|
-     -> Result<(Spine, [bool; 2]), TraceError> {
+     -> Result<(Spine, [bool; 2], [Option<f64>; 2]), TraceError> {
         let ends = ruled_ends(
             body,
             e,
@@ -6291,7 +6291,7 @@ fn run<R: Reach>(
             RUN_ROOM * own.max(asked) + d_hi
         });
         let own = [spine.before().is_empty(), spine.after().is_empty()];
-        let spine = met_past(
+        let (spine, stops) = met_past(
             body,
             e,
             spine,
@@ -6308,11 +6308,14 @@ fn run<R: Reach>(
             own[0] && !spine.before().is_empty(),
             own[1] && !spine.after().is_empty(),
         ];
-        Ok((spine, followed))
+        Ok((spine, followed, stops))
     };
+    // where the line the walls of an end run on meet in stops: no section is held past it
+    // ([`met_past`])
+    let mut stops = [None; 2];
     let mut followed = [false; 2];
     if held_asked.is_some() && matches!(at.size, DefSize::Chords(_)) {
-        (spine, followed) = past_open(spine, &supports, budget)?;
+        (spine, followed, stops) = past_open(spine, &supports, budget)?;
     }
     let [mut s0, mut s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
@@ -6439,10 +6442,10 @@ fn run<R: Reach>(
                 }
                 if on_rim {
                     // and past an open end as any held chamfer's is
-                    (spine, followed) = if held_asked.is_some() {
+                    (spine, followed, stops) = if held_asked.is_some() {
                         past_open(met, &[s0.clone(), s1.clone()], budget)?
                     } else {
-                        (met, followed)
+                        (met, followed, stops)
                     };
                 }
                 measured = on_rim.then_some(Owed::RimBetween);
@@ -6802,6 +6805,18 @@ fn run<R: Reach>(
             let most = t + dir * closing.filter(|_| !shared).unwrap_or(f64::INFINITY);
             *l = if (o - most) * dir > 0.0 { most } else { o };
             *c = *l;
+        }
+    }
+    // a chamfer that runs on along its walls continued goes no farther than the line they meet in
+    // was followed, to the end of a wall's continued domain: the curve carried on past there is no
+    // meeting of theirs, and its sections turn away (row PF8817)
+    for (((l, c), stop), dir) in lims.iter_mut().zip(&mut caps).zip(stops).zip([-1.0, 1.0]) {
+        if let Some(stop) = stop {
+            for x in [l, c] {
+                if (*x - stop) * dir > 0.0 {
+                    *x = stop;
+                }
+            }
         }
     }
     // a chamfer held up to a tangent end the crease runs on through is capped in the plane square to
@@ -8195,9 +8210,13 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
 /// the walls do, and an end already run on (the next link's edge, a ruled wall's tangent line)
 /// keeps that. Which ends are run on is read from the geometry there: not one where the walls
 /// touch, nor one a wall's domain ends at (no wall is there to measure from); those keep the
-/// edge's own curve. It runs as far as the run may past each end (`far`), no less than the edge's
-/// own length, or to where the walls stop crossing. The curve is sampled, not bounded: such a run is
+/// edge's own curve. Only where another edge runs on from there beside a wall of this one
+/// ([`crate::plan::runs_on_beside`]) is a wall's domain no end: the blend runs on out of the part.
+/// It runs as far as the run may past each end (`far`), no less than the edge's own length, or to
+/// where the walls stop crossing or the domain of one ends. The curve is sampled, not bounded: such a run is
 /// [`Blend::held_along`], a wall being no plane, and owes [`Owed::ChamferAlong`] ([`Run::sampled`]).
+/// With the spine come the parameters at which such an end's curve stopped short of that length,
+/// `None` elsewhere: the run ends there at the latest.
 ///
 /// # Errors
 ///
@@ -8217,16 +8236,17 @@ fn met_past(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Spine, TraceError> {
+) -> Result<(Spine, [Option<f64>; 2]), TraceError> {
     use crate::rib_march::Onward;
-    let [a, b] = supports else {
-        return Ok(spine);
+    let supports: &[Support; 2] = match supports.try_into() {
+        Ok(two) => two,
+        Err(_) => return Ok((spine, [None; 2])),
     };
-    let (a, b) = (a.surface(), b.surface());
+    let [a, b] = supports.each_ref().map(Support::surface);
     if !matches!(spine.own(), Curve::Nurbs(_))
         || matches!((a, b), (Surface::Plane(_), Surface::Plane(_)))
     {
-        return Ok(spine);
+        return Ok((spine, [None; 2]));
     }
     let gap = body.edge(e).map_or(tol, |x| accuracy(body, x)) + tol;
     let dom = [a, b].map(|s| match s {
@@ -8236,7 +8256,11 @@ fn met_past(
     let chord = spine.point(ta).distance(spine.point(0.5 * (ta + tb)))
         + spine.point(tb).distance(spine.point(0.5 * (ta + tb)));
     let mut out = spine;
-    for (((t, after), open), far) in ([(ta, false), (tb, true)].into_iter().zip(open)).zip(far) {
+    let mut stops = [None; 2];
+    for ((((t, after), open), far), stops) in ([(ta, false), (tb, true)].into_iter().zip(open))
+        .zip(far)
+        .zip(&mut stops)
+    {
         let taken = if after { out.after() } else { out.before() };
         if !open || !taken.is_empty() {
             continue;
@@ -8265,6 +8289,21 @@ fn met_past(
             t,
             step: tol,
         };
+        // where the edge runs on smoothly into another beside a wall of it the blend runs on past
+        // the vertex out of the part, its sections measured from the walls continued as the
+        // stations read them: the spine is the curve those go on meeting in (row PF8817)
+        let runs_on = body.edge(e).is_some_and(|x| {
+            let v = if after { x.end().id() } else { x.start().id() };
+            crate::plan::runs_on_beside(body, e, v)
+        });
+        let dom = if runs_on {
+            [a, b].map(|s| match s {
+                Surface::Nurbs(n) => room::continued(n),
+                _ => None,
+            })
+        } else {
+            dom
+        };
         let on = match crate::rib_march::onward(
             a,
             b,
@@ -8282,12 +8321,53 @@ fn met_past(
             Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
             Err(crate::rib_march::Miss::Stopped) => return Err(TraceError::Stopped),
         };
+        let ran = on.over.length();
+        if runs_on && ran < far.max(chord) {
+            *stops = Some(if after { t + ran } else { t - ran });
+        }
         let Ok(joined) = out.joined(after, t, on.curve, on.over.min(), true, gap) else {
             return Err(stalled);
         };
         out = joined.tangent_at_last_joint(after).0;
     }
-    Ok(out)
+    Ok((out, stops))
+}
+
+/// Whether `uv` is on a side of `d`, to a millionth of its size ([`crate::rib_march::onward`]'s).
+fn on_side(d: &Extent2d, uv: Point2) -> bool {
+    let near = |x: f64, lo: f64, hi: f64| {
+        let slack = 1e-6 * (hi - lo);
+        x <= lo + slack || x >= hi - slack
+    };
+    near(uv.x, d.x_min(), d.x_max()) || near(uv.y, d.y_min(), d.y_max())
+}
+
+/// How far `q` stands from the wall `s` read on past its domain, as far as `to`: Newton from `uv`
+/// alone, square to the wall. `None` where it settles nowhere within `to`.
+fn foot_past(s: &Surface, q: Point3, uv: Point2, to: Extent2d) -> Option<f64> {
+    /// Newton settles from a neighbour's foot in a few.
+    const STEPS: usize = 32;
+    let mut at = uv;
+    for _ in 0..STEPS {
+        let j = s.jet::<1>(at, [Approach::Above; 2]);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let w = q - j.point().to_point();
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        if det.is_nan() || det <= 0.0 {
+            return None;
+        }
+        let (a, b) = (w.dot(su), w.dot(sv));
+        let step = Vec2::new((a * g - b * f) / det, (b * e - a * f) / det);
+        at += step;
+        if !to.contains_point(at, 0.0) {
+            return None;
+        }
+        if (su * step.x + sv * step.y).length() <= scx_num::math::EFF_ZERO_SQRT {
+            return Some((s.point(at) - q).length());
+        }
+    }
+    None
 }
 
 /// Row `PF1992`: whether the spine of a held chamfer stands on both walls its sections are
@@ -8319,13 +8399,25 @@ fn spine_on_walls(
             (wall, near) = (&*l.surface, l.seed);
             lead = l.before.as_deref();
         }
-        budget.charge(1)?;
-        let off = match wall.foot_near(q, near, budget, stop) {
-            Ok(uv) => (wall.point(uv) - q).length(),
-            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-            Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
-            Err(_) => f64::INFINITY,
+        let mut foot = |wall: &Surface, near: Point2| {
+            budget.charge(1)?;
+            match wall.foot_near(q, near, budget, stop) {
+                Ok(uv) => Ok(((wall.point(uv) - q).length(), Some(uv))),
+                Err(scx_surface::SurfaceError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+                Err(scx_surface::SurfaceError::Stopped) => Err(TraceError::Stopped),
+                Err(_) => Ok((f64::INFINITY, None)),
+            }
         };
+        let (mut off, at) = foot(wall, near)?;
+        // the point is past a side of the net where its foot stands on that side: there the
+        // stations read the net's end pieces on, and so did the march ([`met_past`], row PF8817)
+        if off > tol
+            && let (Surface::Nurbs(n), Some(uv), None) = (wall, at, s.lead_at(t))
+            && on_side(&n.domain(), uv)
+            && let Some(to) = room::continued(n)
+        {
+            off = foot_past(wall, q, uv, to).unwrap_or(off);
+        }
         if off.is_nan() || off > tol {
             return Err(TraceError::SpineOffWall { edge: e, t, off });
         }
@@ -16687,7 +16779,7 @@ mod tests {
         let stop = Stop::new();
         let run = |far: f64, past: f64| {
             let budget = &mut Budget::unlimited();
-            let spine = met_past(
+            let (spine, _) = met_past(
                 &body,
                 edge.id(),
                 Spine::from(curve.clone()),
