@@ -10810,7 +10810,9 @@ fn swept_short(
 /// edge is not this rail's. The crossing is [`crate::trace::rails_cross`]'s, solved from the
 /// two edges' ends at the vertex (the nearest, as the mitre's own `turn::crossing` is found
 /// from the vertex); past the far end is past the section through it square to the other
-/// edge ([`past_the_section`], as the leave is past this end's). A leave past the crossing
+/// edge ([`past_the_section`], as the leave is past this end's), or across the face's side edge
+/// there, short of that section where the corner is narrow (row PF8657: a base rail along an arc
+/// to a corner of 2.8 degrees). A leave past the crossing
 /// but beside the other edge or past its end at `c` stays: rounds both sides of a wall
 /// thinner than their bands (#871) leave so at the window's corners, and the crease trim
 /// builds their overlap from that leave. `false` where the other round's
@@ -10888,7 +10890,8 @@ fn past_mitre(
     if meets {
         return Ok(false);
     }
-    // past the other edge's far end: beyond the section through that end square to the edge
+    // past the other edge's far end: across the face's side edge there, or beyond the section
+    // through that end square to the edge (the pin's `leaves_past_an_end`, asked of the other edge)
     let Some(far) = body
         .edge(f)
         .and_then(|x| x.ends().get(1 - end).copied())
@@ -10896,7 +10899,11 @@ fn past_mitre(
     else {
         return Ok(false);
     };
-    Ok(past_the_section(body, f, far, leave.point()))
+    let side = leave.edge() != f
+        && body
+            .edge(leave.edge())
+            .is_some_and(|x| x.ends().contains(&far));
+    Ok(side || past_the_section(body, f, far, leave.point()))
 }
 
 /// Whether `point`, on the reach of edge `e`'s run past its vertex `v`, lies past the section
