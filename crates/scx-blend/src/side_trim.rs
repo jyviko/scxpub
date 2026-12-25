@@ -19,7 +19,9 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::carry_on::concave_edge;
@@ -105,12 +107,23 @@ fn foot_past(
 }
 
 /// Whether no point of the edge `e` lies further than `zone` from `from` along either of the unit directions
-/// `ways`: an arc by its ends and where it turns, a NURBS curve by its poles, which hold it. `false` for any
-/// other curve.
+/// `ways` ([`curve_stays_out`]).
 fn stays_out(body: &Brep, e: EdgeId, from: Point3, ways: [Vec3; 2], zone: f64) -> bool {
     let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
         return false;
     };
+    curve_stays_out(curve, *interval, from, ways, zone)
+}
+
+/// [`stays_out`] of `curve` over `interval`: an arc by its ends and where it turns, a NURBS curve by its poles, which
+/// hold it where its weights are positive. `false` for any other curve, and where the bound is not shown.
+fn curve_stays_out(
+    curve: &Curve,
+    interval: Extent1d,
+    from: Point3,
+    ways: [Vec3; 2],
+    zone: f64,
+) -> bool {
     let near = |p: Point3| ways.iter().all(|w| (p - from).dot(*w) <= zone);
     match curve {
         Curve::Circle(c) => {
@@ -131,10 +144,24 @@ fn stays_out(body: &Brep, e: EdgeId, from: Point3, ways: [Vec3; 2], zone: f64) -
                 .all(|t| near(curve.point(t)))
         }
         Curve::Nurbs(n) => {
-            n.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0))
-                && n.points()
-                    .iter()
-                    .all(|p| near(Point3::new(p[0], p[1], p[2])))
+            // the curve runs on the stored products `w P` over the weights, not on the points: each product is
+            // bounded from `w from` against `w zone`, outward, with no division
+            let of = |k: usize| n.weights().map_or(Some(1.0), |w| w.get(k).copied());
+            let poles = n.weighted_points().unwrap_or_else(|| n.points());
+            let from = [from.x, from.y, from.z];
+            let held = |h: &[f64; 3], w: f64| {
+                ways.iter().all(|way| {
+                    let along = [way.x, way.y, way.z];
+                    let far = (h.iter().zip(from).zip(along))
+                        .map(|((h, o), d)| {
+                            (Ivl::from(*h) - Ivl::from(w) * Ivl::from(o)) * Ivl::from(d)
+                        })
+                        .fold(Ivl::from(0.0), |a, b| a + b);
+                    // (`false` where a bound is no number)
+                    (far - Ivl::from(w) * Ivl::from(zone)).hi <= 0.0
+                })
+            };
+            (poles.iter().enumerate()).all(|(k, h)| of(k).is_some_and(|w| w > 0.0 && held(h, w)))
         }
         _ => false,
     }
@@ -348,3 +375,6 @@ pub(crate) fn beside_refused(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests;

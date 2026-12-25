@@ -165912,7 +165912,7 @@ line left on the top.
   pocket or a notch under the top where the planes meet) goes on to the routes that built it before. A conic is still
   refused there, by name: the crease trim takes none.
 - **Beside an arc** (PF9251): a side that turns out as a circle or a NURBS curve covers none of the edge either, where its
-  ends and turns, or its poles, lie past the edge's end and outside the face. A chamfer of 10 and wider on a top 10
+  ends and turns, or its poles, lie past the edge's end and outside the face. A rational foot is held by its stored products over its weights, bounded outward: its points can all keep out where the curve comes back (t2 1302Y). A chamfer of 10 and wider on a top 10
   wide is its whole section there; it was refused (`AtSmooth`).
 - **Nets, long edges** (PF9160, `round_into_wall::carried_under`): the box in which a leaning wall is carried on into the
   part reached four sizes past its foot. At 10.8 degrees the wall stands 5.2 sizes on where the blend is a size deep,
@@ -165933,8 +165933,10 @@ line left on the top.
 - **Which walls.** One that lies past the edge's end and covers none of the edge: its foot leaves the end square to the edge or
   away from it. A wall whose foot runs back over a part of the edge bounds the blend only there (PF8917).
 - **Beside a curved wall** (t2 1301U): a round ends on its tangent plane at the edge's end, and is told of alike. One that ends
-  on the wall's own surface (asked to follow it, or `EndFollowsFace`), a chamfer, which always does, and a
-  wall whose side is not read at the vertex are `BlendContactsUnread` where the planes would meet: the meeting is on no plane.
+  on the wall's own surface (asked to follow it, or `EndFollowsFace`), and a chamfer, which always does, is read on no
+  tangent plane (t2 1302Y): the wall carried on comes over the edge sooner than its plane, 3.60 in for 5.77 beside an arc of 30
+  at 30 degrees. It is `BlendContactsUnread`, unless the wall is a cylinder shown to stop short of the edge's other end over the
+  whole section (`stops_short`); a net wall followed is never shown to. So is a wall whose side is not read at the vertex.
 - Not told: an edge with another asked edge at its end, a curved edge, a size by a law, a corner of more than three
   edges.
 - pin: d917cbe37f refuses such sizes (`too large`) or builds a leftover (2.15 at 11).

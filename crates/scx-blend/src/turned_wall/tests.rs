@@ -15,7 +15,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made;
 
@@ -29,17 +29,22 @@ fn mm(x: f64) -> Length {
 
 /// The part of outline `ring` in x and y, z from 0 to 20.
 fn part(ring: &[[f64; 2]]) -> Brep {
-    let doc = Document::default();
     let next = ring.iter().cycle().skip(1);
     let sides = (ring.iter().zip(next))
         .map(|(p, q)| Segment::line(Point2::new(p[0], p[1]), Point2::new(q[0], q[1])));
-    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    upright(sides.collect(), [0.0, 20.0])
+}
+
+/// The part of outline `sides` in x and y, z over `z`.
+fn upright(sides: Vec<Segment>, z: [f64; 2]) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
     let up = Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     );
-    let span = made::Span::new(mm(0.0), mm(20.0));
+    let span = made::Span::new(mm(z[0]), mm(z[1]));
     made::extrude(&region, &up.unwrap(), span, &doc)
         .unwrap()
         .body
@@ -82,10 +87,15 @@ fn ask(e: EdgeId, size: Size, section: Section) -> BlendAsk {
 }
 
 fn read(body: &Brep, ask: &BlendAsk) -> Contacts {
+    read_ending(body, ask, false)
+}
+
+/// [`contacts`] of `ask`, whose ends `follow` a curved wall's own surface or not.
+fn read_ending(body: &Brep, ask: &BlendAsk, follow: bool) -> Contacts {
     let doc = Document::default();
     contacts(
         body,
-        (ask, ask.edges[0], false),
+        (ask, ask.edges[0], follow),
         &|_| false,
         &mut Flats::default(),
         &mut Budget::unlimited(),
@@ -289,4 +299,100 @@ fn a_section_not_read_below_the_face_is_unread_only_past_the_chord() {
     assert!((Mm::new(up_to).mm() - 2.0).abs() < 1e-9);
     assert_eq!(of(&pocket, 2.9), Contacts::Kept);
     assert_eq!(of(&pocket, 3.1), Contacts::Unread);
+}
+
+/// A part 20 wide whose side along x 0 turns out by 30 degrees at y 10 as an arc of 30, about a centre on the side it
+/// turns to, or on the other.
+fn beside_an_arc(to: bool) -> Brep {
+    let at = |x: f64, y: f64| Point2::new(x, y);
+    let a = 30.0_f64.to_radians();
+    let way = if to { 30.0 } else { -30.0 };
+    let c = at(-way * fmath::cos(a), 10.0 - way * fmath::sin(a));
+    let turn = if to { a + 0.2 } else { a - 0.2 };
+    let far = at(c.x + way * fmath::cos(turn), c.y + way * fmath::sin(turn));
+    let back = if to { Sense::Reversed } else { Sense::Forward };
+    upright(
+        vec![
+            Segment::line(at(0.0, 0.0), at(20.0, 0.0)),
+            Segment::line(at(20.0, 0.0), at(20.0, far.y)),
+            Segment::line(at(20.0, far.y), far),
+            Segment::arc(c, far, at(0.0, 10.0), back),
+            Segment::line(at(0.0, 10.0), at(0.0, 0.0)),
+        ],
+        [0.0, 20.0],
+    )
+}
+
+/// A blend that ends on the arc's own cylinder carried on is not read on its tangent plane, which meets the edge's
+/// other end at 5.7735 (t2's 1302Y): the cylinder comes there at `sqrt(875) - 15 sqrt(3)`, 3.5996, where the arc
+/// turns to its centre, and at `15 sqrt(3) - sqrt(275)`, 9.3977, where it turns from it. Up to near there both
+/// contacts are shown to be kept, and past it that is not read. Nor is it on a net.
+#[test]
+fn an_end_on_the_arc_itself_is_not_read_on_its_tangent_plane() {
+    let of = |body: &Brep, r: f64, follow: bool| {
+        let e = edge_at(body, 20.0);
+        read_ending(body, &ask(e, Size::Radius(mm(r)), Section::Circle), follow)
+    };
+    let (to, from) = (beside_an_arc(true), beside_an_arc(false));
+    for (body, r, want) in [
+        (&to, 3.5, Contacts::Kept),
+        (&to, 3.7, Contacts::Unread),
+        (&to, 5.0, Contacts::Unread),
+        (&to, 9.0, Contacts::Unread),
+        (&from, 5.0, Contacts::Kept),
+        (&from, 7.0, Contacts::Kept),
+        (&from, 9.5, Contacts::Unread),
+    ] {
+        assert_eq!(of(body, r, true), want, "{r}");
+        let lost = matches!(of(body, r, false), Contacts::Lost(_, Some(_)));
+        assert_eq!(lost, r > 5.8, "{r}");
+    }
+    let nets = scx_bodyq::nurbs_twin(&to, &[]).unwrap().body;
+    assert_eq!(of(&nets, 3.5, true), Contacts::Unread);
+}
+
+/// Beside an arc of 30 turned out by 30 degrees the planes meet at `10 tan 30`, 5.7735, and a round takes that line
+/// first on the top. A bore 1 deep whose wall holds the line leaves its first 1 unread, and below it
+/// the part stands from the size `5.7735 + 1 + sqrt(2 * 5.7735)`, 10.171. Up to 5.7735 the contact is kept; between the two
+/// it is not known whether it is lost; past both it is, and no size is named, as the bore's stretch
+/// could have been taken before.
+#[test]
+fn beside_an_arc_a_loss_after_a_stretch_not_read_names_no_size() {
+    let at = |x: f64, y: f64| Point2::new(x, y);
+    let a = 30.0_f64.to_radians();
+    let whole = beside_an_arc(true);
+    let meets = 10.0 * fmath::tan(a);
+    let (left, right) = (at(meets, 0.0), at(meets + 2.0, 0.0));
+    let centre = at(meets + 1.0, 0.0);
+    let round = vec![
+        Segment::arc(centre, left, right, Sense::Forward),
+        Segment::arc(centre, right, left, Sense::Forward),
+    ];
+    let bored = without(&whole, &upright(round, [19.0, 21.0]));
+    let of = |body: &Brep, r: f64| {
+        let e = edge_at(body, 20.0);
+        read(body, &ask(e, Size::Radius(mm(r)), Section::Circle))
+    };
+    let top = |body: &Brep, f: FaceId| {
+        let b = body.face(f).unwrap().bounding_box().unwrap();
+        assert!(b.z_min() > 19.9);
+    };
+    let Contacts::Lost(f, Some(up_to)) = of(&whole, 12.0) else {
+        panic!("{:?}", of(&whole, 12.0));
+    };
+    top(&whole, f);
+    assert!((up_to - meets).abs() < 1e-9);
+    assert_eq!(of(&bored, 5.7), Contacts::Kept);
+    assert_eq!(of(&bored, 9.0), Contacts::Unread);
+    let Contacts::Lost(f, None) = of(&bored, 12.0) else {
+        panic!("{:?}", of(&bored, 12.0));
+    };
+    top(&bored, f);
+    // as nets the bore's wall may leave the whole line unread: never a size
+    let nets = scx_bodyq::nurbs_twin(&bored, &[]).unwrap().body;
+    let got = of(&nets, 12.0);
+    assert!(
+        matches!(got, Contacts::Unread | Contacts::Lost(_, None)),
+        "{got:?}"
+    );
 }

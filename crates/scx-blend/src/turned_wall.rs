@@ -17,7 +17,8 @@
 //!
 //! A curved wall turned out past the end, an arc's say, ends the blend on its tangent plane at the vertex, and
 //! is told of alike (t2 1301U). Where a round is asked to follow that wall itself, or the wall's side is not read
-//! there, or it is a chamfer's end, the meeting is not read, and that is said.
+//! there, or it is a chamfer's end, no tangent plane tells what the blend reaches: that is said, unless the wall is a
+//! cylinder that carried on stops short of the edge's other end over the whole section ([`stops_short`]).
 
 use scx_bodyq::PointClass;
 use scx_brep::op::{Cx, Mm, NotHonoured, Warning, WarningKind};
@@ -27,6 +28,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::carry_on::{Wedge, concave_edge, stopped, stops, wedge_read};
@@ -44,6 +46,9 @@ struct End {
     wall: Option<FaceId>,
     /// Whether that wall is flat.
     flat: bool,
+    /// Whether the blend ends on that wall's own curved surface carried on, past the edge's end: `back` is not
+    /// its plane then.
+    carried: bool,
 }
 
 /// What is known of the contact lines of one edge's blend.
@@ -84,6 +89,7 @@ fn end_of(
         turned: Some(false),
         wall: None,
         flat: true,
+        carried: false,
     };
     let Some(&v) = w.vertices.get(i) else {
         return Ok(None);
@@ -117,7 +123,23 @@ fn end_of(
     };
     let plane = flats.outward(body, wall, budget, cx)?;
     let flat = plane.is_some();
-    // a curved wall ends the blend on its tangent plane at the vertex (t2 1301U), or is followed
+    // followed, a curved wall ends the blend on its own surface carried on, which no plane bounds
+    if follows && !flat && crate::side_trim::clear(body, w.edge, v) {
+        let mut carried = false;
+        for &foot in &[*a, *b] {
+            carried = carried || concave_edge(body, foot, size, budget, cx)? != Some(false);
+        }
+        if carried {
+            return Ok(Some(End {
+                back: [0.0; 2],
+                turned: None,
+                wall: Some(wall),
+                flat,
+                carried,
+            }));
+        }
+    }
+    // else it ends it on its tangent plane at the vertex (t2 1301U)
     let Some(out) = plane.or_else(|| crate::outline::outward_at(body, wall, (v, at.point())))
     else {
         let past_end = crate::side_trim::clear(body, w.edge, v);
@@ -127,6 +149,7 @@ fn end_of(
             turned: None,
             wall: Some(wall),
             flat,
+            carried: false,
         }));
     };
     // into the edge from this end
@@ -147,14 +170,12 @@ fn end_of(
             }
         }
     }
-    if follows && !flat && turned == Some(true) {
-        turned = None;
-    }
     Ok(Some(End {
         back: w.into.map(|x| -x.dot(out) / facing),
         turned,
         wall: Some(wall),
         flat,
+        carried: false,
     }))
 }
 
@@ -559,6 +580,50 @@ pub(crate) fn ends_meet(
     Ok(None)
 }
 
+/// Whether the one end of `b` carried on over a cylinder is shown to stop before the other end's plane, over the
+/// whole section there: that end's triangle and the edge all lie on the blend's side of the cylinder, by more than
+/// the zone, so both contact lines have some length. `false` for any other wall, two such ends, and where it
+/// is not shown.
+fn stops_short(body: &Brep, b: &Between) -> bool {
+    let w = &b.w;
+    let (end, other, from, at, into) = match &b.ends {
+        [end, other] if end.carried => (end, other, w.start, w.end, w.along),
+        [other, end] => (end, other, w.end, w.start, w.along * -1.0),
+    };
+    let wall = end.wall.and_then(|f| body.face(f));
+    let Some(Surface::Cylinder(c)) = wall.map(scx_brep::Face::surface) else {
+        return false;
+    };
+    if other.carried || !other.flat || other.turned.is_none() {
+        return false;
+    }
+    let (origin, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
+    let off = |p: Point3| {
+        let d = p - origin;
+        d - axis * d.dot(axis)
+    };
+    let foot = |k: usize| {
+        let (way, leg, back) = (w.into.get(k)?, b.legs.get(k)?, other.back.get(k)?);
+        Some(off(at + *way * *leg - into * (back * leg)))
+    };
+    let (Some(one), Some(two)) = (foot(0), foot(1)) else {
+        return false;
+    };
+    let ends = [off(at), one, two];
+    let (radius, zone) = (c.radius().mm(), body.resolution().zone().mm());
+    // which side the edge leaves the wall to: the distance from the axis is convex, so inside the cylinder the three
+    // corners hold the triangle and the edge, and outside a plane past the cylinder does
+    let leaves = off(from).dot(into);
+    if leaves < 0.0 {
+        return ends.iter().all(|p| p.length() < radius - zone);
+    }
+    let middle = ends[0] + ends[1] + ends[2];
+    let Some(way) = middle.normalized() else {
+        return false;
+    };
+    leaves > 0.0 && ends.iter().all(|p| p.dot(way.as_vec()) > radius + zone)
+}
+
 /// Whether the blend of `edge` by `ask` loses a contact line where its ends' planes meet, on which face, and the
 /// size up to which it has one. It is asked of an edge between two planes, of a fixed size, with no
 /// other asked edge at its ends, one of which is on a wall turned out.
@@ -577,6 +642,13 @@ fn contacts(
     let Some(b) = between(body, (ask, edge, follows), asked, flats, budget, cx)? else {
         return Ok(Contacts::Kept);
     };
+    if b.ends.iter().any(|end| end.carried) {
+        return Ok(if stops_short(body, &b) {
+            Contacts::Kept
+        } else {
+            Contacts::Unread
+        });
+    }
     let size = ask.size.scale().mm();
     let Between {
         w,

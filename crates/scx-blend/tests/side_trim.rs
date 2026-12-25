@@ -1211,6 +1211,106 @@ fn a_side_turned_out_as_an_arc_ends_a_wide_chamfer_whole() {
     }
 }
 
+/// What a round of `d` takes of a right-angled edge along x 0 from y 0 to the circle of `r` about `c` (`way` 1 for
+/// its far arc in y, -1 for its near one), and how far in from the edge the circle meets y 0: over each x
+/// the height between the round and the top, by the length from y 0 to the circle there, none past where
+/// they meet. By Simpson's rule in the round's own angle, which leaves no root in it.
+fn follows(d: f64, (c, r, way): ([f64; 2], f64, f64)) -> (f64, f64) {
+    // (no number where the circle stays short of y 0: no size is past it)
+    let meet = way * (r * r - c[1] * c[1]).sqrt() + c[0];
+    let from = fmath::acos((1.0 - meet / d).max(0.0));
+    let n = 2000;
+    // the angle from the top's own contact, x being `d (1 - cos t)`
+    let step = from / f64::from(n);
+    let at = |k: i32| {
+        let t = step * f64::from(k);
+        let x = d * (1.0 - fmath::cos(t));
+        let long = c[1] + way * (r * r - (x - c[0]) * (x - c[0])).sqrt();
+        d * (1.0 - fmath::sin(t)) * long * d * fmath::sin(t)
+    };
+    let share = |k: i32| match k {
+        k if k == 0 || k == n => 1.0,
+        k if k % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let sum: f64 = (0..=n).map(|k| share(k) * at(k)).sum();
+    (sum * step / 3.0, meet)
+}
+
+/// t2's 1302Y: asked to follow, a round ends on the arc's own cylinder carried on and not on its tangent plane, which
+/// comes over the edge later or sooner. Past where the cylinder meets the edge's other end whether the top is
+/// still reached is not read, and that is said; before it nothing is.
+#[test]
+fn a_round_that_follows_a_turned_arc_is_not_told_by_its_tangent_plane() {
+    let line = crate::sc::line;
+    let mut wrong = Vec::new();
+    for (turn, r, way, d) in [
+        (30.0_f64, 30.0, 1.0, 2.0),
+        (30.0, 30.0, -1.0, 5.0),
+        (12.0, 100.0, -1.0, 2.0),
+        (12.0, 100.0, -1.0, 5.0),
+        (12.0, 12.0, -1.0, 5.0),
+    ] {
+        let a = turn.to_radians();
+        let c = [-way * r * fmath::cos(a), 10.0 - way * r * fmath::sin(a)];
+        let sweep = way * 6.0 / r;
+        let on = |t: f64| {
+            [
+                c[0] + way * r * fmath::cos(t),
+                c[1] + way * r * fmath::sin(t),
+            ]
+        };
+        let far = on(a + sweep);
+        let top = far[1] + 3.0;
+        let from = if way > 0.0 {
+            a
+        } else {
+            a + core::f64::consts::PI
+        };
+        let body = extrude_xy(
+            vec![
+                line([0.0, 0.0], [20.0, 0.0]),
+                line([20.0, 0.0], [20.0, top]),
+                line([20.0, top], [far[0], top]),
+                line([far[0], top], far),
+                crate::sc::arc(c, r, from + sweep, -sweep),
+                line([0.0, 10.0], [0.0, 0.0]),
+            ],
+            Vec::new(),
+            0.0,
+            20.0,
+        );
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, [0.0, 5.0, 20.0])],
+            size: Size::Radius(mm(d)),
+            section: Section::Circle,
+        };
+        let opts = BlendOptions {
+            surface_extension: SurfaceExtension::Follow,
+            ..BlendOptions::default()
+        };
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let what = format!("turn {turn}, arc {r} by {way}, round {d}");
+        let made =
+            blend_with(&body, &[ask], &opts, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&what, &made.done.body);
+        let took = vol(&body) - vol(&made.done.body);
+        let (want, meet) = follows(d, (c, r, way));
+        if (took - want).abs() > 1e-6 * want {
+            wrong.push(format!("{what}: {took} for {want}"));
+        }
+        let said = &made.done.report.warnings;
+        let lost = |w: &Warning| matches!(w.kind, WarningKind::BlendLostContact { .. });
+        let unread = |w: &Warning| w.kind == WarningKind::BlendContactsUnread;
+        if said.iter().any(lost) || said.iter().any(unread) != (d > meet) {
+            wrong.push(format!("{what}: {meet}, told {said:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF9251`, t2's 1301U: a side turned out by 30 degrees as an arc of 30 ends a round on its tangent plane at the edge's
 /// end, as the straight side does: the arc itself lies past the edge's end and off the round. The line on the
 /// top is gone from `10 tan 30`, 5.7735, and it is told so; the figures are the integral over the
@@ -1254,28 +1354,6 @@ fn a_round_beside_a_side_turned_out_as_an_arc_is_told_of_its_lost_contact() {
                     (true, d, proofs),
                     (want, 10.0 / k),
                 ));
-            }
-        }
-        // asked to end on the arc's own cylinder, a round is not told of a loss read on its tangent plane
-        for (d, unread) in [(5.0, false), (11.0, true)] {
-            let ask = BlendAsk {
-                edges: vec![edge],
-                size: Size::Radius(mm(d)),
-                section: Section::Circle,
-            };
-            let opts = BlendOptions {
-                surface_extension: SurfaceExtension::Follow,
-                ..BlendOptions::default()
-            };
-            let (doc, settings) = (Document::default(), Settings::new());
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            if let Ok(made) = blend_with(body, &[ask], &opts, &mut cx) {
-                let said = &made.done.report.warnings;
-                let lost = |w: &Warning| matches!(w.kind, WarningKind::BlendLostContact { .. });
-                assert!(!said.iter().any(lost), "{on}, {d}");
-                let is = |w: &Warning| w.kind == WarningKind::BlendContactsUnread;
-                assert_eq!(said.iter().any(is), unread, "{on}, {d}");
             }
         }
     }
