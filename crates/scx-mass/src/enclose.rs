@@ -3633,7 +3633,7 @@ pub fn solid_sign(
 /// As [`volume_sign`], sought only as far as a solid at least `zone` across needs it: where
 /// [`solid_sign`] refuses a shell as bounding no volume, its sign is left undecided, for that
 /// refusal rests on an estimate of the shell's area. A face with no box, or whose area is not
-/// integrated, has no such test: its shell's enclosure runs on as [`volume_sign`]'s.
+/// supported, has no such test: its shell's enclosure runs on as [`volume_sign`]'s.
 ///
 /// # Errors
 ///
@@ -3674,6 +3674,17 @@ enum Thin {
 
 /// A bound no enclosure lies within: the thin test left out.
 const NO_THIN_TEST: f64 = -1.0;
+
+/// The bound below which a shell of the measured `area` is thinner than `zone`. An area that
+/// is not supported leaves the test out under [`Thin::Undecided`]; every other error, a defect
+/// among them, is the caller's.
+fn thin_limit(area: Result<f64, MassError>, zone: f64, on_thin: Thin) -> Result<f64, MassError> {
+    match area {
+        Ok(area) => Ok(round_down(round_down(zone * area) / THIN_RATIO).max(0.0)),
+        Err(MassError::Unsupported(_)) if on_thin == Thin::Undecided => Ok(NO_THIN_TEST),
+        Err(e) => Err(e),
+    }
+}
 
 /// The relative accuracy of [`thick_sign_of`]'s area: only its scale is read.
 const THIN_AREA_ACCURACY: f64 = 1e-3;
@@ -3760,12 +3771,7 @@ fn thick_sign_of(
                 let r = face_mass::integrate(f, Integral::Area, THIN_AREA_ACCURACY, &mut e.meter)?;
                 Ok(area + w.abs() * (r.value[0] - r.error[0]).max(0.0))
             });
-            thin = Some(match area {
-                Ok(area) => round_down(round_down(zone * area) / THIN_RATIO).max(0.0),
-                Err(e @ (MassError::Exhausted { .. } | MassError::Cancelled)) => return Err(e),
-                Err(_) if on_thin == Thin::Undecided => NO_THIN_TEST,
-                Err(e) => return Err(e),
-            });
+            thin = Some(thin_limit(area, zone, on_thin)?);
         };
         (v, thin, e.set.recharted)
     };
@@ -4057,6 +4063,37 @@ mod tests {
         let far = padded(Ivl::new(1.0, 2.0), 5e-12);
         assert!(far.lo > 0.0 && far.lo <= 1.0 - 5e-12 && far.hi >= 2.0 + 5e-12);
         assert_eq!(padded(near, 0.0), near);
+    }
+
+    /// PF8999: only an unsupported area leaves the thin test out, and only where a thin shell
+    /// is undecided. A defect, a cancellation and a spent budget are never lost.
+    #[test]
+    fn only_an_unsupported_area_leaves_the_thin_test_out() {
+        let shell = ShellId::from_raw(0);
+        let unsupported = MassError::Unsupported(MassUnsupported::SignUndecided { shell });
+        assert_eq!(
+            thin_limit(Err(unsupported), 1e-5, Thin::Undecided),
+            Ok(NO_THIN_TEST)
+        );
+        assert_eq!(
+            thin_limit(Err(unsupported), 1e-5, Thin::Refused),
+            Err(unsupported)
+        );
+        let at = Entity::from(shell);
+        for e in [
+            MassError::Defect(MassDefect::IntegrandNotFinite { at }),
+            MassError::Defect(MassDefect::StepControl { at }),
+            MassError::Cancelled,
+            MassError::Exhausted { limit: 7 },
+        ] {
+            for on_thin in [Thin::Undecided, Thin::Refused] {
+                assert_eq!(thin_limit(Err(e), 1e-5, on_thin), Err(e));
+            }
+        }
+        for on_thin in [Thin::Undecided, Thin::Refused] {
+            let t = thin_limit(Ok(6.0), 1e-5, on_thin).unwrap();
+            assert!(t <= 1e-5 && t > 0.999e-5, "{t}");
+        }
     }
 
     /// PF3163: the net is read over the face's own uv box, not the whole domain. Along a
