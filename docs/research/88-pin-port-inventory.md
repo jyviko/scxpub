@@ -161557,3 +161557,42 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8843 as built (12-25): a bore across the corner is one bore through the corner's fill
+
+- **The fault.** A cut in the band of a concave round or chamfer goes on through the fill along the
+  normal of the face its mouth is in (PF2614, PF7800). A bore that crosses the open corner between the two
+  faces has a mouth in each. Each was carried along its own face's normal, and neither need be
+  the bore's way: under a wall leaning 1 in 3, an upright bore of 0.25 at 1 from the edge lost fill beside
+  it from a chamfer of 2.752 on (0.015406 at 3, 0.582783 at 4), with a clean full check up to 3; a bore
+  leaning to both faces was wrong from the first size that reached it, closed in part (0.104108 too much at 1.2,
+  upright wall, 45 degrees) or cut wide.
+- **The rule.** Two mouths are one bore where both are cuts, on the same stored walls (a net's walls as the
+  plane or cylinder they are proved to be), and the two are proved one outline seen along those walls (`one_outline`: the
+  same corners in turn, joined along the same walls, by the same arc on a round one). The same walls alone
+  do not say it: two pockets shaped as an L, one in each face, can share all six and leave out different corners. Two outlines that differ are no pair, and each mouth goes along its own face's normal as before. It is
+  read from the body (`across_corner`), not from which mouths the band reaches, so the shape does not change
+  its law as the blend grows. Such a bore is carried along its own axis, by one prism for both mouths, made
+  from the mouth that is squarer to it (`pair_mouths`; `Through::opened` names the cut whose prism
+  opens this one). The prism runs on past the other mouth through what that cut's deletion filled: taken off
+  in two cuts, sizes at which the fill's edge crosses a mouth were refused.
+- **A bore that is not straight** (a cone's) is refused by name, `KeepError::BoreNotCarried`, from the first
+  size that reaches a mouth. Main built it off by an amount that grows from nothing there: taper 0.02 a
+  millimetre, 0.000008 at 0.8, 0.000488 at 1, 0.032653 at 2.
+- **A cut with one mouth only** goes along its face's normal as before (PF7800). Checked against that law's own
+  truth: the upright bore that starts in the leaning wall alone, chamfer 4, takes the mouth's ellipse
+  times the fill's height over its middle, 0.7216719 of 303.5786554; built 302.856984.
+- **An outline that is not told** is not paired: one with a wall that stays a spline (its corners alone do not say which stretch
+  of it is cut), or with an edge on a round wall that is no circle, ellipse or rational quadratic (by reading, no body of it was run). The cut goes on
+  along the face's normal from a mouth its walls stand square on, as before; reached at a mouth it leans to it is refused by name
+  (`BoreNotCarried`), until PF8968 builds it. An upright slot with a spline side under a wall leaning 1 in 3, 0.5 wide at 1 from the edge: built up to 2.36, where the chamfer reaches
+  the wall's mouth, refused past it. Main goes on right to 2.7 and silently loses 0.001107 at 2.8, 0.032513 at 3, 0.939311 at 4.
+- **Refused by name** (`BoreNotCarried`): walls that lean to each other, round or flat (a taper), from the first size that reaches a mouth.
+- **Measured** on 504 rows (12 bores and slots, chamfers and rounds, setbacks 0.5 to 7, analytic and with
+  the bores as nets) against an integral outside the kernel: 171 right on main stay right, 251 wrong
+  and 11 refused on main are right, clean under the full check. The other 71 have a mouth in the wall alone and
+  are unchanged.
+- **Open (PF8899).** A bore up through a tube standing on the floor, 0.5 in radius and 0.2 high: a direct blend
+  refuses it from a chamfer of 1 on, before and after this row alike. SolidCraft reports bodies through its
+  application, 168.866211 at 3 and 300.873780 at 4 for 168.866604 and 301.281891; that route is not
+  reproduced here, so whether this row changes it is not known.
