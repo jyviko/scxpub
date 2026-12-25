@@ -7,6 +7,7 @@ use scx_brep::Entity;
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
+use scx_p21::protocol::Ap242Edition;
 
 use crate::pmi::{Item, On, Record};
 
@@ -143,6 +144,24 @@ pub enum PmiCause {
     /// An `area` or `curve` datum target: its geometry is supplemental, which is not written
     /// (RP 4.1 §6.6.2).
     TargetGeometry,
+    /// The edition of AP242 asked for does not hold the record
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A reference to a datum whose own record was left out: to no datum, or to another, it
+    /// would be a different requirement.
+    DatumLeftOut {
+        /// The letters.
+        letters: String,
+    },
+    /// A frame's reference to a datum one of whose datum targets was left out: the targets
+    /// left establish another datum.
+    DatumTargetLeftOut {
+        /// The datum's letters.
+        letters: String,
+    },
 }
 
 impl PmiCause {
@@ -171,6 +190,9 @@ impl PmiCause {
             Self::TargetId { .. } => "step_pmi_target_id",
             Self::TargetMovable => "step_pmi_target_movable",
             Self::TargetGeometry => "step_pmi_target_geometry",
+            Self::Edition { .. } => "step_pmi_edition",
+            Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
+            Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
         }
     }
 }
@@ -234,6 +256,13 @@ impl fmt::Display for PmiCause {
             }
             Self::TargetGeometry => {
                 f.write_str("an area or curve datum target names geometry that is not written")
+            }
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
+            Self::DatumTargetLeftOut { letters } => {
+                write!(f, "a datum target of its datum `{letters}` was left out")
             }
         }
     }
@@ -472,7 +501,10 @@ impl scx_brep::Located for PmiCause {
             | Self::Compartment
             | Self::TargetId { .. }
             | Self::TargetMovable
-            | Self::TargetGeometry => Vec::new(),
+            | Self::TargetGeometry
+            | Self::Edition { .. }
+            | Self::DatumLeftOut { .. }
+            | Self::DatumTargetLeftOut { .. } => Vec::new(),
         }
     }
 }

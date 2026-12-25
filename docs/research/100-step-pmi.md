@@ -422,6 +422,53 @@ Test: `a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_
 the origin and on one turned and moved off it. Two of the pin's faults in the same writer are in the
 catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 
+## The editions of AP242 (12-24, #422)
+
+Which edition a file is in (the maintainers' decision of 12-24): with none named, the lowest that
+holds everything that is written; nothing is left out to stay on a lower one. A named edition is
+taken, also where a lower one would do. What it does not hold is left out, with what would be wrong
+without it, and each is in `Written::omitted` with its cause (`PmiCause::Edition`, `DatumLeftOut`,
+`DatumTargetLeftOut`); never the shape, which is all in edition 1. What no edition has a form for is
+a record that does not write, whatever the edition. `WriteOptions::edition` is that choice
+(`EditionChoice::LowestThatFits`, the default, or `Named`), `Written::edition` the edition taken and
+`Written::needing` what in the file edition 1 does not hold, with the first edition that does.
+
+The edition is in the identifier in `FILE_SCHEMA` and the year of the
+`APPLICATION_PROTOCOL_DEFINITION` (`write/edition.rs`): `442 1 1 4` and 2014, `442 3 1 4` and 2020,
+`442 4 1 4` and 2022, `442 7 1 4` and 2025. That year is in the file's second instance, so the
+edition is settled before the first: what needs a later one is reported to `Needs` with the first
+edition that holds it. What rests on a PMI record is in `write/pmi/records.rs`: a tolerance and a
+datum target on their datum, a tolerance on each target of its datum; a size may be the datum. A
+composite tolerance is one record.
+
+No PMI record needs a later edition yet, because the writer has no entity that edition 1 lacks.
+Checked against the four long forms (MBx-IF's `ap242_is_mim_lf_v1.36`, `ap242ed2_mim_lf_v1.101` and
+`ap242ed3_mim_lf_v1.152`, and ISO/TS 10303-442 ed-7's `mim_lf.exp`): of the names in `write.rs`,
+`write/`, the tolerance kinds and `scx-p21`'s `part42::write`, 169 are entities, and each is in all
+four with the same attributes in the same order. Two attributes have a wider type from edition 2 on
+(`styled_item.styles` may be empty, `representation_relationship.rep_1` and `rep_2` may be a
+reference), which what is written fits as it did. The schemas' rules were not evaluated.
+
+**One value does not fit edition 1.** `property_definition.definition` is a
+`characterized_definition`, which takes in a `characterized_item`, and with it a tolerance or a
+`dimensional_size`, from edition 2 on. The validation property of one record (RP 4.1 §10.1.2) is
+written on just these, by default, in edition 1 too. It stays so: the files are as they were before
+there was a choice. Of NIST's six files that state edition 1, CTC 04 has 13 such properties and the
+others none. Whether they should ask for edition 2 is open; it would be one more need, and every
+file with a size or a tolerance and its validation properties would be in edition 2.
+
+To come with a need of their own: persistent identifiers and composite layers (edition 4),
+placeholders for drawn PMI (edition 3) and the default view (edition 2).
+
+Tests: in `tests/write/edition.rs` a bare block and an assembly with every kind of PMI are in
+edition 1 with none named, and in the one that is; the four files of the assembly differ in those
+two lines only and `Protocol` reads the edition back; every entity in them is on the list read off
+edition 1; and with none named the file is byte for byte the one written at 3e3dc89396
+(`tests/data/plate_pmi.step`). `the_assembly_reads_back_as_given` reads that assembly back whole:
+places, bodies, colours, layer, materials, part number and PMI. As no record needs a later edition,
+`src/write/edition/tests.rs` says itself which one does and runs the whole write: what is left out,
+with which cause, and that the file is byte for byte the one of the PMI without it.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.
