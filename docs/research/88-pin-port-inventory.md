@@ -161572,7 +161572,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   name (`BL14h`, the fill's end on the round and its cap): a wrong body before at 5.018 and 6.
 - Made faces are named by the edge: a piece's face by the asked edge, and its chain by the plan's link that holds that edge (`named_by_plan`), in both passes, for a carried round and for tied
   chamfers. The chain was the first of the same ask, the wrong one wherever an ask holds several, and the carry's guard against cutting into a fill reads it.
-- Not covered (row PF8578): a concave edge that meets the blended edge at its other vertex. Their corner is built jointly, so the passes are not split and the blend is still cut on the bevel's
+- Not covered (row PF8578, refused by name since, below): a concave edge that meets the blended edge at its other vertex. Their corner is built jointly, so the passes are not split and the blend is still cut on the bevel's
   plane. Tab with a step out to `y = -40` at `x = 0`, its inner edge filled at 2: an equal chamfer of 4 takes 457.498520, 0.166667 more than the fill first and the chamfer then (457.331853).
   Rounds there have a joint corner of their own, so neither order gives their truth; as before this row.
 - The pin was not run. It caps each chain's end by itself (`narrow_end_cap_section`).
@@ -161583,3 +161583,23 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   pass splits, removes or adds to a face of the first. A fill that would run past the band is refused (`BL16`). So the carry is not added.
 - Tests: `scx-blend/tests/narrow_end_round.rs`, `a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot` and `the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend`;
   `mixed_saddle.rs`, `a_wrap_made_in_the_second_pass_is_of_its_own_corner_s_chain` (`BL32`).
+
+## PF8578 as built (12-25, area-lab-narrow-corner-1): a blend past a bevel is refused where its other corners keep it from the trim
+
+- Fault: only the crease trim caps a blend at the foot of the bevel it ends on (`crease::past_narrow`, PF8133). It was asked only for convex chains with no overflow whose corners are all built as
+  planned; any other plan went to the insert, which cut the blend on the bevel's plane carried on. The body passed the full check. Measured on a tab 60 long with a bevel 3 x 3 and a tail 10 long,
+  against the same request on the tab with no bevel (the corner is 60 away, so the rest is `int_0^3 A(t) dt`):
+  - a flange's bottom edge, the concave upright and the long edge at one vertex: long edge and upright rounded, 0.010483, 0.140033 and 0.577609 too much at 4, 5.018 and 6; all three chamfered,
+    `(d - 3)^3 / 6`: 0.166667, 1.369659, 4.5; long edge chamfered at 4 beside a round of 2, 0.166667;
+  - no concave edge: a corner of three rounds of unlike sizes (4 with 2 and 3, or 5 and 3), 0.010483. Not in the row as filed.
+- Rule: `past_narrow` reads the sections (`crease::narrow`) of every plan that reaches it. A narrow end goes to the trim, also where the plan holds an overflow no earlier step took. Where the trim is
+  not for the plan (a concave chain, a corner it does not cut, an edge neither line nor circle) the blend is refused, `RollWhy::NarrowEnd`, before anything is built.
+- The chamfer of 4 beside a round of 2 builds right now: the round goes first, and the chamfer's far end on it was the overflow that kept the trim out.
+- As before, with the right volume: round on all three edges; chamfer on long edge and upright; chamfer on the two bottom edges with a round on the upright; corners of three rounds where two are
+  equal and go in passes; blends no wider than the bevel.
+- Refused as before by the trim's own names: three equal rounds or chamfers at the tab's front corner with a bevel at the far end; ends whose rail leaves the tail.
+- The pin (d917cbe37f) refuses the requests with a concave edge (`NoRoom`); the corner of three was not asked of it.
+- sampled: none new. retries: none. slow-downs: the run-out ends' topology is read on every plan that gets there (`// perf:` at the site), not measured. pin-shape: none. splits: none new.
+- Open: the cap in the joint build.
+- Tests: `scx-blend/tests/narrow_end_round.rs`, `a_blend_past_a_bevel_is_refused_where_its_corner_keeps_a_concave_edge_in_one_build` and
+  `a_round_past_a_bevel_is_refused_where_its_far_corner_is_a_setback`.

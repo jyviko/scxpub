@@ -332,6 +332,14 @@ pub enum RollWhy {
         /// The far edge the ball rolls on.
         edge: EdgeId,
     },
+    /// The blend is wider than the end face its edge ends on (a bevel), and its cap at that
+    /// face's foot is not built with the request's other corners (row `PF8578`): only the crease
+    /// trim makes that cap, of convex chains alone. Cut on the face's plane carried on, the
+    /// blend would take too much.
+    NarrowEnd {
+        /// The end face.
+        face: FaceId,
+    },
     /// A face the roll changes is not a plane.
     NotPlane {
         /// The face.
@@ -672,6 +680,11 @@ impl fmt::Display for RollWhy {
             Self::WallFoot { .. } => write!(
                 f,
                 "whether the blend runs in under the wall standing at the edge is not decided"
+            ),
+            Self::NarrowEnd { .. } => write!(
+                f,
+                "the blend is wider than the face its edge ends on, and its stop at that face's \
+                 foot is not built together with a corner of the request"
             ),
             Self::Short { .. } => write!(f, "the edge is too short for its end planes"),
             Self::Folds { .. } => write!(
@@ -3076,6 +3089,7 @@ impl scx_brep::Located for RollWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::NotPlane { face }
+            | Self::NarrowEnd { face }
             | Self::AcrossSeams {
                 held: SeamsHeld::Meets { face, .. } | SeamsHeld::Off { face },
             }

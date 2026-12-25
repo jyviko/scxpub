@@ -16687,10 +16687,9 @@ fn once(
     }
     // a blend wider than the bevel its edge ends on, the rail run out past it (row PF8133): the
     // crease trim caps it where the bevel ends, decided here from the sections
-    if two.is_none()
-        && built
-        && let Some(made) = crate::crease::past_narrow(body, plan, asks, budget, cx)?
-    {
+    // or refuses it (row PF8578)
+    let routed = two.is_some() || !built;
+    if let Some(made) = crate::crease::past_narrow(body, plan, asks, routed, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
