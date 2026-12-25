@@ -25,7 +25,7 @@
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 12060-round-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-round-closed-shoulder-at-tangent-seam#0 built truth pin=built -
-1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused truth pin=refused trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
+1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 built sampled pin=refused owed=TangentContact
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built sampled pin=built owed=EndBallGrown
 1207-fillet-bar-top-edge-after-boss-arc-round#3 built sampled pin=built owed=EndBallGrown
 1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=MixedCorner differs=1e-6

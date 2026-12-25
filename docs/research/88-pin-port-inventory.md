@@ -150218,7 +150218,7 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - **Now.** `Insert::grow_ends` takes every box the ends' cuts ran on to (`FaceEnd::run_ons`), joins them for each face and continues the face once, from its own surface, before anything is cut. Before, a second box that did not lie in the first replaced it, and what the first cut stood on was lost.
 - **Which route, chosen first.** A side runs on over its gaps where its continuation over the joined box exists (weights positive, a closed direction not passed twice) and its normal is proved nonzero at every point past the old domain about each gap (`gap_box`, `Surface::normal_proved_over`), so it neither folds nor comes to a point. Else the gap is a face of its own as before. `gap_box` holds the shallower round's whole rail trace from the sharp edge to the cut, and the cut's, by `Curve2::enclose_over`, so a rail that bows out and comes back cannot leave it; on a closed side each is carried by itself, rounded outward, onto the turn whose middle is that of the box the side grows to, which may straddle the seam (`traces_over`). Where any rail that may bound the gap has no foot found or no finite bound, or lies half a turn off, the whole box is asked: one trace's box never stands for another's.
 - **Departure from the pin.** The pin splits the strip off on any bounded surface (12 faces on the cone rib whose cone is a net or a revolved line; 10 here, as on the analytic cone).
-- tests: `a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it`, `a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin` (two gaps on one side), `the_nurbs_twin_s_sides_run_on_alike_in_either_pick_order` (each top edge rounded afterwards, one at a time), `a_rail_that_bows_out_past_its_ends_is_held_whole`, `a_rail_with_no_bound_is_not_passed_over_for_one_that_has` (either order), `traces_on_other_turns_are_joined_on_the_turn_asked`, `an_upright_picked_after_the_junction_is_refused_in_either_form` (the upright runs on smoothly into the rounds' mitre: row BL10 on the analytic body, `ContinuesTangentially` on the twin), the two cone-rib tests.
+- tests: `a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it`, `a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin` (two gaps on one side), `the_nurbs_twin_s_sides_run_on_alike_in_either_pick_order` (each top edge rounded afterwards, one at a time), `a_rail_that_bows_out_past_its_ends_is_held_whole`, `a_rail_with_no_bound_is_not_passed_over_for_one_that_has` (either order), `traces_on_other_turns_are_joined_on_the_turn_asked`, `an_upright_picked_after_the_junction_ends_square_on_the_net_and_is_refused_analytic` (refused in either form until PF8645) (the upright runs on smoothly into the rounds' mitre: row BL10 on the analytic body, `ContinuesTangentially` on the twin), the two cone-rib tests.
 - The lab's twin gate compares raw face counts where the patches agree (`faces:OFF/ON`, the pair part of the record); nine twins stand undecided under PF6548 (two have no blend: `six_edge_vertex` `unblended_nurbs`, a union, and `slanted_cut` `body_across_base_nurbs`, a cut); two of the six first found there agree now (`lean15_round_nurbs`, `torus_tilt_chamfer_nurbs`: their extra faces were gaps). One more stands with its cause: `sphere_box` `seam_in_turn_round_nurbs` 6/7, the capped foot's (PF6388): the box's top and the ring over the rounds lie on one plane and stay two faces on the nets, one on the analytic body; its face count is the same without this row's change.
 - **What a cut is charged.** A rib made on another continuation than the one its side ended up on owes the distance between the two (`Grown::owed`, row PF6348), on its edge and on every use of it. The uses of a cut with a record and no traced distance were left out, so read as exact (`stands_further` adds it now).
   A marched cut (`side_march`) holds the gap of its images on its edge alone. A use of it with no record takes the edge's as the cut was made, on its sampled basis, and the growth once (t2 1223Q); the growth alone, proved, is kept for an exact cut. A use that has its own record keeps it. The one-sheet check adds a closed form's first distance to its charge. Tests: `a_marched_cut_s_uses_hold_its_images_gap_and_the_growth`, and both uses and their basis in `ribs_hold_their_sides_growth`. The three net tests below ask at least one charged cut of each body, through their helper `twin_rounds_as_the_seam_free_solid`.
@@ -161557,3 +161557,45 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+||||||| parent of abba874ef2 (PF8645: a straight edge beside a rounded foot is rounded alone, square where the foot's round begins)
+
+## PF8645 as built (2026-12-25): a straight edge picked alone beside a rounded foot ends square where the foot's round begins
+
+**The case.** A bar with a boss at its end, the boss's foot rounded 2, then only the bar's straight top edge rounded. The edge runs on smoothly at its end into the edge between the bar's side and the foot's torus, which is not asked: an End at a smooth vertex. Refused `trace_stalled` (sampled) at every size.
+
+**Cause.** The ball rolls off the top onto the torus before the End's plane, and the piece on the torus (`trace::roll_on`, row PF1002) is to end on that plane. The run on the bar's side was marched on past the plane and left the side 2.9 further on, where the boss begins. `march_piece` read that exit as a free end's (row PF953) and marched the piece on to the run's own limit, past the last section that has a ball (`rho = 22 - (2 + r)`): there it stalled.
+
+**Built**, the pin's shape (`Recovery::end_vertex`: the rollover ends both rails on the End's plane, whatever the rest of the trace did):
+- `Crossing::capped` says the end is an End at a smooth vertex (`Rims::rolls_to_end`). A kept rail that left its face past the End's plane there ends on the plane; one that left short of it is a free end's, as before.
+- `read_onto_ends` takes the rollover before such an End's cap too, where the march read the crossing itself: the foot's round as a net (the NURBS twin), refused `trace_continues_tangentially` before.
+- `both_on_end_plane`: the ball's foot on the torus leans back from its section and is up to 1.6 short of the plane at the edge's end, so the piece runs on until that rail is on the plane too.
+
+| r | truth (integral) | pin | scx |
+|---|---|---|---|
+| 1.5 | 49744.660960 | - | 49744.660958 |
+| 3.3 | 49590.123031 | 49590.123031 | within 1e-8 |
+| 4.4 | 49439.260783 | 49439.260784 | 49439.260778 |
+| 4.8 | 49373.841988 | 49373.841988 | within 1e-8 |
+| 5.6 | 49226.143596 | 49226.143596 | within 1e-8 |
+
+- Tests: scx-blend `foot_round_then_edge`; lab `boss_over_edge` front_2 and its NURBS twin (truth 16687.937316).
+- The corpus case `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain` is this bar at r 2, its foot's round a net. It was refused `trace_continues_tangentially` as the pin refuses it (row 12-02, BL16v) and takes a valid body or a refusal. It now builds V 49713.282476; the integral gives 49713.28247 and 49713.28248 at its two step counts, so they agree to about 2e-5. The neighbour `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` is refused as before.
+- Open (row PF8734): the full check finds nothing wrong with the net body but leaves two pairs undecided (`SsiRefused`, `Unresolved`), at r 1, 2 and 4.4 and in both modes; with the foot a torus it is clean.
+  1. The boss's wall and the foot, near (13.208, -15.018, 12), size 1e-5: undecided on the bar before the round too.
+  2. The foot and the round's piece on it, near (16.0935, -13.600, 10.229) at r 2, size 8.2e-6: new. They touch along their shared rail, and the spot is that rail's end on the End's plane. Sampled at 4001 stations: the piece is on the foot's tube at the rail (-6e-15 to 4e-7) and stands 1.9e-6, 1.9e-4 and 1.9e-2 off it at a thousandth, a hundredth and a tenth of its width. The ball touches the tube from outside, so no other point can meet it.
+- **The upright of a box out of a ball builds too, as a net.** Box 6 x 4 out of a ball r 10, the junction rounded 1 or 0.6, then one upright picked. The junction's round holds the mitre there, so the upright ends at a smooth vertex. As a NURBS twin it was refused, and now ends square; the analytic form is still refused, `Corner { AtSmooth }` (row PF8727). All four uprights give the same volume. The truth is an integral without the kernel.
+
+  | junction / upright | truth (integral) | proved |
+  |---|---|---|
+  | 1 / 0.25 | 4268.28973781 | 4268.289737807 |
+  | 1 / 0.3 | 4268.27292106 | 4268.272921053 |
+  | 1 / 0.5 | 4268.17512757 | 4268.175126748 |
+  | 0.6 / 0.3 | 4266.84863806 | 4266.848637755 |
+
+  Sampled is up to 1.4e-5 lower, the sampled junction's own error. 1/0.8, 1/1, 0.6/0.5 and 0.6/0.8 are refused, `ContinuesTangentially`. Test: scx-blend `an_upright_picked_after_the_junction_ends_square_on_the_net_and_is_refused_analytic`.
+- Open (row PF8734): the full check finds nothing wrong with those nets, in either mode, but leaves pairs undecided. Measured on two of the four uprights at 0.6/0.3, 1/0.3 and 1/0.5 by nearest points; no pair was seen to cross.
+  1. The junction's round on one side and the upright's round on it, which share the rail: `Unresolved`, 7.9e-6 to 1.0e-5, at the End plane's height, at all three sizes. Beyond 0.1 from the rail the gap is at least 1.3e-2, and it grows with the distance.
+  2. The junction's round on the other side and the same piece, no shared edge: `Unresolved`, 8.0e-6 to 9.6e-6, at 0.6/0.3 and 1/0.5. The least gap is 6.7e-3 and 1.6e-2.
+  3. At 1/0.5 only, the box side's net and the other side's junction round, which share an edge: `Procedural { operand: 1 }`. The procedural face is the junction's round, there before the upright; its net's own accuracy is not within the gap the check allows. The pair was decided before the upright was rounded. Why the new trim changes that is not traced. The gap grows from the edge: 1.1e-2 between 0.01 and 0.1 off it, 0.10 beyond.
+- Debt: a body refused before and built now owes `TangentContact` where the ball's touch at that smooth end stands on a net and is not proved, in both modes. A blend built before does not owe it from here. Retries: none. Solidcore bugs: none.
+- perf: eight more sections for each piece rolled on to such an End, and one for each step on where its rail stands short; not measured.

@@ -1372,6 +1372,14 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
         5,
         29_812.247_815,
     ),
+    // the pin refuses it, as its edge runs on into one not asked. Not compared with Prove: an
+    // integral without a kernel (docs/research/88, "PF8645 as built"), 49713.28247 and
+    // 49713.28248 at its two step counts. Both modes owe the touch beside the net (PF8734)
+    (
+        "1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain",
+        3,
+        49_713.282_476,
+    ),
 ];
 
 /// Named open sheets whose area is compared with the one recorded under Prove, in the place of the

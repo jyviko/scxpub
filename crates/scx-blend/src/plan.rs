@@ -792,6 +792,7 @@ fn roll_on(
         to,
         swing,
         beyond: None,
+        capped: false,
         cut: None,
         owed: l.owed_along(),
     };
@@ -1275,6 +1276,7 @@ fn onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
+            capped: rims.rolls_to_end(run.sole(), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
         };
@@ -1296,12 +1298,21 @@ fn onto_ends(
     })
 }
 
+/// Whether face `f` lies on a net.
+fn on_net(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+}
+
 /// Row `PF1157`: the smooth crossings the march read itself on run `k` of `t` part way along
 /// its link, at an end of the run no other link meets (the chain ends there), each with its
 /// piece rolled on over the seam to the run's end ([`Toward::End`]): the same roll-on as
 /// [`onto_ends`]' for a rail whose crossing the march left unread (the pin's recovery after
 /// the trace, `Recovery::segments`, does not ask which). The pieces the march does not build
-/// whole are left to [`roll_on`] as before.
+/// whole are left to [`roll_on`] as before. Row `PF8645`: so does the crossing of a seam at the
+/// end's vertex before the cap of an End at a smooth vertex ([`before_cap`]), where the march
+/// read it (the rolled-onto face a net). `touch_owed` is set where such a piece, refused
+/// before, lies on a net ([`Plan::touch_owed`]).
 #[allow(clippy::too_many_arguments)]
 fn read_onto_ends(
     body: &Brep,
@@ -1312,6 +1323,7 @@ fn read_onto_ends(
     (tol, scale): (f64, f64),
     bend_of: &BTreeMap<EdgeId, Bend>,
     rims: &crate::closed::Rims<'_>,
+    touch_owed: &mut bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Leave, Run)>, PlanError> {
@@ -1328,10 +1340,15 @@ fn read_onto_ends(
         for (j, other) in t.runs().iter().enumerate() {
             met |= j != k && ends(body, other.sole())?.contains(&vertex);
         }
-        if met
-            || !mid_link(body, run, vertex, l)
-            || !holds_ball(body, run, l, scale, bend_of, budget, stop)?
-        {
+        if met {
+            continue;
+        }
+        // row PF8645: the rollover before the cap of an End at a smooth vertex, where the
+        // march read the crossing itself (the foot's round a net): [`onto_ends`]' first gate
+        let to_cap = rims.rolls_to_end(run.sole(), vertex) && before_cap(body, run, vertex, l);
+        let held = mid_link(body, run, vertex, l)
+            && holds_ball(body, run, l, scale, bend_of, budget, stop)?;
+        if !to_cap && !held {
             continue;
         }
         let [a, b] = l.t();
@@ -1344,6 +1361,7 @@ fn read_onto_ends(
             to: Toward::End,
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
+            capped: rims.rolls_to_end(run.sole(), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
         };
@@ -1351,6 +1369,7 @@ fn read_onto_ends(
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
                 .map_err(|cause| PlanError::trace(ask, cause))?
         {
+            *touch_owed |= !held && on_net(body, l.onto());
             out.push((*l, piece));
         }
     }
@@ -2608,6 +2627,7 @@ fn back_on(
             to: Toward::Join,
             swing: 0.0,
             beyond: None,
+            capped: false,
             cut: None,
             owed: l.owed_along(),
         };
@@ -2706,6 +2726,7 @@ fn onto_links(
                 to: Toward::Join,
                 swing: 0.0,
                 beyond: None,
+                capped: false,
                 cut: None,
                 owed: l.owed_along(),
             };
@@ -2779,6 +2800,7 @@ fn joins_read(
                     to: Toward::Join,
                     swing: 0.0,
                     beyond: None,
+                    capped: false,
                     cut: None,
                     owed: l.owed_along(),
                 };
@@ -2835,6 +2857,11 @@ pub struct Plan {
     /// Row `PF7319`: the proof owed where a run's smooth crossings, or its stall past an End's
     /// cap, were read in `f64` ([`ends_read`]).
     ends_owed: Option<Owed>,
+    /// Row `PF8645`: whether a round, read by the march itself, rolls over onto a net before the
+    /// cap of its End at a smooth vertex, away from any mid-link crossing ([`read_onto_ends`]).
+    /// Its piece touches that net along its rail up to the End's plane, and nothing proves the
+    /// two apart beside it: the body owes that.
+    touch_owed: bool,
 }
 
 /// What a pass of one blend meets of the blend's other passes: there the two are the corner
@@ -2860,6 +2887,11 @@ impl Plan {
     /// ([`Owed::EndReads`]), where they were sampled.
     pub(crate) const fn ends_owed(&self) -> Option<Owed> {
         self.ends_owed
+    }
+
+    /// Whether a round's piece touches a net at a smooth End unproved (the field's words).
+    pub(crate) const fn touch_owed(&self) -> bool {
+        self.touch_owed
     }
 
     /// Whether a blend's end at `v` was read on `face`, a cylinder whose arc, side edge `x`,
@@ -3731,6 +3763,7 @@ fn plan_body(
     let mut retried = stood.retried;
     // what a run's end reads owe, where they were read in `f64` (row PF7319)
     let mut ends_owed = None;
+    let mut touch_owed = false;
     let analytic = stood.value;
     let bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
     for b in &bridges {
@@ -4266,7 +4299,17 @@ fn plan_body(
                         (None, None) => {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             read_onto_ends(
-                                body, ask, &t, k, &ls, at, &bend_of, &rims, budget, stop,
+                                body,
+                                ask,
+                                &t,
+                                k,
+                                &ls,
+                                at,
+                                &bend_of,
+                                &rims,
+                                &mut touch_owed,
+                                budget,
+                                stop,
                             )?
                         }
                         _ => Vec::new(),
@@ -4885,6 +4928,7 @@ fn plan_body(
         net_sampled: None,
         meets: earlier.ends.to_vec(),
         ends_owed,
+        touch_owed,
     };
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {

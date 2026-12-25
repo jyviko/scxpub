@@ -11024,6 +11024,11 @@ fn blend_metered(
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
     }
+    if plan.touch_owed() {
+        // a round's piece touches a net along its rail before a smooth End's cap, and nothing
+        // proves the two apart beside it (row PF8645)
+        cx.scratch.owe(Owed::TangentContact, None);
+    }
     // a chamfer read on the straight section where its faces' curves hold none of the sizes
     // asked is built at other sizes, named on its edge (row PF4823)
     for w in plan.straight() {
