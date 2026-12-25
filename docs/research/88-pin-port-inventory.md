@@ -164232,3 +164232,23 @@ kernels. At -5 degrees, though, both kernels were 0.028 mm3 short.
   six ruled walls now drafted, the two at its curve against curve corner still ruled. Judged by the integral
   (`t_rig.rs`, `RESULT_TRUTHS`), no longer by the pin's volume.
 - **Open.** A neighbour that is an arc, a cubic or a Bézier (the next slice), and walls that fold at the joint.
+## PF8129 as built (2026-12-25): a rim that dips through a round wall by less than the resolution crosses it twice
+
+- Input: a bar of radius 10 and a 45 degree cone on a parallel axis, whose circle in the bar's cap has radius 9.25 and passes the bar's wall by `d`.
+  Main: clean with the bar's seam on the contact. With it elsewhere, one merged vertex at 1e-10 and 1e-9; `Defect(Seeds)`, `Defect(Trace)` or a body with
+  `VertexNotManifold` from 1e-8 to 3e-7; clean from 1e-6.
+- Cause: the bar's rim dips through the cone by `d`. The intersector reads a dip under the reach as one touch at its deepest point. The faces' sections end at the two
+  crossings, `2 (2 R d)^(1/2)` apart with `R` 123 (3.1e-3 at `d` 1e-8). Lines had their two crossings back already (PF2234, PF3258, PF3434); circles did not.
+- Now (`rim_crossings.rs`): a circle edge meets a cone or a cylinder at both crossings where the closed form, in intervals, proves them farther apart than the reach, whatever the
+  seams. On a net both are proved by the curve-net solve (`net_crossings`, the line's own, with the curve's bend in its starts). Where rounding explains the dip, the touch stands.
+  Left as touches: two walls that are one touch over the lens between them (two cylinders side by side, a crescent pair); a dip that the rounding of the coordinates explains (630 m
+  out, at contact); a dip that closes again as the walls leave the edge (a rod's foot 1e-5 inside a cone that narrows beside it); a wall that ends on its rim in the edge's plane with
+  the two walls on opposite sides of it (a boss over a frustum's rim). A cone held as a net that ends on its rim there is left as main reads it: not covered (row PF8914).
+- The proof is of the places handed back: each, at the edge's own parameter, within half the reach of its enclosed root, and the two farther apart than the reach. An edge
+  whose parameters are too coarse for that (2^33 turns on) keeps its touch. `parts`, from the normals at the crossings, chooses between two readings and proves nothing.
+- Changed answers: `d` of 1e-10 and 1e-9 have two crossings with every seam, not one vertex with some. With both seams on the contact the body is as before and carries the
+  `FeatureRemoved` warning the cone's seam alone already gave.
+- Checked: `d` 1e-12 to 1e-4, nine seam placements, both orders, subtraction and both parts of a split: Full clean, volumes within 1e-9 mm3 of an integral. 1 m and 100 m out, turned:
+  clean. As nets (bar, cone, both): clean from 1e-10; at 1e-12 some placements keep the touch.
+- Pin d917cbe37f, run: one vertex up to 3e-7, two crossings from 1e-6, right with the cone's seam off the contact; with it there, docs/12 `cone-seam-on-a-rim-contact`.
+- Not covered: a leaning bar, a circle against a sphere or torus. No pin function was ported. sampled: none. retries: none.

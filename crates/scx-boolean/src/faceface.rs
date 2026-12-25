@@ -12543,11 +12543,29 @@ pub(crate) fn net_line_crossings(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<LineDip>, scx_surface::SurfaceError> {
+    let step = (l.direction(), Vec3::ZERO);
+    net_crossings(&Curve::Line(*l), step, interval, s, t0, reach, budget, stop)
+}
+
+/// [`net_line_crossings`] of any `curve`, whose first and second derivatives at `t0` are `step`:
+/// the curve's own bend off the tangent plane is counted in the starts (PF8129, a circle).
+// perf: as [`net_line_crossings`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn net_crossings(
+    curve: &Curve,
+    (d, turn): (Vec3, Vec3),
+    interval: Extent1d,
+    s: &Surface,
+    t0: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<LineDip>, scx_surface::SurfaceError> {
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };
     let above = [Approach::Above; 2];
-    let p0 = l.point(t0);
+    let p0 = curve.point(t0);
     let uv0 = s.invert(p0, None, None, budget, stop)?.into_foot().at;
     let Some(n) = s
         .normal(uv0, above)
@@ -12559,7 +12577,6 @@ pub(crate) fn net_line_crossings(
     let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
         return Ok(None);
     };
-    let d = l.direction();
     let (d0, dn) = ((p0 - s.point(uv0)).dot(n), d.dot(n));
     let flat = d - n * dn;
     let Some(bend) = s.normal_curvature(uv0, above, flat) else {
@@ -12567,7 +12584,7 @@ pub(crate) fn net_line_crossings(
     };
     // Height of the net off its tangent plane a tangential step `x` away, k |x|^2 / 2, met by
     // the line's d0 + dn tau: a tau^2 - dn tau - d0 = 0.
-    let a = 0.5 * bend.along * flat.dot(flat);
+    let a = 0.5 * bend.along * flat.dot(flat) - 0.5 * turn.dot(n);
     let disc = dn * dn + 4.0 * a * d0;
     // NaN or not positive: no two real roots
     if a == 0.0 || disc.is_nan() || disc <= 0.0 {
@@ -12578,10 +12595,9 @@ pub(crate) fn net_line_crossings(
     let (fa, fb) = (su.dot(flat), sv.dot(flat));
     let (w1, w2) = ((g * fa - f * fb) / det, (e * fb - f * fa) / det);
     let root = disc.sqrt();
-    let curve = Curve::Line(*l);
     let solve = |tau: f64| {
         let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
-        scx_surface::net_root(&curve, net, t0 + tau, uv)
+        scx_surface::net_root(curve, net, t0 + tau, uv)
     };
     let taus = [(dn - root) / (2.0 * a), (dn + root) / (2.0 * a)];
     let [Some(x), Some(y)] = taus.map(solve) else {
@@ -12593,7 +12609,7 @@ pub(crate) fn net_line_crossings(
         [y, x]
     };
     let mut on_net = |x: &scx_surface::NetRoot| crossing_on_net(x, s, reach, budget, stop);
-    let (crossing, inside, beyond) = match [x, y].map(|r| r.over(&curve, interval)) {
+    let (crossing, inside, beyond) = match [x, y].map(|r| r.over(curve, interval)) {
         [Some(a), Some(b)] => {
             let apart = a.point.distance(b.point) - a.bound - b.bound;
             if !(a.t < b.t && apart > reach) {
@@ -12619,7 +12635,7 @@ pub(crate) fn net_line_crossings(
         // `over` also answers none where the root's own point is not finite: past neither end.
         return Ok(None);
     };
-    let at = l.point(end);
+    let at = curve.point(end);
     let apart = crossing.point.distance(at) - crossing.bound;
     if !(apart > reach && on_net(&inside)? == Some(true)) {
         return Ok(None);
