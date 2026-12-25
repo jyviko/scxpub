@@ -9086,7 +9086,9 @@ fn to_meeting([(m, a), (n, b)]: [(Vec3, f64); 2]) -> Meeting {
     let sine = m.cross(n).length();
     // the point of span(m, n) at `a` along m and `b` along n
     let apart = (n * a - m * b).length() / sine;
-    if sine <= MEET_SINE {
+    if !(sine.is_finite() && a.is_finite() && b.is_finite()) {
+        Meeting::Unread
+    } else if sine <= MEET_SINE {
         Meeting::Parallel
     } else if apart.is_finite() {
         Meeting::Apart(apart)
@@ -14010,8 +14012,9 @@ impl<'a> Tracer<'a> {
     /// traced point within the tolerance of the last (`FilletSolver::c2_clean_ends`). The
     /// station is `back`'s, where a closing piece was certified and only its rails' faces left
     /// to the march, else the last one whose piece is as long as the resolution. The piece is
-    /// certified and every rail still open proved on its face along it, its cells cut to
-    /// [`BACK_DEPTH`]. With `clean`, no station is taken that ends a span
+    /// certified and every rail still open held to its face along it, its cells cut to
+    /// [`BACK_DEPTH`]: a cell may pass on its two ends and its middle within the edge's accuracy,
+    /// which is sampled (`Owed::ChamferAlong`) and no certificate of the trim between them. With `clean`, no station is taken that ends a span
     /// [`Self::span_short`] drops (row PF2141). The leg as it was (`Err`) where neither is,
     /// where a rail left its face past the station, or where no span of the leg is left.
     fn close_from_back(
@@ -19170,6 +19173,11 @@ mod tests {
         // no number read as a distance, nor passed over by a maximum
         for bad in [f64::NAN, f64::INFINITY] {
             assert_eq!(to_meeting([(m, bad), (n, 0.0)]), Meeting::Unread);
+            assert_eq!(
+                to_meeting([(m, bad), (m, 0.0)]),
+                Meeting::Unread,
+                "parallel"
+            );
             assert_eq!(to_meeting([(m * bad, 0.0), (n, 0.0)]), Meeting::Unread);
         }
     }

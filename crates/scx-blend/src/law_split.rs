@@ -42,7 +42,7 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -744,8 +744,8 @@ fn left_out(
             return a == b;
         }
         let q = curve.enclose_over(a, b);
-        let w = |i: Ivl| i.hi - i.lo;
-        fmath::hypot(fmath::hypot(w(q.x), w(q.y)), w(q.z)) <= within
+        let w = |i: Ivl| (Ivl::from(i.hi) - Ivl::from(i.lo)).hi;
+        norm3_upper([w(q.x), w(q.y), w(q.z)]) <= within
     };
     // a rail's stretch left out at its low end, or at its high one
     let tail = |rail: &Rail<'_>, [lo, hi]: [f64; 2], low: bool| {

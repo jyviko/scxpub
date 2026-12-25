@@ -134,13 +134,6 @@ pub(crate) fn whole_edge(
         }
         if let Some((fits, first)) = least {
             let (edge, face) = if first { (ea, a.wall) } else { (eb, b.wall) };
-            // this refusal names a ball's radius, read back as a chamfer's distance by the caller
-            let per = if ask.size.held_law(ask.section) {
-                None
-            } else {
-                crate::insert::chamfer_distance_per_radius(body, asks, edge, budget, cx.stop)?
-            };
-            let fits = per.map_or(fits, |per| fits / per);
             return Ok(Some(InsertError::Geom {
                 chain,
                 cause: GeomError::PassesOverEndFace { edge, face, fits },

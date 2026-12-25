@@ -19,9 +19,10 @@
 //!
 //! A fill's two ends can come together: on a short arc the lines of the two sides meet outside it,
 //! and a rail as far out as that point has nothing left between its ends ([`ends_cross`]). The arc
-//! left between them changes one way only as the rail's circle grows: the rate at `q` is the sum of
-//! two terms `r c / sqrt(q^2 - r^2 c^2)`, `c` the two cosines, and its sign is that of `c + c'`
-//! whatever `q` is. So past the size at which it is used up no larger one leaves any.
+//! left between them changes one way only as the rail's circle grows: the rate of its angle
+//! by `log q` is the sum of two terms `-r c / sqrt(q^2 - r^2 c^2)`, `c` each side's `cos x`, the sign
+//! turned for a side with `x` not positive. With the signs in the coefficients the sum keeps
+//! one sign whatever `q` is. So past the size at which it is used up no larger one leaves any.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;

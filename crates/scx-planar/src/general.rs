@@ -1868,7 +1868,8 @@ fn cut_corner_ahead(slots: &[Slot], (a, s0): (usize, f64), (c, s1): (usize, f64)
 pub struct MovedCrossing {
     /// A lower bound of the sine of the angle between the two.
     pub sine: f64,
-    /// A lower bound of the length of the curve's derivative by its parameter over `[0, 1]`.
+    /// A lower bound of the length of the curve's derivative over the range asked alone, by the
+    /// parameter that runs over that range from 0 to 1.
     pub speed: f64,
 }
 

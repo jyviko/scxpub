@@ -111,6 +111,9 @@ fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
 /// `uv` on `s` moved to `line`'s side of the cut: where `s` closes along `line`'s axis (0 for u,
 /// 1 for v) and `uv` is at the other end of its domain than `line`'s value, by the whole length
 /// between them. The two are one point of `s` in space; a face beside the cut holds only its own.
+/// This picks the nearest copy for a seed, no more: a closed net that records no period need not
+/// read the same a little past the cut and a little inside its other end, so what is solved from the
+/// seed is still held to its place.
 pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
     let (axis, value) = line;
     let mut at = [uv.x, uv.y];

@@ -8186,7 +8186,7 @@ fn with_fit(cause: GeomError, fits: f64) -> GeomError {
 /// [`crate::size`]), which names a radius fit in the chamfer's distance, as
 /// [`edge_fit`] reads a fit back through the chamfer. `None` for any other ask, and in a cusp,
 /// where the chamfer is measured along its faces (row PF5657) and rolls no ball.
-pub(crate) fn chamfer_distance_per_radius(
+fn chamfer_distance_per_radius(
     body: &Brep,
     asks: &[BlendAsk],
     edge: EdgeId,

@@ -411,7 +411,8 @@ fn left_over(k: &Surface, p: Point3, plane: &Plane, reach: f64) -> Option<f64> {
 }
 
 /// The least and the greatest weight a rational curve is read by here: the products its evaluation
-/// takes of them with its basis functions and its coordinates keep their digits.
+/// takes of them with its basis functions and its coordinates keep their digits. A cautious gate on
+/// what is read at all, no error bound.
 const WEIGHTS: [f64; 2] = [1e-200, 1e200];
 
 /// The most the curve `q` is off the plane `p` anywhere, with the rounding of its coordinates: by a

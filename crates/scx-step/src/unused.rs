@@ -22,7 +22,8 @@
 //! is a part's file, or the managed document that gave it, in
 //! [`Part::external_files`](crate::Part).
 //!
-//! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
+//! **A record is counted once, as the outermost thing it belongs to** among those counted here, of
+//! whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
 //! three annotations and three curve sets ([`Kinds::held`]).
 //!

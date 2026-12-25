@@ -298,7 +298,14 @@ fn a_blend_runs_on_to_a_wall_as_far_as_the_wall_goes() {
         is_the_fill(kind, Foot(120.0, r, 0.99 * r, [0.0, 90.0]));
         for d in [1.01 * r, 2.0 * r, 4.0 * r] {
             let got = added(kind, Foot(120.0, r, d, [0.0, 90.0]));
-            assert!(matches!(got, Err(InsertError::Geom { .. })), "{d}: {got:?}");
+            let Err(InsertError::Geom {
+                cause: GeomError::PastSideEdge { fits, .. },
+                ..
+            }) = got
+            else {
+                panic!("{d}: {got:?}")
+            };
+            assert!(fits <= r && fits > 0.99 * r, "{d}: {fits}, not {r}");
         }
     }
 }
