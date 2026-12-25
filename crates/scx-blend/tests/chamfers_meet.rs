@@ -296,12 +296,11 @@ fn an_end_picked_too_is_cut_as_well() {
 /// it, `o^2 / (2 (1 + s))`, once.
 #[test]
 fn edges_that_are_not_parallel_meet_in_a_sloping_ridge() {
-    let f = frame([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let plan = [[0.0, 0.0], [WIDE, 0.0], [WIDE, 8.0], [0.0, 10.0]];
-    let b = extrude_in(&f, polygon(&plan), Vec::new(), 0.0, 20.0);
+    let b = narrowing();
     let s = 1.04_f64.sqrt();
     let mut wrong = Wrong::default();
-    for d in [4.2, 4.9, 5.0, 5.5, 7.0] {
+    // the bands first touch, at the narrow end, at 8 / (1 + s) = 3.960781
+    for d in [3.96, 3.9615, 3.98, 4.2, 4.9, 5.0, 5.5, 7.0] {
         let over = |x: f64| (d * (1.0 + s) - (10.0 - 0.2 * x)).max(0.0);
         // the integral over the length of a square whose side grows by 0.2 each mm
         let twice =
@@ -310,6 +309,55 @@ fn edges_that_are_not_parallel_meet_in_a_sloping_ridge() {
         let faces = if over(0.0) > 0.0 { 7 } else { 8 };
         let picks = [([5.0, 0.0, 0.0], d), ([5.0, 9.0, 0.0], d)];
         wrong.close(&format!("{d}"), ridge(&b, &picks, faces), want);
+        let back = [picks[1], picks[0]];
+        wrong.close(&format!("{d}, back"), ridge(&b, &back, faces), want);
+    }
+    wrong.done();
+}
+
+/// The block 10 long and 20 high whose flat top is 10 wide at `x` 0 and 8 at `x` 10.
+fn narrowing() -> Brep {
+    let f = frame([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let plan = [[0.0, 0.0], [WIDE, 0.0], [WIDE, 8.0], [0.0, 10.0]];
+    extrude_in(&f, polygon(&plan), Vec::new(), 0.0, 20.0)
+}
+
+/// On [`narrowing`], 4 on the slanted edge: the straight edge's chamfer reaches the foot of the 4 at 12
+/// at the narrow end and at 14 at the wide one. From 12 on the 4 is lost at one end, and the two are
+/// refused naming 12, though a part of the 4 would be left at the wide end up to 14.
+#[test]
+fn a_chamfer_lost_at_one_end_is_refused_naming_that_size() {
+    let b = narrowing();
+    let s = 1.04_f64.sqrt();
+    let (p, q) = ([5.0, 0.0, 0.0], [5.0, 9.0, 0.0]);
+    let mut wrong = Wrong::default();
+    for swap in [false, true] {
+        let picks = |d: f64| {
+            if swap {
+                [(q, 4.0), (p, d)]
+            } else {
+                [(p, d), (q, 4.0)]
+            }
+        };
+        // across the width `w` nothing is left down to the ridge, `t` deep; from there the two
+        // chamfers narrow evenly to `d - 4` at 4, then the larger alone to nothing at `d`
+        let d = 11.99;
+        let area = |x: f64| {
+            let w = 10.0 - 0.2 * x;
+            let t = (d + 4.0 * s - w) / (1.0 + s);
+            w * t + 0.5 * (w + d - 4.0) * (4.0 - t) + 0.5 * (d - 4.0) * (d - 4.0)
+        };
+        let want = WIDE / 6.0 * (area(0.0) + 4.0 * area(5.0) + area(WIDE));
+        wrong.close("just inside", ridge(&b, &picks(d), 7), want);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for d in [12.01, 13.0, 14.01] {
+                match cut_off(&b, &picks(d), ChamfersMeet::Ridge, proofs) {
+                    Ok(o) => wrong.0.push(format!("{d}: built, {}", vol(&b) - vol(&o))),
+                    Err(InsertError::TooLarge { fits, .. }) if (11.99..=12.0).contains(&fits) => {}
+                    Err(e) => wrong.0.push(format!("{d}: {e}")),
+                }
+            }
+        }
     }
     wrong.done();
 }

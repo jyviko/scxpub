@@ -254,8 +254,9 @@ pub enum ChamferCorner {
 #[non_exhaustive]
 pub enum ChamfersMeet {
     /// Each chamfer stands as asked and the two meet in a ridge, at every size and every lean of
-    /// the faces beside the flat (solidcore's body). A chamfer so large that it takes the other's
-    /// plane whole is refused as too large, naming the most it may be.
+    /// the faces beside the flat (solidcore's body). A chamfer so large that it leaves
+    /// nothing of the other at one end is refused as too large, naming that size, though between
+    /// edges that are not parallel some of the other would be left at its far end.
     #[default]
     Ridge,
     /// One plane in place of the flat and both its edges, set back the size asked from the flat's

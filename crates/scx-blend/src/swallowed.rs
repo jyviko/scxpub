@@ -108,7 +108,7 @@ fn taken_whole(body: &Brep, picks: &[EdgeId], faces: [FaceId; 2], ends: [VertexI
 /// # Errors
 ///
 /// [`InsertError`] where the budget runs out or the call is stopped, and [`InsertError::TooLarge`]
-/// where one chamfer beside a strip leaves nothing of the other ([`ridges`]).
+/// where one chamfer beside a strip leaves nothing of the other at one end ([`ridges`]).
 pub(crate) fn plan(
     body: &Brep,
     kind: Kind,
@@ -146,7 +146,7 @@ pub(crate) fn plan(
     // (10 wide, 5.5), where the blend tied the two; solidcore 456 M between walls leaning out 20
     let alone_each = kind == Kind::Chamfer && meet.is_ridge();
     let strips = if alone_each {
-        ridges(body, &wedges, &plans, tolerance)?
+        ridges(body, &wedges, &plans, size, tolerance)?
     } else {
         strips(&wedges, &plans, tolerance)
     };
@@ -347,16 +347,19 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
 /// The strips two chamfers share whose bands on them overlap or just meet, with the picks'
 /// places, each chamfer to stand alone (row `PF8849`, Brett D159; the pin's `plan_past_swallowed_edges` for chamfers):
 /// the picks side by side, facing each other across the strip, parallel or not, whatever the faces
-/// past it do and whatever the two sizes are.
+/// past it do and whatever the two sizes are. The bands are read on the strip as it is bounded
+/// ([`bands_meet`]), so the picks' order does not matter.
 ///
 /// # Errors
 ///
 /// [`InsertError::TooLarge`] where one chamfer takes the other's contact line on the face past the
-/// strip: nothing of that pick would be left, and the two make no ridge.
+/// strip at one end or along it ([`Bevel::most`]): there nothing of that pick would be left, and the
+/// two make no ridge.
 fn ridges(
     body: &Brep,
     wedges: &[Wedge],
     plans: &[RunOut],
+    size: f64,
     tolerance: f64,
 ) -> Result<Vec<(usize, usize, FaceId)>, InsertError> {
     let mut out = Vec::new();
@@ -368,28 +371,28 @@ fn ridges(
             let Some(&face) = a.faces.iter().find(|f| c.faces.contains(f)) else {
                 continue;
             };
-            let (Some(near), Some(far)) = (Bevel::of(a, face, pa), Bevel::of(c, face, pc)) else {
+            let (Some(one), Some(other)) = (Bevel::of(a, face, pa), Bevel::of(c, face, pc)) else {
                 continue;
             };
-            let along = [c.start, c.end].map(|p| (p - a.start).dot(a.along));
-            let beside = along[0].max(along[1]).min((a.end - a.start).length())
-                - along[0].min(along[1]).max(0.0);
-            // how far the far pick's contact line on the strip lies inside the near one's band, at
-            // either end: straight between them
-            let inside =
-                |p: Point3| near.size - (p + far.strip * far.size - a.start).dot(near.strip);
-            if beside <= tolerance
-                || near.strip.dot(far.strip) >= 0.0
-                || [c.start, c.end].into_iter().all(|p| inside(p) < -tolerance)
+            if one.strip.dot(other.strip) >= 0.0
+                || beside(a, c).max(beside(c, a)) <= tolerance
+                || !bands_meet(body, face, [(a, one), (c, other)], tolerance)
             {
                 continue;
             }
-            for (one, other) in [((a, near), (c, far)), ((c, far), (a, near))] {
-                if let Some(fits) = one.1.most(one.0, other, tolerance)
-                    && one.1.size >= fits - tolerance
-                {
-                    // open: at the bound the other chamfer is a line
-                    let edge = one.0.edge;
+            for (near, far) in [((a, one), (c, other)), ((c, other), (a, one))] {
+                let least = near.1.most(body, near.0, far, [None; 2], tolerance);
+                if least.is_none_or(|fits| near.1.size < fits - tolerance) {
+                    continue;
+                }
+                // the chamfer stops at an unpicked span of its line: only as far as it runs
+                let stops = stops_of(body, wedges, plans, near.0, size, tolerance);
+                let Some(fits) = near.1.most(body, near.0, far, stops, tolerance) else {
+                    continue;
+                };
+                if near.1.size >= fits - tolerance {
+                    // open: at the bound the other chamfer is a line, or ends in a point
+                    let edge = near.0.edge;
                     let accuracy = body
                         .edge(edge)
                         .map_or(tolerance, |e| crate::chain::accuracy(body, e));
@@ -402,6 +405,114 @@ fn ridges(
         }
     }
     Ok(out)
+}
+
+/// How much of the pick `w` the pick `o` lies beside, along `w`.
+fn beside(w: &Wedge, o: &Wedge) -> f64 {
+    let along = [o.start, o.end].map(|p| (p - w.start).dot(w.along));
+    along[0].max(along[1]).min((w.end - w.start).length()) - along[0].min(along[1]).max(0.0)
+}
+
+/// Where along `w`'s line, from its start, its chamfer stops short of unpicked spans of that line
+/// ([`bound_run`]); `None` on a side it runs on.
+fn stops_of(
+    body: &Brep,
+    wedges: &[Wedge],
+    plans: &[RunOut],
+    w: &Wedge,
+    size: f64,
+    tolerance: f64,
+) -> [Option<f64>; 2] {
+    let Some(p) = plans.iter().find(|p| p.edge == w.edge) else {
+        return [None; 2];
+    };
+    let group: Vec<Wedge> = wedges
+        .iter()
+        .zip(plans)
+        .filter(|(o, q)| {
+            let apart = line_distance(w.start, w.along, o.start, o.along);
+            one_prism([w, o], [p.reach, q.reach], apart, tolerance)
+        })
+        .map(|(o, _)| *o)
+        .collect();
+    let mut p = *p;
+    p.run_on(size, tolerance);
+    bound_run(body, &group, w, &mut p);
+    p.stops.map(|s| s.map(|s| s.end))
+}
+
+/// Whether the bands of two chamfers on `strip` overlap or just meet on the strip itself: a point of
+/// it within both sizes of their edges. Two bands that face each other and share a point of the strip
+/// share one of its boundary, so each of its edges is read, holes' too: a straight one exactly, any
+/// other by boxes over its spans. A box can say yes to bands a little apart, which costs only the
+/// blend's shorter way: chamfers that do not meet, each cut alone, are the same body.
+fn bands_meet(body: &Brep, strip: FaceId, two: [(&Wedge, Bevel); 2], tolerance: f64) -> bool {
+    const SPANS: u32 = 16;
+    let Some(face) = body.face(strip) else {
+        return false;
+    };
+    face.uses().any(|u| {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return false;
+        };
+        if crate::flat::line_of(curve, *interval, tolerance).is_some() {
+            let ends = [edge.start().point(), edge.end().point()];
+            // the part of the edge, 0 to 1, each of the two bands holds
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for (w, b) in two {
+                let [from, to] = ends.map(|p| (p - w.start).dot(b.strip));
+                for (s, t) in [(from, to), (b.size - from, b.size - to)] {
+                    let (s, t) = (s + tolerance, t + tolerance);
+                    if s < 0.0 && t < 0.0 {
+                        return false;
+                    }
+                    if s < 0.0 {
+                        lo = lo.max(s / (s - t));
+                    } else if t < 0.0 {
+                        hi = hi.min(s / (s - t));
+                    }
+                }
+            }
+            return lo <= hi;
+        }
+        let at = |k: u32| {
+            let part = f64::from(k) / f64::from(SPANS);
+            interval.min() + (interval.max() - interval.min()) * part
+        };
+        (0..SPANS).any(|k| {
+            let p = curve.enclose_over(at(k), at(k + 1));
+            two.iter().all(|(w, b)| {
+                let off = (p.x - Ivl::from(w.start.x)) * Ivl::from(b.strip.x)
+                    + (p.y - Ivl::from(w.start.y)) * Ivl::from(b.strip.y)
+                    + (p.z - Ivl::from(w.start.z)) * Ivl::from(b.strip.z);
+                // a box that is no number holds anything
+                !(off.lo > b.size + tolerance || off.hi < -tolerance)
+            })
+        })
+    })
+}
+
+/// How the end at `v` of the contact line of `w`'s chamfer on the face past the strip moves as the
+/// chamfer grows, a unit of it: along the edge of the face there where that edge is straight and
+/// reaches `size` into the face, else square to `w` (`into`).
+fn end_moves(body: &Brep, w: &Wedge, v: VertexId, b: Bevel, tolerance: f64) -> Vec3 {
+    let along = |e: scx_brep::Edge<'_>| -> Option<Vec3> {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        if e.id() == w.edge || !e.ends().contains(&v) || !e.fins().any(|f| f.face == b.past) {
+            return None;
+        }
+        crate::flat::line_of(curve, *interval, tolerance)?;
+        let whole = e.end().point() - e.start().point();
+        let whole = if e.start().id() == v { whole } else { -whole };
+        let deep = whole.dot(b.beyond);
+        (deep >= b.size && deep > 0.0).then(|| whole * (1.0 / deep))
+    };
+    body.vertex(v)
+        .and_then(|v| v.edges().find_map(along))
+        .unwrap_or(b.beyond)
 }
 
 /// Whether the foot of a wall standing on a face of `w` can come into the band of the chamfer `d`
@@ -447,6 +558,8 @@ fn foot_in_band(
 struct Bevel {
     strip: Vec3,
     beyond: Vec3,
+    /// That other face.
+    past: FaceId,
     size: f64,
 }
 
@@ -457,22 +570,46 @@ impl Bevel {
         Some(Self {
             strip: *w.into.get(s)?,
             beyond: *w.into.get(1 - s)?,
+            past: *w.faces.get(1 - s)?,
             size: p.reach,
         })
     }
 
-    /// The size of this chamfer, of the edge of `w`, at which its plane reaches the contact line of
-    /// the chamfer `far` of `o` on the face past the strip, at its nearer end. Two chamfers of one
-    /// size grow together; else `far` stays as it is. `None` where no size does.
-    fn most(self, w: &Wedge, (o, far): (&Wedge, Self), tolerance: f64) -> Option<f64> {
+    /// The size of this chamfer, of the edge of `w`, at which its plane first reaches the contact
+    /// line of the chamfer `far` of `o` on the face past the strip: at one end of that line where the
+    /// two edges are not parallel, along the whole of it where they are. Two chamfers of one size
+    /// grow together; else `far` stays as it is. Only the part of the line within `stops` along `w`
+    /// counts, where this chamfer stops. `None` where no size does.
+    fn most(
+        self,
+        body: &Brep,
+        w: &Wedge,
+        (o, far): (&Wedge, Self),
+        stops: [Option<f64>; 2],
+        tolerance: f64,
+    ) -> Option<f64> {
         // the plane holds the edge's direction and lies as far along both faces, so it is square
         // to the two directions' sum, `n`, at `size (strip . n)` from the edge
         let n = self.strip + self.beyond;
         let per = self.strip.dot(n);
-        let gain = far.beyond.dot(n);
         let together = (self.size - far.size).abs() <= tolerance;
-        let reach = |p: Point3| {
-            let across = (p - w.start).dot(n);
+        let [mut from, mut to] = [(o.vertices[0], o.start), (o.vertices[1], o.end)]
+            .map(|(v, p)| (p, end_moves(body, o, v, far, tolerance)));
+        // the line cut back to the stops: its points lie evenly between its ends
+        let place = |(p, g): (Point3, Vec3)| (p + g * far.size - w.start).dot(w.along);
+        for (stop, side) in stops.into_iter().zip([1.0, -1.0]) {
+            let Some(stop) = stop else { continue };
+            let past = [from, to].map(|e| side * (stop - place(e)));
+            let cut = |t: f64| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            match past.map(|p| p > 0.0) {
+                [true, true] => return None,
+                [true, false] => from = cut(past[0] / (past[0] - past[1])),
+                [false, true] => to = cut(past[0] / (past[0] - past[1])),
+                [false, false] => {}
+            }
+        }
+        let reach = |(p, moves): (Point3, Vec3)| {
+            let (across, gain) = ((p - w.start).dot(n), moves.dot(n));
             let fits = if together {
                 across / (per - gain)
             } else {
@@ -480,8 +617,7 @@ impl Bevel {
             };
             (fits.is_finite() && fits > 0.0).then_some(fits)
         };
-        let ends = [reach(o.start), reach(o.end)];
-        ends.into_iter().flatten().reduce(f64::min)
+        [from, to].into_iter().filter_map(reach).reduce(f64::min)
     }
 }
 
@@ -778,4 +914,68 @@ pub(crate) fn warnings(plans: &[RunOut], gone: &[(FaceId, Removed)]) -> Vec<Warn
         })
     });
     removed.chain(larger).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// The block 10 x 10 x 20 under `z` 0, its far side cut so that the top narrows to 8 at `x` 10.
+    fn narrowing() -> Brep {
+        let doc = Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let (up, mm) = (Vec3::new(0.0, 0.0, 1.0), Length::from_mm);
+        let f = Frame::new(Point3::new(0.0, 0.0, -20.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let block = scx_make::block(&f, [mm(10.0), mm(10.0), mm(20.0)], &mut plain.cx(&doc));
+        let slope = Vec3::new(10.0, -2.0, 0.0);
+        let back = Point3::new(-10.0, 12.0, -30.0);
+        let f = Frame::new(back, up, slope * (1.0 / slope.length())).unwrap();
+        let off = scx_make::block(&f, [mm(40.0), mm(20.0), mm(40.0)], &mut plain.cx(&doc));
+        let less = scx_boolean::BooleanOp::Subtract;
+        let (block, off) = (block.unwrap().body, off.unwrap().body);
+        scx_boolean::boolean(&block, &off, less, &mut plain.cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// Between edges that are not parallel the two chamfers are found to meet in both pick orders, from
+    /// the size `8 / (1 + sqrt 1.04)` on, where their bands first touch at the narrow end.
+    #[test]
+    fn chamfers_that_meet_at_the_narrow_end_are_a_pair_in_both_orders() {
+        let b = narrowing();
+        let edge = |q: Point3| {
+            let mid = |e: &scx_brep::Edge<'_>| {
+                (e.start().point() + (e.end().point() - e.start().point()) * 0.5 - q).length()
+            };
+            b.edges().find(|e| mid(e) < 1e-6).unwrap().id()
+        };
+        let two = [
+            edge(Point3::new(5.0, 0.0, 0.0)),
+            edge(Point3::new(5.0, 9.0, 0.0)),
+        ];
+        let doc = Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let first = 8.0 / (1.0 + 1.04_f64.sqrt());
+        for picks in [two, [two[1], two[0]]] {
+            for (d, meets) in [(first - 1e-3, false), (first + 1e-3, true), (3.98, true)] {
+                let mut cx = plain.cx(&doc);
+                let mut budget = cx.budget();
+                let each = picks.map(|e| (e, d));
+                let made = plan(
+                    &b,
+                    Kind::Chamfer,
+                    &each,
+                    ChamfersMeet::Ridge,
+                    &mut budget,
+                    &mut cx,
+                );
+                let made = made.unwrap().map(|p| p.len());
+                assert_eq!(made, meets.then_some(2), "{picks:?} {d}");
+            }
+        }
+    }
 }

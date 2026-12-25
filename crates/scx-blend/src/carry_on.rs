@@ -212,7 +212,7 @@ struct Protected {
 /// `x × y` from the run-out's origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PickEnd {
-    end: f64,
+    pub(crate) end: f64,
     range: [f64; 2],
 }
 
