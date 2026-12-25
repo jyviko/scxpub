@@ -915,7 +915,12 @@ pub(crate) fn cornered(
         }
         geom::Surface::Offset {
             basis, distance, ..
-        } => offset(basis, *distance, rec, reach),
+        } => {
+            // Along the basis's normal, which a trim beneath may have turned.
+            let (basis, turned) = untrimmed(basis);
+            let distance = if turned { -distance } else { *distance };
+            offset(basis, distance, rec, reach)
+        }
         // The horn torus: the outer part of a degenerate torus whose radii are equal, the
         // surface the writer gives a horn torus.
         geom::Surface::DegenerateTorus {
@@ -1038,12 +1043,14 @@ fn spindle(part: &SpindlePart) -> Result<Surface, NotMade> {
 }
 
 /// Whether making `s` needs a box holding its face ([`cornered`]'s `reach`): a swept surface,
-/// or a replica or an offset of one. Only then does the build enclose the face's edges.
+/// or a replica, an offset or a trim of one. Only then does the build enclose the face's edges.
 pub(crate) fn reaches(s: &geom::Surface) -> bool {
     match s {
         geom::Surface::Revolution { .. } | geom::Surface::Extrusion { .. } => true,
         geom::Surface::Replica { parent, .. } => reaches(parent),
-        geom::Surface::Offset { basis, .. } => reaches(basis),
+        geom::Surface::Offset { basis, .. } | geom::Surface::RectangularTrimmed { basis, .. } => {
+            reaches(basis)
+        }
         _ => false,
     }
 }
@@ -1051,8 +1058,9 @@ pub(crate) fn reaches(s: &geom::Surface) -> bool {
 /// The surface under any `RECTANGULAR_TRIMMED_SURFACE`s around `s` (PF1476; the pin's
 /// `map_surface_in` reads the basis: a face's loops are its trim), and whether its normal is
 /// the basis's turned: each trim whose `usense` and `vsense` differ runs one parameter against
-/// the basis's, so its normal `S_u x S_v` is the basis's reversed (ISO 10303-42 4.4.39). The
-/// pin reads the basis and ignores the senses.
+/// the basis's, so its normal `S_u x S_v` is the basis's reversed (ISO 10303-42 4.4.39). An
+/// offset has its basis's normal and a replica its parent's image, so a trim beneath either
+/// turns it as well.
 pub(crate) fn untrimmed(mut s: &geom::Surface) -> (&geom::Surface, bool) {
     let mut turned = false;
     while let geom::Surface::RectangularTrimmed {
@@ -1065,7 +1073,12 @@ pub(crate) fn untrimmed(mut s: &geom::Surface) -> (&geom::Surface, bool) {
         turned ^= u_sense != v_sense;
         s = basis;
     }
-    (s, turned)
+    let beneath = match s {
+        geom::Surface::Offset { basis, .. } => untrimmed(basis).1,
+        geom::Surface::Replica { parent, .. } => untrimmed(parent).1,
+        _ => false,
+    };
+    (s, turned ^ beneath)
 }
 
 /// Where a face on `s`, its corners `corners`, is on a `SURFACE_OF_REVOLUTION` of a whole

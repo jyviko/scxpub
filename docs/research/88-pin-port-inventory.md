@@ -163370,3 +163370,30 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   as at 0.2 before (PF8633).
 - slow-downs: one section more on a curved edge that bends most between its ends.
 - Tests: scx-blend `narrow_corner_loft::a_small_round_on_a_seam_that_bends_between_its_ends_builds`.
+
+## PF8618 as built (2026-12-25): the STEP ledger's rows, and the faults they showed (PR #479, scx#418 step 4)
+
+- **Two rims wound alike.** A wall between two rims the file winds the same way round was read on a cone alone. One rim is now turned on a
+  cylinder, a sphere's zone, a revolution and a spline too (`Assembler::turn_band_rim`, the pin's `band_rims`, #36157), with `Note::RimTurned`.
+  Only where nothing else winds round the face and the two rims are apart (`Assembler::rims_in_order`): by their heights along the axis, the
+  way `v` runs, on a cylinder, a cone and a sphere; by `Curve::proved_apart` over every pair of edges (at most 10,000) elsewhere. On a surface
+  closed across as well two rims leave two regions and nothing is turned. That is a torus, and also a ring revolved from a closed spline, whose
+  domain has no period across: `Assembler::closes_across` compares its two ends, which the pin does not.
+- **A ball beside such a wall.** A ball's face with one rim takes its side from the face beside it, and only planes, cylinders and cones told one
+  (the pin's `runs_right`). On a spline post, the sphere's axis across it, the ball came in as the cap inside its rim, checked clean; with rims
+  wound alike the file was refused, and turning the rim alone would have built that wrong body. A wall whose two rims are proved apart and face
+  each other, as written or once one is turned, now tells the side on any surface that closes one way (`Assembler::turn_band_rims`,
+  `Neighbours::band_right`). Open: a wall written with its seam still tells nothing unless it is a cylinder or a cone.
+- **A spline whole between two poles**, bounded by a `VERTEX_LOOP` at a pole or by nothing, takes its first column as seam
+  (`Assembler::whole_spline`, #30664). A point off the poles still waits.
+- **A trimmed surface whose senses differ** turns its normal (ISO 10303-42 4.4.39), and so that of an offset or a replica of it: the offset
+  goes to the other side (`geom::untrimmed`, `geom::cornered`).
+- **Written files.** A transparency stands under `SURFACE_STYLE_RENDERING_WITH_PROPERTIES` (ISO 10303-46, #34028); files written before, with it
+  in the side style, are read as they were. A B-spline curve or surface says `.T.` or `.F.` for closed only where a bound proves it, else `.U.`:
+  `.T.` by a bound from below on how far its lines go, `.F.` by one from above (`one_point`; the pin takes the model's tolerance).
+- **Ledger.** The rows of `solidcore-step` have a case or a reason, three of them partial. Those main had filled in stay as main has them.
+  `88-data/step_pin_comparison.md` has the PR's comparison of the two readers on the files of the pin's STEP tests.
+- Tests: `rims_and_slits` (each body also written and read again), `bands::tests`, `write::geometry::tests`,
+  `write colours_and_layers_round_trip_through_the_reader`.
+- Open: two vertices written at one point stay two (04, SP2).
+- pin-shape: none. sampled: none new (the side of a loop on a spline wall is read as its seam is, `Owed::SeamWinding`). retries: none. splits: none.

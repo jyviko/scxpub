@@ -1894,6 +1894,60 @@ fn colours_and_layers_round_trip_through_the_reader() {
     assert_eq!(body.name.as_deref(), Some("Signal"));
     assert_eq!(body.opacity, Some(0.25));
     assert!(!look.styles.contains_key(&sb), "B has no colour");
+    // ISO 10303-46: a side style's elements are the fill and a rendering, which alone takes the
+    // transparency, of the body's own colour.
+    let one = |name: &str| {
+        let mut of = ex.instances().filter(|(_, e)| e.name() == name);
+        let found = of.next().unwrap();
+        assert!(of.next().is_none(), "two {name}");
+        found
+    };
+    let (transparent, _) = one("SURFACE_STYLE_TRANSPARENT");
+    let (rendering, e) = one("SURFACE_STYLE_RENDERING_WITH_PROPERTIES");
+    assert_eq!(e.params()[0], Param::Enum("NORMAL_SHADING".into()));
+    let colour = ex.get(e.params()[1].as_ref_id().unwrap()).unwrap();
+    assert_eq!(colour.params()[0].as_str(), Some("Signal"));
+    assert_eq!(e.params()[2], Param::List(vec![Param::Ref(transparent)]));
+    let sides: Vec<&Param> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "SURFACE_SIDE_STYLE")
+        .flat_map(|(_, e)| e.params()[1].as_list().unwrap())
+        .collect();
+    assert_eq!(
+        sides.len(),
+        3,
+        "the red's fill and rendering, the green's fill"
+    );
+    assert!(sides.contains(&&Param::Ref(rendering)));
+    assert!(!sides.contains(&&Param::Ref(transparent)));
+    // A file of ours from before, its transparency an element of the side style itself, still
+    // gives the same look.
+    let text = w.clone().into_parts().0.text;
+    let (new, old) = (format!("#{rendering})"), format!("#{transparent})"));
+    assert_eq!(
+        text.matches(&new).count(),
+        1,
+        "the side style alone names it"
+    );
+    let before = text
+        .replace(&new, &old)
+        .lines()
+        .filter(|l| {
+            !l.starts_with(&format!("#{rendering}=")) && !l.starts_with(&format!("#{rendering} ="))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let before = parse(&before).unwrap().exchange;
+    assert!(
+        !before
+            .instances()
+            .any(|(_, e)| e.name() == "SURFACE_STYLE_RENDERING_WITH_PROPERTIES")
+    );
+    let was = &presentation(&before).styles[&sa];
+    assert_eq!(
+        (was.colour, was.name.as_deref(), was.opacity),
+        ([1.0, 0.0, 0.0], Some("Signal"), Some(0.25))
+    );
     let face = w.faces[0][0].iter().find(|f| f.0 == top).unwrap().1;
     let own = &look.styles[&face];
     assert_eq!(

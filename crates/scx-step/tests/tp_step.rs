@@ -10374,7 +10374,7 @@ fn a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes() {
 /// `cone_band_rims_same_winding.step` and `cone_band_split_rim_same_winding.step`): a capped
 /// cone band from r = 3 to r = 5, height 2, whose two rims both run +u in the cone's face (the
 /// upper one whole or as two half circles), and the same files with both bounds turned to
-/// run -u. The rim written backwards is turned (`bands::turn_cone_rim`), so each is one
+/// run -u. The rim written backwards is turned (`bands::turn_band_rim`), so each is one
 /// closed frustum of three faces: volume `98 pi / 3` and area `(34 + 16 sqrt 2) pi`.
 #[test]
 fn a_cone_band_with_two_rims_winding_alike_imports_closed() {
