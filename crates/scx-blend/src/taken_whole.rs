@@ -66,6 +66,7 @@
 // the pin's NaN-safe tests (`!(a > b)`) are kept as written
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -76,7 +77,9 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::predicates::orient2d;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -1575,8 +1578,8 @@ fn judged_by_balls(bands: &[Band]) -> Option<Judged> {
 
 /// Whether no two of the points `deep` lie further apart than `reach`. Their box says so but where
 /// it is all but that size.
-fn within(deep: &[[f64; 3]], reach: f64) -> bool {
-    let side = |c: fn(&[f64; 3]) -> f64| {
+fn within(deep: &[Point2], reach: f64) -> bool {
+    let side = |c: fn(&Point2) -> f64| {
         let (lo, hi) = deep
             .iter()
             .map(c)
@@ -1585,7 +1588,7 @@ fn within(deep: &[[f64; 3]], reach: f64) -> bool {
             });
         (hi - lo).max(0.0)
     };
-    let (wide, high) = (side(|p| p[0]), side(|p| p[1]));
+    let (wide, high) = (side(|p| p.x), side(|p| p.y));
     if wide.max(high) > reach {
         return false;
     }
@@ -1593,7 +1596,7 @@ fn within(deep: &[[f64; 3]], reach: f64) -> bool {
         || deep.iter().enumerate().all(|(i, a)| {
             deep.iter()
                 .skip(i + 1)
-                .all(|b| fmath::hypot(a[0] - b[0], a[1] - b[1]) <= reach)
+                .all(|b| fmath::hypot(a.x - b.x, a.y - b.y) <= reach)
         })
 }
 
@@ -1617,7 +1620,7 @@ fn judged(bands: &[Band]) -> Option<Judged> {
     let bounds = |b: &Band| {
         let [ax, ay, c, t] = b.line;
         deep.iter()
-            .all(|[x, y, _]| t * (ax * x + ay * y + c) - best <= rounding + SLACK * (1.0 + best))
+            .all(|q| t * (ax * q.x + ay * q.y + c) - best <= rounding + SLACK * (1.0 + best))
     };
     let reach = if bands.iter().filter(|b| bounds(b)).all(near) {
         Reach::At
@@ -1636,18 +1639,47 @@ fn judged(bands: &[Band]) -> Option<Judged> {
 
 /// The programme's best: the largest `rho > 0` with `rho <= t (a . q + b)` for every line
 /// `[ax, ay, b, t]`, at a vertex where three are tight (the pin's Cramer's rule over each
-/// triple), and the vertices at that best (a rectangle's two ends of its middle line, or a
-/// single point); `None` where no vertex is feasible. On a regular outline every triple meets at
-/// the one point, millions of them on a few hundred edges: a triple under the best so far, or at
-/// the vertex just found and no higher, adds nothing.
-fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
+/// triple), and the corners of the convex hull of the vertices at that best (a rectangle's two ends
+/// of its middle line, or a single point); `None` where no vertex is feasible. The hull has every
+/// band's farthest vertex and the two farthest apart, all that is asked of them. On a regular
+/// outline every triple meets at the one point, millions of them on a few hundred edges, and the
+/// hull of their roundings has a few corners. The best is found first: were vertices let go under a
+/// lower one, those that let them go might not be at the best themselves.
+fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
+    let feasible = |[qx, qy, rho]: [f64; 3]| {
+        lines
+            .iter()
+            .all(|&[ax, ay, b, t]| rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK)
+    };
+    let mut best = 0.0_f64;
+    each_vertex(lines, |v| {
+        if v[2] > best && feasible(v) {
+            best = v[2];
+        }
+    });
+    if !(best > 0.0) {
+        return None;
+    }
+    // the vertices at the best, to the programme's slack
+    let least = best * (1.0 - SLACK) - SLACK;
+    let mut hull: Vec<Point2> = Vec::new();
+    each_vertex(lines, |v| {
+        let q = Point2::new(v[0], v[1]);
+        if v[2] > 0.0 && v[2] >= least && !in_hull(&hull, q) && feasible(v) {
+            hull.push(q);
+            hull = hull_of(core::mem::take(&mut hull));
+        }
+    });
+    Some((best, hull))
+}
+
+/// Every triple's vertex `[qx, qy, rho]`, where the three lines are tight.
+fn each_vertex(lines: &[[f64; 4]], mut see: impl FnMut([f64; 3])) {
     let det3 = |m: &[[f64; 3]; 3]| -> f64 {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
     };
-    let mut vertices: Vec<[f64; 3]> = Vec::new();
-    let mut top = 0.0_f64;
     let n = lines.len();
     for i in 0..n {
         for j in i + 1..n {
@@ -1678,37 +1710,61 @@ fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
                     }
                     *s = det3(&cm) / det;
                 }
-                let [qx, qy, rho] = sol;
-                let adds = rho >= top * (1.0 - SLACK) - SLACK
-                    && vertices.last().is_none_or(|v| {
-                        let near = 4.0 * SLACK * (1.0 + top);
-                        rho > v[2] || (qx - v[0]).abs() > near || (qy - v[1]).abs() > near
-                    });
-                let feasible = adds
-                    && rho > 0.0
-                    && lines.iter().all(|&[ax, ay, b, t]| {
-                        rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK
-                    });
-                if feasible {
-                    vertices.push([qx, qy, rho]);
-                    top = top.max(rho);
-                }
+                see(sol);
             }
         }
     }
-    let best = vertices
-        .iter()
-        .map(|v| v[2])
-        .fold(f64::NEG_INFINITY, f64::max);
-    if !(best > 0.0) {
-        return None;
+}
+
+/// Whether `q` lies in the convex hull whose corners are `hull`, counter-clockwise (one point, or
+/// the two ends of a segment, too). Exact.
+fn in_hull(hull: &[Point2], q: Point2) -> bool {
+    let Some(&last) = hull.last() else {
+        return false;
+    };
+    let mut from = last;
+    for &to in hull {
+        if orient2d(from, to, q) == Ordering::Less {
+            return false;
+        }
+        from = to;
     }
-    // the vertices at the best, to the programme's slack
-    let at: Vec<[f64; 3]> = vertices
-        .into_iter()
-        .filter(|v| v[2] >= best * (1.0 - SLACK) - SLACK)
-        .collect();
-    Some((best, at))
+    // of a point or a segment only its line is asked so far
+    let spans = |c: fn(&Point2) -> f64| {
+        hull.iter().any(|p| c(p) <= c(&q)) && hull.iter().any(|p| c(p) >= c(&q))
+    };
+    hull.len() > 2 || (spans(|p| p.x) && spans(|p| p.y))
+}
+
+/// The corners of the convex hull of `points`, counter-clockwise. Exact.
+fn hull_of(mut points: Vec<Point2>) -> Vec<Point2> {
+    // `+ 0.0`: the two zeros are one
+    points.sort_by(|a, b| {
+        let [ax, ay, bx, by] = [a.x, a.y, b.x, b.y].map(|c| c + 0.0);
+        ax.total_cmp(&bx).then(ay.total_cmp(&by))
+    });
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    // the corners from the first point to the last, the hull on the left
+    let side = |way: &mut dyn Iterator<Item = Point2>| {
+        let mut kept: Vec<Point2> = Vec::new();
+        for p in way {
+            while let [.., a, b] = kept.as_slice()
+                && orient2d(*a, *b, p) != Ordering::Greater
+            {
+                kept.pop();
+            }
+            kept.push(p);
+        }
+        // the other side starts there
+        kept.pop();
+        kept
+    };
+    let mut hull = side(&mut points.iter().copied());
+    hull.extend(side(&mut points.iter().rev().copied()));
+    hull
 }
 
 #[cfg(test)]
@@ -1787,6 +1843,60 @@ mod tests {
             b.accuracy = 1e-6;
         }
         assert_eq!(from_each_start(bands).reach, Reach::Short);
+    }
+
+    /// Two vertices 2e-11 apart may still disagree on whether an end beside a sharp edge sets the
+    /// bound. It does on a top of 15 x 10, which closes to a point: its foot is 1.6e-5 off there. It
+    /// does not on one 2e-11 longer, which closes to a ridge whose other end is off it. Both ends are
+    /// asked, whichever comes first.
+    #[test]
+    fn an_end_that_all_but_sets_the_bound_does_not_count_from_any_start() {
+        for (longer, off, reach) in [
+            (2e-11, 8e-6, Reach::At),
+            (2e-11, -8e-6, Reach::At),
+            (2e-11, 1.2e-5, Reach::Past),
+            (2e-11, -1.2e-5, Reach::Short),
+            (0.0, 8e-6, Reach::Past),
+            (0.0, -8e-6, Reach::Short),
+            (0.0, 4e-6, Reach::At),
+            (0.0, -4e-6, Reach::At),
+        ] {
+            // the half-slope end's foot at the bound is 10 in, the others' 5
+            let mut bands = rectangle([15.0 + longer, 10.0], [1.0, 1.0], 5.0 + off);
+            bands[1].line[3] = 0.5;
+            let j = from_each_start(bands);
+            assert_eq!((j.reach, j.point), (reach, true), "{longer:e}, {off:e}");
+        }
+    }
+
+    /// The corners alone are kept, whatever order the points come in, and what lies in or on the hull
+    /// adds nothing.
+    #[test]
+    fn a_hull_is_its_corners() {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let square = [p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)];
+        let mut all = vec![p(1.0, 1.0), p(1.0, 0.0), p(2.0, 2.0)];
+        all.extend(square);
+        for _ in 0..all.len() {
+            all.rotate_left(1);
+            assert_eq!(hull_of(all.clone()), square);
+        }
+        for (q, inside) in [
+            (p(1.0, 1.0), true),
+            (p(1.0, 0.0), true),
+            (p(2.0, 2.0), true),
+            (p(1.0, -f64::MIN_POSITIVE), false),
+            (p(3.0, 0.0), false),
+        ] {
+            assert_eq!(in_hull(&square, q), inside, "{q:?}");
+        }
+        // a segment and a point
+        let ends = [p(0.0, 0.0), p(2.0, 2.0)];
+        assert_eq!(hull_of(vec![ends[1], p(1.0, 1.0), ends[0], ends[1]]), ends);
+        assert!(in_hull(&ends, p(1.0, 1.0)) && in_hull(&ends, ends[1]));
+        assert!(!in_hull(&ends, p(3.0, 3.0)) && !in_hull(&ends, p(1.0, 1.5)));
+        assert!(in_hull(&ends[..1], ends[0]) && !in_hull(&ends[..1], ends[1]));
+        assert!(!in_hull(&[], ends[0]));
     }
 
     /// Inside a wall of radius 24 square to the face a ball of `r` stands `24 - sqrt(576 - 48 r)`
@@ -2140,12 +2250,12 @@ mod tests {
         let (best, deep) = deepest(&lines).unwrap();
         // to the slack a vertex is feasible within
         assert!((best - 50.0).abs() <= SLACK * 51.0, "{best}");
-        assert!(deep.len() < 1000, "{} places", deep.len());
+        assert!(deep.len() < 100, "{} places", deep.len());
         assert!(within(&deep, 1e-9));
-        assert!(!within(&[[0.0, 0.0, 1.0], [3.0, 4.0, 1.0]], 4.9));
-        assert!(within(&[[0.0, 0.0, 1.0], [3.0, 4.0, 1.0]], 5.0));
+        let two = [[0.0, 0.0], [3.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+        assert!(!within(&two, 4.9) && within(&two, 5.0));
         // within the box' corners' way, not within any pair's
-        let three = [[0.0, 0.0, 1.0], [2.0, 1.0, 1.0], [1.0, 2.0, 1.0]];
+        let three = [[0.0, 0.0], [2.0, 1.0], [1.0, 2.0]].map(|[x, y]| Point2::new(x, y));
         assert!(within(&three, 2.3) && !within(&three, 2.2));
     }
 
