@@ -8,6 +8,7 @@ use scx_p21::units::{UnitKind, Units};
 use scx_p21::{Exchange, Instance, Param, protocol};
 
 use crate::error::StepError;
+use crate::external;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
@@ -379,8 +380,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             (r.entity, len)
         })
         .collect();
-    let (products, left_out) = products::tree(&products, &lengths)?;
+    let (mut tree, left_out) = products::tree(&products, &lengths)?;
     warnings.extend(left_out);
+    warnings.extend(external::fill(ex, &products, &mut tree.parts));
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
     }
@@ -389,7 +391,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     warnings.extend(unused::warnings(ex, &taken));
     Ok(Imported {
         bodies,
-        products,
+        products: tree,
         skipped,
         report: ImportReport {
             declared,
