@@ -43,8 +43,8 @@
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=TraceContraction
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
-15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=ChamferAlong differs=1e-4
-15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=ChamferAlong differs=1e-4
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=ChamferAlong
+15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=ChamferAlong
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -

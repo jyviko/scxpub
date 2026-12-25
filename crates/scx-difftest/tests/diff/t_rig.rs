@@ -820,6 +820,12 @@ struct ResultTruth {
 /// holds 3.8e-7 and 2.7e-5.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
+        case: "fillets/36165-chamfer-an-upright-edge-beside-a-cylinder-seam",
+        volume: 8_882.951_895_107,
+        rel: 1e-8,
+        row: "PF5783",
+    },
+    ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
         volume: 11_931.109_252_931,
         rel: 1e-8,
