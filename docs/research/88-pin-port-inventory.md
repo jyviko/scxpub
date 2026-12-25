@@ -161568,7 +161568,7 @@ What the pin changed between bce254529d and d917cbe37f in shell and offset, run 
   stayed. Neither follows now (`blends::link::end_of_link`), also where a hole has parted the large end from a side (`larger_end`, the pin's
   `small_end_of_cut_link`): drilled then moved and moved then drilled are one body. The larger cylinder must turn past
   half a circle, and both sides must run to it at heights they share with the small end: along an edge, or up to a hole that holds the place where they would
-  touch it and meets both. The pin asks neither. Without the first, the smaller of two unlike rounds on one parted edge stayed behind; without the second, a
+  touch it and meets both. The heights are taken over all the edges and holes together, so an edge cut in two changes nothing, and a gap between two is a gap. The pin asks neither. Without the first, the smaller of two unlike rounds on one parted edge stayed behind; without the second, a
   boss standing 0.004 clear of a corner's two sides held that corner's round back. A round end asked itself is a new radius, as any round.
 - **A round tip that cannot follow is cut (#37343).** A side of a lug moves in and its round tip follows. Where taking the tip off leaves a gap that does
   not close (sides leaning 1 degree), the move was refused; where the tip would pass the lug's own bore, the bore was gone without a word. The side cuts
@@ -161581,8 +161581,8 @@ What the pin changed between bce254529d and d917cbe37f in shell and offset, run 
     reads from the patch its surface is stored on. A cylinder here has none, so a round is treated the same however it was made.
     Each newly built body is held to its volume: drawn and joined, 0.5 and 1 degree, 0.01 to 7 deep.
   - **At 2 degrees without a bore the two kernels differ.** The tip follows here, 21.5 mm back for a move of 1.5 (3409.325, the closed form),
-    as at 5 degrees in both. The pin's deletion does not close so long a corner, and it cuts the tip (4969.245). This difference is open:
-    which of the two a user should get is not decided.
+    as at 5 degrees in both. The pin's deletion does not close so long a corner, and it cuts the tip (4969.245). Decided
+    (Brett, D156): the tip goes along with its side, as built.
 - **#37380 (a face or a shell beside a small round on a tunnel's rim):** the pin's two causes, a line left on other parameters than its trim and a
   dropped trim that could not be certified on an approximate net, have no counterpart: an edge's curve carries its interval, and a rolling ball's face is
   a surface of its own. Tested on a tunnel that does not climb; the climbing one waits for its round (#31776).
