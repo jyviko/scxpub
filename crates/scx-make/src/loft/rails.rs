@@ -738,6 +738,10 @@ pub(super) struct Railed<'a> {
     /// carried with ([`Railed::keeps`], PF5455): decided once before any station is built
     /// and fixed through the loop's refinement.
     keeps: Vec<Option<usize>>,
+    /// Per span, the normal of its two sections' parallel planes where its stations turn about
+    /// that and not about the loft's own direction ([`Railed::upright`]): decided once before
+    /// any station is built.
+    uprights: Vec<Option<Vec3>>,
     /// Whether a station was built on a kept span ([`Railed::owe`]).
     kept_built: OnceLock<()>,
 }
@@ -761,6 +765,13 @@ pub(super) struct Parts<'a> {
     /// The rails held through a section's point past the resolution.
     pub(super) held: Vec<RailHeld>,
 }
+
+/// How nearly alike two unit directions are read as parallel (the pin's `span_normal`).
+const PARALLEL: f64 = 1e-9;
+/// The even steps of a span its stations are read at for going back ([`Railed::upright`]).
+const TIPPED: u32 = 32;
+/// The even parts of each span of a station's curve they are compared at.
+const TIPPED_AT: u32 = 8;
 
 /// A station's construction before its map: its row of the plain loft, the plane's normal,
 /// and per rail the guided `u`, the crossing's parameter and the point to land on.
@@ -931,6 +942,7 @@ impl<'a> Railed<'a> {
             sections,
             ways: Vec::new(),
             keeps: Vec::new(),
+            uprights: Vec::new(),
             kept_built: OnceLock::new(),
         };
         if railed.closed {
@@ -944,6 +956,12 @@ impl<'a> Railed<'a> {
         }
         let spans = railed.v.len().saturating_sub(1);
         railed.keeps = (0..spans).map(|span| railed.keeps(span)).collect();
+        let uprights: Vec<_> = (0..spans).map(|span| railed.upright(span)).collect();
+        if uprights.iter().any(Option::is_some) {
+            railed.uprights = uprights;
+            // (a kept span is read by the direction its stations turn about)
+            railed.keeps = (0..spans).map(|span| railed.keeps(span)).collect();
+        }
         Ok(railed)
     }
 
@@ -1245,13 +1263,85 @@ impl<'a> Railed<'a> {
         })
     }
 
-    /// The plain loft's middle at `v` and its unit direction there ([`middle`]).
+    /// The normal `span`'s stations turn about in place of the loft's own direction: that of its
+    /// two sections' planes, where those are parallel and the stations turned about the loft's
+    /// direction go back through one another along it (the pin's `span_normal`, `folds_back` and
+    /// its caller, solidcore #38038).
+    ///
+    /// A station turned about the loft's direction stays in its plane only where that is the
+    /// planes' normal. Where the sections' middles move sideways it leans, and the turn tips the
+    /// station out of its plane, at worst through the ones beside it. Turned about the normal
+    /// each stays in the plane its rails were met in, and the planes follow one another, so
+    /// nothing goes back.
+    ///
+    /// The pin reads the stations it has built, by their Bernstein coefficients. Here the choice
+    /// is made before any is, from [`TIPPED`] even ones and [`TIPPED_AT`] places of each of their
+    /// spans: a point found behind is behind, and a fold none of them meets leaves the span
+    /// turned as it was. A station that cannot be made decides nothing here; the loft names it
+    /// when it is asked for.
+    // perf: TIPPED stations more for each span on one or two rails between parallel planes that
+    // the loft's direction leans from; none where it is their normal.
+    fn upright(&self, span: usize) -> Option<Vec3> {
+        if self.centred || self.crossed.len() > 2 {
+            return None;
+        }
+        let (n0, n1) = (*self.normals.get(span)?, *self.normals.get(span + 1)?);
+        if n0.cross(n1).length() > PARALLEL || n0.dot(n1) <= 0.0 {
+            return None;
+        }
+        let (v0, v1) = (*self.v.get(span)?, *self.v.get(span + 1)?);
+        let heights = |row: &NurbsCurve<3>| -> Option<Vec<f64>> {
+            let mut out = Vec::new();
+            for pair in row.knots().windows(2) {
+                let &[a, b] = pair else { continue };
+                if b > a {
+                    for i in 0..=TIPPED_AT {
+                        let t = a + (b - a) * f64::from(i) / f64::from(TIPPED_AT);
+                        let at = if i == 0 {
+                            Approach::Above
+                        } else {
+                            Approach::Below
+                        };
+                        out.push(Vec3::from_array(row.point(t, at).ok()?).dot(n0));
+                    }
+                }
+            }
+            Some(out)
+        };
+        let first = self.row(v0).ok()?;
+        let way = heading(&self.plain, &self.v, 0.5 * (v0 + v1), span).ok()?;
+        if way.cross(n0).length() <= PARALLEL {
+            return None;
+        }
+        let mut before = heights(&first)?;
+        for i in 1..=TIPPED {
+            let f = f64::from(i) / f64::from(TIPPED);
+            let row = self.row(v0 + f * (v1 - v0)).ok()?;
+            let row = if i == TIPPED {
+                row
+            } else {
+                self.station(span, f, &row).ok()?
+            };
+            let after = heights(&row)?;
+            if before.iter().zip(&after).any(|(a, b)| a - b > self.within) {
+                return Some(n0);
+            }
+            before = after;
+        }
+        None
+    }
+
+    /// The plain loft's middle at `v` and the unit direction a station there turns about: the
+    /// loft's own ([`middle`]), or the normal of its span's planes ([`Railed::upright`]).
     fn middle(
         &self,
         row: &NurbsCurve<3>,
         v: f64,
         span: usize,
     ) -> Result<(Point3, Vec3), LoftError> {
+        if let Some(normal) = self.uprights.get(span).copied().flatten() {
+            return Ok((centroid(row, span)?, normal));
+        }
         middle(&self.plain, &self.v, row, v, span)
     }
 }

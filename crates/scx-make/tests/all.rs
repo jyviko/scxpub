@@ -208,6 +208,7 @@ mod sc_repin_c12_coil;
 mod sc_repin_c25_distance;
 mod sc_repin_c30_profiles;
 mod sc_repin_c30_sweep;
+mod sc_repin_c32_sweeps;
 mod sc_revolve_shell;
 mod sc_round_pads;
 mod sc_section_blend;

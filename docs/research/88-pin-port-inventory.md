@@ -163426,3 +163426,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8960 as built, first slice (2026-12-25): solidcore's lofts, sweeps and tapers of 12-24
+
+Each body was asked of scx before anything was ported. Truths are closed forms, or integrals made apart from both kernels.
+
+- **Right already, now with a test:** #37707 (a groove, a step and a twisted square at any angle), #37376 (a corner's
+  plane met again further on), #38183 (a bar a rounding beside the turn's axis), #36792 (a turn of 359.999 degrees far
+  out), #37908 (`loft-leave-creases-circles`), and five of #39182's tapers. #38439: square ends between circles
+  leave no crease here, their one length being the mean over the section's control points; solidcore now
+  takes the distance between the curves' points, so its wall is another round one.
+- **#38139, a groove typed to a few decimals.** Its floor's direction differs a little from section to section, so
+  `loft/reverse.rs` passed the wall over, and the crossed loft was built. A wall may now lie off one direction by a
+  64th of its greatest width and still be looked at (`Net::leaning`). That only says where to look: the
+  refusal still needs the two walls beside it proved to go through each other (`pierce.rs`).
+- **#38429, a connector where a space curve crosses itself.** `loft_open_space_paired_points` took the first pass
+  through the point. Both ends of the pairing now take the pass that goes the point's way (`points.rs`, `same_pass`).
+- **#38038, a curved rail between parallel sections.** Where the sections' middles move sideways, a station turned
+  about the loft's direction is tipped out of its plane, at worst through the next. `Railed::upright` turns such
+  a span about the planes' normal. As in solidcore, a span whose stations do not go back keeps the
+  loft's direction. solidcore decides from the stations it has built; here it is decided before.
+- **Open:** #35031 is not asked. #39182's slot that closes at its mouth, and two of #38521's coils
+  (height 10, pitch 1, 1.5 turns; height 1, pitch 0.3, 1 turn), are refused. solidcore builds them.

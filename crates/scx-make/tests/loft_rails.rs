@@ -2194,3 +2194,61 @@ fn a_drawn_spline_through_a_circle_to_a_point_is_one_wall() {
         assert_eq!(m.faces.walls.len(), 1);
     }
 }
+
+/// Two arches 100 wide whose tops stand at x = 30 (z = 0) and x = 70 (z = 2), a cubic closed by a
+/// line, lofted along a rail from the one's top to the other's that lies at `middle` half way (its
+/// height 2 t, solidcore #38038). The arches' middles move sideways, so the loft's own direction
+/// leans far from z; stations turned about it are tipped through each other, and the body has no
+/// volume or reaches past its sections.
+///
+/// Each station belongs in its own plane z = 2 f: the arches' plain blend there, sized by k and
+/// turned about its middle (the centroid of its outline by length) so that its top is on the
+/// rail's point. The volume is 2 times the integral of k^2 A, A the blend's area, by Simpson's rule
+/// apart from the kernel: 5971.845, 6522.799 and 8382.266.
+#[test]
+fn a_curved_rail_keeps_the_stations_between_parallel_sections_in_their_planes() {
+    let arch = |z: f64, top: f64| {
+        let p = Point2::new;
+        let across = (8.0 * top - 100.0) / 6.0;
+        let out = p(across, -200.0 / 3.0);
+        let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+        Section::new(
+            level(z),
+            vec![Segment::cubic(a, out, out, b), Segment::line(b, a)],
+        )
+    };
+    let mut wrong = Vec::new();
+    for (middle, want) in [
+        (55.0, 5_971.845_367),
+        (65.0, 6_522.798_687),
+        (80.0, 8_382.266_143),
+    ] {
+        let by = (8.0 * middle - 100.0) / 6.0;
+        let rail = bezier(vec![
+            [30.0, -50.0, 0.0],
+            [by, -50.0, 2.0 / 3.0],
+            [by, -50.0, 4.0 / 3.0],
+            [70.0, -50.0, 2.0],
+        ]);
+        let made = match railed(&[arch(0.0, 30.0), arch(2.0, 70.0)], &[rail], 1e-3) {
+            Ok(made) => made,
+            Err(e) => {
+                wrong.push(format!("{middle}: {e:?}"));
+                continue;
+            }
+        };
+        let found = scx_check::check(
+            &made.body,
+            &mut PlainCx::new().cx(&fine()),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        let (got, (_, z)) = (volume(&made.body), reach(&made.body));
+        let inside = z[0] > -0.05 && z[1] < 2.05;
+        if !inside || (got - want).abs() > 5e-3 * want || !found.list.is_empty() {
+            let first = found.list.first();
+            wrong.push(format!("{middle}: {got}, want {want}, z {z:?}, {first:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
