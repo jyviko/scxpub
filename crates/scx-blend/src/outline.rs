@@ -142,6 +142,7 @@ use crate::{
 };
 
 mod sampled;
+pub(crate) use sampled::keeps as on_own_plane;
 
 /// What [`keep`] answers: the body, its changes, the made faces and fills (none).
 type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);

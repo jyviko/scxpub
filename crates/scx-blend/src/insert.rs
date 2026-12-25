@@ -17394,6 +17394,49 @@ fn off_no_room(
     Ok(cx.settle(d, None))
 }
 
+/// The step faces beside `caps` ([`Insert::step_wall`]), each with its cap's vertex, whose nets are
+/// proved neither on the cap's plane nor off it and which the points tried on them put on it (the
+/// site [`NetOwnPlane`](scx_num::cert::DecisionSite::NetOwnPlane), row `PF7720`): under
+/// [`Proofs::Sample`] alone. Under the other modes none is, and a rib that crosses such a face's
+/// wall refuses the round ([`InsertError::StepFace`]). Asked before the insert, so the note stands
+/// also where the rib then crosses no wall.
+fn untold_steps(
+    body: &Brep,
+    caps: &[Cap],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(VertexId, FaceId)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut on = Vec::new();
+    for cap in caps {
+        let (Surface::Plane(p), Some(at)) = (&cap.plane, body.vertex(cap.vertex)) else {
+            continue;
+        };
+        let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+        for s in cap.spokes.iter().filter(|s| s.kind == SpokeKind::Split) {
+            let host = body
+                .edge(s.next)
+                .and_then(|e| e.fins().map(|f| f.face).find(|&f| f != s.face));
+            let Some(host) = host else {
+                continue;
+            };
+            let Flush::Untold { seen } = crate::own_plane::flush(body, host, at.point(), n, tol)
+            else {
+                continue;
+            };
+            let d = cx.fork_decision(
+                scx_num::cert::DecisionSite::NetOwnPlane,
+                seen,
+                |_, _| Ok::<_, InsertError>(false),
+                |_, lic, seen| crate::outline::on_own_plane(lic, seen),
+            )?;
+            if cx.settle(d, None) {
+                on.push((cap.vertex, host));
+            }
+        }
+    }
+    Ok(on)
+}
+
 /// [`once`] past its corner refusals.
 #[allow(clippy::too_many_arguments)]
 fn once_routed(
@@ -17894,10 +17937,12 @@ fn once_routed(
     }
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
+    let on_cap = untold_steps(body, &caps, cx)?;
     let mut draft = body.edit();
     let mut made = Vec::new();
     let mut filled = Vec::with_capacity(setbacks.len());
     let mut ins = Insert {
+        on_cap,
         rests: Mutex::new(rests),
         crowded,
         open,
@@ -19386,6 +19431,9 @@ struct Insert<'a> {
     /// edge, now its piece outside the step face, and its piece on the step face. The round
     /// takes both.
     stepped: Vec<(EdgeId, EdgeId)>,
+    /// The step faces a cap's plane is taken for by the points tried on them, with the cap's
+    /// vertex ([`untold_steps`], row `PF7720`).
+    on_cap: Vec<(VertexId, FaceId)>,
     /// The rails' meetings, found before the insert where [`crossing_meetings`] reads them
     /// (row `PF3120`); [`Insert::touch_knots`] searches them itself otherwise.
     met: Option<Result<crate::touch::Met, TouchError>>,
@@ -20248,6 +20296,7 @@ impl<'a> Insert<'a> {
             valley_owners: Vec::new(),
             planar: Vec::new(),
             stepped: Vec::new(),
+            on_cap: Vec::new(),
             met: None,
             proofs: Proofs::Prove,
             stop,
@@ -26363,7 +26412,7 @@ impl Insert<'_> {
         let tol = self.res.approx().mm();
         let told = match crate::own_plane::flush(self.body, host, origin, n, tol) {
             Flush::On => true,
-            Flush::Untold => false,
+            Flush::Untold { .. } => self.on_cap.contains(&(v, host)),
             Flush::Not => return Ok(None),
         };
         let rib_geom = self

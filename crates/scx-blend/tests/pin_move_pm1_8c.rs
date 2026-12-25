@@ -942,6 +942,54 @@ fn a_smooth_end_across_a_sloped_step_cuts_a_net_step_face() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row PF7720: the step face a net bowed 3e-6, proved neither on the cap's plane nor off it. Prove
+/// refuses the round by name, where it once covered the plane twice; Sample cuts the face on the
+/// points tried on it and says that it decided so.
+#[test]
+fn a_sloped_step_face_not_told_from_the_cap_s_plane_is_named_and_owed() {
+    use scx_brep::op::WarningKind;
+    use scx_num::cert::{Owed, Proofs};
+    let part = sloped_step_part(false);
+    let (before, skin) = (vol(&part), surface_area(&part));
+    let twin = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+    let body = crate::net_walls_sized::bowed(twin, [16.0, -40.0, -50.0], [3e-6, 0.0, 0.0]);
+    let e = edge_at(&body, [8.0, 0.0, 0.0]);
+    for r in [5.0, 15.0] {
+        for (proofs, off) in [Proofs::Prove, Proofs::Sample]
+            .into_iter()
+            .flat_map(|p| [(p, false), (p, true)])
+        {
+            let case = format!("r {r} {proofs:?} promotion off {off}");
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(off);
+            let doc = Document::default();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend(&body, &[ask(vec![e], r, Section::Circle)], &mut cx);
+            if proofs == Proofs::Prove {
+                let refused = matches!(got, Err(InsertError::StepFace { .. }));
+                assert!(refused, "{case}: {:?}", got.map(|b| b.done.report));
+                continue;
+            }
+            let made = got.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let decided = WarningKind::Decided {
+                owed: Owed::NetOwnPlane,
+            };
+            let warned = &made.done.report.warnings;
+            assert!(
+                warned.iter().any(|w| w.kind == decided),
+                "{case}: {warned:?}"
+            );
+            // the bow over the step face's 80 x 100
+            let taken = before - vol(&made.done.body) - step_spandrel(r);
+            assert!(taken.abs() <= 3e-6 * 8e3, "{case}: {taken}");
+            let area = surface_area(&made.done.body) - skin - step_skin(r);
+            assert!(area.abs() <= 1e-4, "{case}: {area}");
+        }
+    }
+}
+
 /// What the round of the sloped step adds to the part's area: its band for the two strips it
 /// takes, less its section on the far side; at the step it bares the section's part over the web
 /// (`y > 0`) and takes the rest off the cheek's side. The arc is centred `(d, -r)`, `d` the

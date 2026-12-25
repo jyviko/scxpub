@@ -180,8 +180,9 @@ pub(crate) enum Flush {
     On,
     /// It does not.
     Not,
-    /// A net whose corners span the plane, but the face is proved neither on it nor off it.
-    Untold,
+    /// A net whose corners span the plane, but the face is proved neither on it nor off it; `seen`
+    /// as in [`OwnPlane::Untold`].
+    Untold { seen: bool },
 }
 
 /// Whether `face` lies on the plane through its vertex `at` square to the unit `n`: a plane by its
@@ -201,7 +202,7 @@ pub(crate) fn flush(body: &Brep, face: FaceId, at: Point3, n: Vec3, tol: f64) ->
     match own {
         OwnPlane::On { .. } => Flush::On,
         OwnPlane::Off { .. } => Flush::Not,
-        OwnPlane::Untold { .. } => Flush::Untold,
+        OwnPlane::Untold { seen, .. } => Flush::Untold { seen },
     }
 }
 
@@ -464,7 +465,7 @@ pub(crate) mod tests {
         let strip = |bow| passing([8.0; 3], ParamAxis::U, 0.0, 1.0 / 128.0, bow);
         assert_eq!(read(strip(0.0), Vec3::Z), Flush::On);
         assert_eq!(read(strip(0.0), -Vec3::Z), Flush::On);
-        assert_eq!(read(strip(1e-3), Vec3::Z), Flush::Untold);
+        assert_eq!(read(strip(1e-3), Vec3::Z), Flush::Untold { seen: true });
         let tilted = Vec3::new(1e-6, 0.0, 1.0);
         assert_eq!(read(strip(0.0), tilted), Flush::Not);
         let bowed = closed([10.0; 3], ParamAxis::U, 0.0, Some((0, 1e-3)));
