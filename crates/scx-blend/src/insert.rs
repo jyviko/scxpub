@@ -22296,14 +22296,20 @@ impl Insert<'_> {
                 };
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (Cut { t, gap, proved }, v, seam, owed) in cuts {
+                    let at = r.curve().point(t);
                     // a seam's exit inside a rail is no rail end's, however near one
-                    // (row PF7074)
-                    let id = if seam.is_some_and(|x| self.exits.of(x, v).is_some()) {
-                        self.exit_vertex(v, r.curve().point(t), r.face())?
+                    // (row PF7074); nor is a closed rail's crossing of a seam that its one
+                    // end is off by more than the zone (row PF8755)
+                    let beside = closed
+                        && [over.min(), over.max()]
+                            .iter()
+                            .any(|&e| r.curve().point(e).distance(at) <= self.reach);
+                    let id = if beside || seam.is_some_and(|x| self.exits.of(x, v).is_some()) {
+                        self.exit_vertex(v, at, r.face())?
                     } else {
                         self.vertex_within(
                             v,
-                            r.curve().point(t),
+                            at,
                             Some(r.face()),
                             self.end_reach(chain, f, (j, r), t, is_piece),
                             None,
@@ -24820,14 +24826,26 @@ impl Insert<'_> {
             };
             let over = r.over();
             let stop = self.stop;
+            let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
+            // beside a seam a closed rail's one end stands on it only within the zone (row PF8755):
+            // past that the seam ends where the rail crosses it, however near. Ended at the rail's
+            // end instead, it would miss its vertex by up to the reach, and the rail would cross
+            // it beside that vertex. An end past the seam's own has no crossing: the reach
+            let beside = if closed && !both && seam {
+                self.body.resolution().zone().mm().min(self.reach)
+            } else {
+                self.reach
+            };
             // the rail's end meets the edge within reach of the edge itself: a foot past the
             // edge's end is the nearer end's (an end on the seam's vertex read an ulp past it
             // is on the seam, row PF2471)
             let mut meets = |t: f64| -> Result<bool, InsertError> {
                 let p = r.curve().point(t);
                 let inv = invert_on(&curve, &interval, p, budget, stop)?;
-                Ok(inv
-                    .is_some_and(|inv| curve.foot_within(&interval, p, inv).distance <= self.reach))
+                Ok(inv.is_some_and(|inv| {
+                    let within = if inv.is_inside() { beside } else { self.reach };
+                    curve.foot_within(&interval, p, inv).distance <= within
+                }))
             };
             if meets(over.min())? || (both && meets(over.max())?) {
                 continue;
@@ -24840,7 +24858,6 @@ impl Insert<'_> {
                 .surface
                 .clone();
             budget.charge(1)?;
-            let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
             if seams_only && !seam {
                 continue;
             }
