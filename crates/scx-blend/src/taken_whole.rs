@@ -1561,7 +1561,7 @@ fn judged_by_balls(bands: &[Band]) -> Option<Judged> {
     let left = best - smallest;
     Some(Judged {
         best,
-        point: spread(&deep) <= accuracy,
+        point: within(&deep, accuracy),
         accuracy,
         reach: if left < -accuracy {
             Reach::Past
@@ -1573,14 +1573,28 @@ fn judged_by_balls(bands: &[Band]) -> Option<Judged> {
     })
 }
 
-/// How far apart the points `deep` lie.
-fn spread(deep: &[[f64; 3]]) -> f64 {
-    deep.iter()
-        .flat_map(|a| {
+/// Whether no two of the points `deep` lie further apart than `reach`. Their box says so but where
+/// it is all but that size.
+fn within(deep: &[[f64; 3]], reach: f64) -> bool {
+    let side = |c: fn(&[f64; 3]) -> f64| {
+        let (lo, hi) = deep
+            .iter()
+            .map(c)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        (hi - lo).max(0.0)
+    };
+    let (wide, high) = (side(|p| p[0]), side(|p| p[1]));
+    if wide.max(high) > reach {
+        return false;
+    }
+    fmath::hypot(wide, high) <= reach
+        || deep.iter().enumerate().all(|(i, a)| {
             deep.iter()
-                .map(move |b| fmath::hypot(a[0] - b[0], a[1] - b[1]))
+                .skip(i + 1)
+                .all(|b| fmath::hypot(a[0] - b[0], a[1] - b[1]) <= reach)
         })
-        .fold(0.0, f64::max)
 }
 
 /// Where the least of the bands' sizes stands against the face's bound (module docs: **At the
@@ -1614,7 +1628,7 @@ fn judged(bands: &[Band]) -> Option<Judged> {
     };
     Some(Judged {
         best,
-        point: spread(&deep) <= accuracy,
+        point: within(&deep, accuracy),
         accuracy,
         reach,
     })
@@ -1623,7 +1637,9 @@ fn judged(bands: &[Band]) -> Option<Judged> {
 /// The programme's best: the largest `rho > 0` with `rho <= t (a . q + b)` for every line
 /// `[ax, ay, b, t]`, at a vertex where three are tight (the pin's Cramer's rule over each
 /// triple), and the vertices at that best (a rectangle's two ends of its middle line, or a
-/// single point, once a triple); `None` where no vertex is feasible.
+/// single point); `None` where no vertex is feasible. On a regular outline every triple meets at
+/// the one point, millions of them on a few hundred edges: a triple under the best so far, or at
+/// the vertex just found and no higher, adds nothing.
 fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
     let det3 = |m: &[[f64; 3]; 3]| -> f64 {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
@@ -1631,6 +1647,7 @@ fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
     };
     let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut top = 0.0_f64;
     let n = lines.len();
     for i in 0..n {
         for j in i + 1..n {
@@ -1662,12 +1679,19 @@ fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
                     *s = det3(&cm) / det;
                 }
                 let [qx, qy, rho] = sol;
-                let feasible = rho > 0.0
+                let adds = rho >= top * (1.0 - SLACK) - SLACK
+                    && vertices.last().is_none_or(|v| {
+                        let near = 4.0 * SLACK * (1.0 + top);
+                        rho > v[2] || (qx - v[0]).abs() > near || (qy - v[1]).abs() > near
+                    });
+                let feasible = adds
+                    && rho > 0.0
                     && lines.iter().all(|&[ax, ay, b, t]| {
                         rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK
                     });
                 if feasible {
                     vertices.push([qx, qy, rho]);
+                    top = top.max(rho);
                 }
             }
         }
@@ -2100,6 +2124,29 @@ mod tests {
                 assert!(way < 1e-8, "{off}: {way}");
             }
         }
+    }
+
+    /// Every three of a regular outline's sides meet at its middle: one vertex says it, not one for
+    /// each of the 341,376 triples of 128 sides, which were then compared in pairs.
+    #[test]
+    fn a_regular_outline_is_deepest_at_one_place() {
+        let n = 128;
+        let lines: Vec<[f64; 4]> = (0..n)
+            .map(|i| {
+                let turn = f64::from(i) * core::f64::consts::TAU / f64::from(n);
+                [fmath::cos(turn), fmath::sin(turn), 50.0, 1.0]
+            })
+            .collect();
+        let (best, deep) = deepest(&lines).unwrap();
+        // to the slack a vertex is feasible within
+        assert!((best - 50.0).abs() <= SLACK * 51.0, "{best}");
+        assert!(deep.len() < 1000, "{} places", deep.len());
+        assert!(within(&deep, 1e-9));
+        assert!(!within(&[[0.0, 0.0, 1.0], [3.0, 4.0, 1.0]], 4.9));
+        assert!(within(&[[0.0, 0.0, 1.0], [3.0, 4.0, 1.0]], 5.0));
+        // within the box' corners' way, not within any pair's
+        let three = [[0.0, 0.0, 1.0], [2.0, 1.0, 1.0], [1.0, 2.0, 1.0]];
+        assert!(within(&three, 2.3) && !within(&three, 2.2));
     }
 
     /// The side that sets the bound may be the one drawn off: 6e-6 either way it moved the bound of 10
