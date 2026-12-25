@@ -1070,9 +1070,7 @@ fn march_piece(
     let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
-    let ring = body
-        .edge(e)
-        .is_some_and(|edge| edge.ends()[0] == edge.ends()[1]);
+    let ring = e.is_closed(body)?;
     let tracer = Tracer {
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],

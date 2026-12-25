@@ -452,14 +452,20 @@ pub(crate) fn blend(
         let (flat, first) = crate::flat::flatten(body, &found.nets, tol, cx)
             .map_err(|e| failed(edge, e.into(), cx))?;
         // read again on the planes, where the nets' own bounds are gone
-        let Some(Blended { done, made, fills }) = blend(&flat, asks, opts, cx)? else {
+        let Some(blended) = blend(&flat, asks, opts, cx)? else {
             return Ok(None);
         };
+        let Blended {
+            done,
+            made,
+            corners,
+        } = blended;
+        let corners = crate::made_corner::traced(corners, &first);
         let changes = first.then(done.changes, &done.body, |o| o);
         return Ok(Some(Blended::new(
             Done::new(done.body, changes, done.report),
             made,
-            fills,
+            corners,
         )));
     }
     let Some(Longer { made: long, all }) = longer(body, asks, &found, cx)? else {
@@ -489,15 +495,16 @@ pub(crate) fn blend(
     .into_iter()
     .sum();
     let tool = Operand::from_raw(1);
-    let (mapped, made, fills) = project_cut(&wide.body, &rounds, &cut, |e: Entity| {
+    let (mapped, made, corners) = project_cut(&wide.body, &rounds, &cut, |e: Entity| {
         vec![Origin::Operand(tool, e)]
     });
+    let corners = crate::made_corner::traced(corners, &long.changes);
     let changes = wide.changes.then(mapped, &cut.body, |o| o);
     let report = reported(&cut.body, work);
     Ok(Some(Blended::new(
         Done::new(cut.body, changes, report),
         made,
-        fills,
+        corners,
     )))
 }
 

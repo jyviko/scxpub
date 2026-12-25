@@ -993,10 +993,16 @@ struct Writing<'a, 'w> {
     /// Where each is in that list.
     category: BTreeMap<String, usize>,
     /// The faces written of each body of a shape, by the ply and the shape's place in it.
-    faces: BTreeMap<(usize, usize), Vec<Vec<(FaceId, u64)>>>,
+    faces: BTreeMap<(usize, usize), Vec<Faces>>,
 }
 
 type Exchanged<T> = Result<T, P21Error>;
+
+/// The faces of a body and the entity each is written as.
+type Faces = Vec<(FaceId, u64)>;
+
+/// A body as it was written: its solids, its surface models and its faces.
+type Bodied = (Vec<u64>, Vec<u64>, Faces);
 
 /// Writes `c`, of which [`Held`] kept what writes. What the bodies of its plies owe goes to `out`.
 pub(super) fn write(
@@ -1491,7 +1497,7 @@ impl Writing<'_, '_> {
         b: &Brep,
         out: &mut Written,
         cx: &mut Cx<'_>,
-    ) -> Result<(Vec<u64>, Vec<u64>, Vec<(FaceId, u64)>), WriteError> {
+    ) -> Result<Bodied, WriteError> {
         let mut budget = cx.budget();
         let unnamed = |_| String::new();
         let named = Named::default();

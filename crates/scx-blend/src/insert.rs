@@ -4812,7 +4812,12 @@ fn past_flat(
         size: found.size.clone(),
         section: scx_surface::blend::Section::Chord,
     });
-    let Blended { done, made, fills } = blend_asked(&healed, &on, opts, cx)?;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blend_asked(&healed, &on, opts, cx)?;
+    let corners = made_corner::traced(corners, &deleted.changes);
     let (again, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|m| m.ask == asks.len());
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let remade = |f: FaceId| again.iter().any(|m| m.face == f);
@@ -4827,7 +4832,7 @@ fn past_flat(
     Ok(Blended::new(
         Done::new(done.body, changes, deleted.report.kind().then(done.report)),
         made,
-        fills,
+        corners,
     ))
 }
 

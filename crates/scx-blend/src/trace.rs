@@ -6471,10 +6471,7 @@ fn run<R: Reach>(
     let mut supports = Vec::with_capacity(2);
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
-    let crossed_at = match seam_crossed(body, e, reading.faces) {
-        Some(f) => Some((f, lapped_along(body, e.single()?, f))),
-        None => None,
-    };
+    let crossed_at = seam_crossed(body, e, reading.faces).map(|f| (f, lapped_along(body, e, f)));
     let seam_cut = crossed_at
         .or_else(|| {
             seam_at_joint(body, e, reading.faces, joins, asked.scale().mm())
@@ -6495,13 +6492,7 @@ fn run<R: Reach>(
         });
     let seam_face = seam_cut.map(|c| c.0);
     let seam_near = match seam_face {
-        None => {
-            let [a, b] = e.edges();
-            match seam_beside(body, a, reading.faces, d_hi, stop)? {
-                None if b != a => seam_beside(body, b, reading.faces, d_hi, stop)?,
-                near => near,
-            }
-        }
+        None => seam_beside(body, e, reading.faces, d_hi, stop)?,
         Some(_) => None,
     };
     // the edge's ends its run goes on past (row PF1602)
