@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, VertexId};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_nurbs::Approach;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, Torus};
 
 use super::outside::same_sphere;
@@ -182,6 +182,63 @@ impl Neighbours {
             agree.extend(run.into_iter().map(|k| (k, all)));
         }
         agree
+    }
+}
+
+/// Most parts of an edge [`Assembler::cross_soundly`] looks at.
+const MAX_CROSSED: usize = 256;
+
+/// The share of an edge [`Assembler::cross_soundly`] reads the material's side over.
+const PLACE: f64 = 1.0 / 1024.0;
+
+/// A face on a sphere or a ring torus, as a tube round its centre or its spine.
+struct Rounded<'a> {
+    surface: &'a Surface,
+    /// Whether it looks out of its ball or ring.
+    out: bool,
+    /// The most its normal turns between a point of it and one the reach off, rounded up.
+    off: f64,
+}
+
+impl<'a> Rounded<'a> {
+    /// `None` for another surface, or one with no room for the reach: the normal of a torus turns
+    /// fastest about its tube or, where its hole is the narrower, about the axis.
+    fn of(face: &'a Seen, reach: f64) -> Option<Self> {
+        let (sense, least) = match &face.surface {
+            Surface::Sphere(s) => (s.sense(), Ivl::from(s.radius().mm())),
+            Surface::Torus(t) => {
+                let [major, minor] = [t.major(), t.minor()].map(|r| Ivl::from(r.mm()));
+                let hole = major - minor;
+                (
+                    t.sense(),
+                    Ivl::new(minor.lo.min(hole.lo), minor.hi.min(hole.hi)),
+                )
+            }
+            _ => return None,
+        };
+        let room = least - Ivl::from(reach);
+        (room.lo > 0.0).then(|| Self {
+            surface: &face.surface,
+            out: (sense == Sense::Forward) == face.natural,
+            off: (Ivl::from(reach) / room).hi,
+        })
+    }
+
+    /// The way the face looks at each point of `p`, on its surface or a hair off it.
+    fn normal(&self, p: Point3<Ivl>) -> Option<Vec3<Ivl>> {
+        let from = |o: Point3| p.to_vec() - o.to_vec().map(Ivl::from);
+        let n = match self.surface {
+            Surface::Sphere(s) => from(s.frame().origin()),
+            Surface::Torus(t) => {
+                let w = from(t.frame().origin());
+                let z = t.frame().z().as_vec().map(Ivl::from);
+                let radial = w - z * w.dot(z);
+                w - radial.unit()? * Ivl::from(t.major().mm())
+            }
+            _ => return None,
+        }
+        .unit()?;
+        Some(if self.out { n } else { -n })
     }
 }
 
@@ -356,6 +413,7 @@ impl Assembler<'_> {
             let Some(lifted) = lifted else {
                 continue;
             };
+            let asked = f.loops.iter().flatten().any(|(e, _)| asking.contains(e));
             let winding: Vec<usize> = lifted
                 .iter()
                 .enumerate()
@@ -368,8 +426,7 @@ impl Assembler<'_> {
                 .map(|&(e, _)| e)
                 .collect();
             if self.turn_band_rim(fi, &lifted, &winding, work)?
-                || (f.loops.iter().flatten().any(|(e, _)| asking.contains(e))
-                    && self.rims_face_each_other(fi, &lifted, &winding, work)?)
+                || (asked && self.rims_face_each_other(fi, &lifted, &winding, work)?)
             {
                 bands.insert(fi, rims);
             }
@@ -439,7 +496,7 @@ impl Assembler<'_> {
         };
         for gi in beside.keys() {
             if self.runs_right(*gi, &rim, work)? == Some(true)
-                || other(gi) && self.cross_soundly(fi, *gi, mine, work)
+                || other(gi) && self.cross_soundly(fi, *gi, mine, work)?
             {
                 return Ok(true);
             }
@@ -447,86 +504,91 @@ impl Assembler<'_> {
         Ok(false)
     }
 
-    /// Whether faces `fi` and `gi`, each on a sphere or a torus, cross along an edge of `mine` they
-    /// share, read at its middle, as two faces of a body do. Where that cannot be read they are
-    /// taken not to.
+    /// Whether faces `fi` and `gi`, each on a sphere or a torus, are proved to cross all along every
+    /// edge of `mine` they share, as two faces of a body do.
     ///
     /// They do not where they are tangent within what the file may have meant so: an edge an
-    /// allowance off on a surface of radius `r` turns its normal by the allowance over `r`, and
-    /// each of the two may be as far off on its own.
+    /// allowance off a surface turns its normal by the allowance over the surface's smallest
+    /// radius of curvature ([`Rounded`]), and each of the two may be as far off on its own.
     ///
     /// Nor do they where the shell is inside out there. Two balls that cross bound the two joined,
     /// the lens in both, or one less the other. Face `fi` looking into its ball, `gi` out of its
     /// own and the material all round the edge are the last with every face turned over, or the
-    /// lens with the wrong sense on `fi`.
+    /// lens with the wrong sense on `fi`. Which side the material is on is the same all along an
+    /// edge the two cross on, so it is read at one place.
     fn cross_soundly(
         &self,
         fi: usize,
         gi: usize,
         mine: &[(EdgeId, Sense)],
         work: &mut Work<'_>,
-    ) -> bool {
+    ) -> Result<bool> {
         let Some([f, g]) = self
             .neighbours
             .face(fi)
             .zip(self.neighbours.face(gi))
             .map(<[_; 2]>::from)
         else {
-            return false;
+            return Ok(false);
         };
-        // Whether it looks out of its ball or ring, and how far its normal may be off.
-        let look = |face: &Seen| {
-            let (sense, r) = match &face.surface {
-                Surface::Sphere(s) => (s.sense(), s.radius()),
-                Surface::Torus(t) => (t.sense(), t.minor()),
-                _ => return None,
-            };
-            let out = (sense == Sense::Forward) == face.natural;
-            Some((out, self.allowance() / r.mm()))
-        };
-        let (Some((f_out, a)), Some((g_out, b)), Some(shell)) =
-            (look(f), look(g), self.shells.get(f.shell))
-        else {
-            return false;
-        };
-        let shared = mine
-            .iter()
-            .filter(|&&(e, _)| self.neighbours.shared(gi, e))
-            .find_map(|&(e, way)| {
-                let x = self.edge_in(e)?;
-                let t = x.interval.mid();
-                let p = x.curve.point(t);
-                let mut normal = |face: &Seen| {
-                    let at = face
-                        .surface
-                        .invert(p, None, None, work.budget, work.stop)
-                        .ok()?;
-                    let n = face
-                        .surface
-                        .normal(at.into_foot().at, [Approach::Above; 2])?
-                        .as_vec();
-                    Some(if face.natural { n } else { -n })
-                };
-                let across = normal(g)?.cross(normal(f)?);
-                let along = x.curve.tangent_dir(t, Approach::Above)?.as_vec();
-                // `f` lies left of the edge: the material is all round it where this is positive.
-                let hollow = across.dot(along);
-                Some((
-                    across.length(),
-                    if way == Sense::Forward {
-                        hollow
-                    } else {
-                        -hollow
-                    },
-                ))
-            });
-        let Some((sine, hollow)) = shared else {
-            return false;
+        let reach = self.allowance();
+        let (Some(a), Some(b), Some(shell)) = (
+            Rounded::of(f, reach),
+            Rounded::of(g, reach),
+            self.shells.get(f.shell),
+        ) else {
+            return Ok(false);
         };
         // Round a void, or in a shell the file turns, the faces look into what they enclose.
         let outer = (shell.role != ShellRole::Void) != shell.reversed;
-        let inside_out = f_out != outer && g_out == outer && (hollow > 0.0) == outer;
-        sine > a + b && !inside_out
+        let least = (Ivl::from(a.off) + Ivl::from(b.off)).hi;
+        let mut any = false;
+        for &(e, way) in mine {
+            if !self.neighbours.shared(gi, e) {
+                continue;
+            }
+            let Some(x) = self.edge_in(e) else {
+                return Ok(false);
+            };
+            let across = |lo: f64, hi: f64| {
+                let p = x.curve.enclose_over(lo, hi);
+                Some(b.normal(p)?.cross(a.normal(p)?))
+            };
+            let mut parts = vec![(x.interval.min(), x.interval.max())];
+            let mut looked = 0_usize;
+            while let Some((lo, hi)) = parts.pop() {
+                looked += 1;
+                work.charge(1)?;
+                if across(lo, hi).is_some_and(|n| n.norm().lo > least) {
+                    continue;
+                }
+                let mid = 0.5 * (lo + hi);
+                if looked >= MAX_CROSSED || !(lo < mid && mid < hi) {
+                    return Ok(false);
+                }
+                parts.extend([(mid, hi), (lo, mid)]);
+            }
+            let lo = x.interval.mid();
+            let hi = lo + x.interval.length() * PLACE;
+            let Some(n) = across(lo, hi) else {
+                return Ok(false);
+            };
+            let [along] = x.curve.enclose_jet_over(lo, hi).d;
+            // `f` lies left of the edge: the material is all round it where this is positive.
+            let hollow = n.dot(along) * Ivl::from(way.sign());
+            let round = if hollow.lo > 0.0 {
+                true
+            } else if hollow.hi < 0.0 {
+                false
+            } else {
+                return Ok(false);
+            };
+            if a.out != outer && b.out == outer && round == outer {
+                return Ok(false);
+            }
+            any = true;
+        }
+        Ok(any)
     }
 
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same

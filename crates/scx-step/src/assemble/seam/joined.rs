@@ -121,7 +121,7 @@ impl Assembler<'_> {
                         self.lift(l, &f.surface, &ps, work)
                             .is_some_and(|x| x.turns != [0, 0])
                     });
-                    self.joined_on_sphere(f, s, &rims, &between, winds)
+                    self.joined_on_sphere(f, s, &rims, &between, winds, work)?
                 }
                 _ => self.joined_on_ring(f, &loops, &rims, &between, work)?,
             };
@@ -157,7 +157,8 @@ impl Assembler<'_> {
         rims: &[Loop],
         between: &BTreeSet<EdgeId>,
         winds: bool,
-    ) -> Option<bool> {
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>> {
         let centre = sphere.frame().origin();
         let rims = if outwards(f, sphere) {
             rims.to_vec()
@@ -166,16 +167,28 @@ impl Assembler<'_> {
         };
         for (right, rims) in [(true, rims.clone()), (false, turned(&rims))] {
             if self.seamed_at_poles(sphere, &rims, between, winds) {
-                return None;
+                return Ok(None);
             }
-            if rims
-                .iter()
-                .all(|l| between.iter().find_map(|&e| self.left_of(l, e, centre)) == Some(true))
-            {
-                return Some(right);
+            let mut all = true;
+            for l in &rims {
+                let mut left = None;
+                for &e in between {
+                    work.charge(l.len())?;
+                    left = self.left_of(l, e, centre);
+                    if left.is_some() {
+                        break;
+                    }
+                }
+                all &= left == Some(true);
+                if !all {
+                    break;
+                }
+            }
+            if all {
+                return Ok(Some(right));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Whether a face on `sphere` with `rims` (about the outward normal) and the edges `between`
