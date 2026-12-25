@@ -193,8 +193,9 @@ fn an_order_no_list_tells_is_left_out() {
     assert_eq!((item_1, item_2), (&at(0.0), &at(50.0)));
 }
 
-/// Contexts beside #20's millimetres: metres (#30), no unit (#32), and an inch by way of the
-/// metre (#33) and by way of the millimetre (#36).
+/// Contexts beside #20's millimetres: metres (#30), no unit (#32), an inch by way of the metre
+/// (#33) and by way of the millimetre (#36), and units 2, 3 and 6 steps of rounding above a
+/// millimetre (#40, #43, #46).
 const CONTEXTS: &str = "\
 #30=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#31,#22))REPRESENTATION_CONTEXT('',''));\n\
 #31=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
@@ -204,25 +205,43 @@ const CONTEXTS: &str = "\
 #35=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0254),#31);\n\
 #36=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#37,#22))REPRESENTATION_CONTEXT('',''));\n\
 #37=(CONVERSION_BASED_UNIT('INCH',#38)LENGTH_UNIT()NAMED_UNIT(*));\n\
-#38=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#21);\n";
+#38=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#21);\n\
+#40=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#41,#22))REPRESENTATION_CONTEXT('',''));\n\
+#41=(CONVERSION_BASED_UNIT('NEAR',#42)LENGTH_UNIT()NAMED_UNIT(*));\n\
+#42=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.0000000000000004),#21);\n\
+#43=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#44,#22))REPRESENTATION_CONTEXT('',''));\n\
+#44=(CONVERSION_BASED_UNIT('NEAR',#45)LENGTH_UNIT()NAMED_UNIT(*));\n\
+#45=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.0000000000000007),#21);\n\
+#46=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#47,#22))REPRESENTATION_CONTEXT('',''));\n\
+#47=(CONVERSION_BASED_UNIT('NEAR',#48)LENGTH_UNIT()NAMED_UNIT(*));\n\
+#48=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.0000000000000013),#21);\n";
+
+/// Every order of `all`.
+fn orders(all: &[u64]) -> Vec<Vec<u64>> {
+    if all.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for (k, &first) in all.iter().enumerate() {
+        let rest = [&all[..k], &all[k + 1..]].concat();
+        out.extend(orders(&rest).into_iter().map(|o| [vec![first], o].concat()));
+    }
+    out
+}
 
 /// The placement #2 listed by the representations `linked`, each with its context and linked to
 /// the assembly's #160, which lists `own`: where it stands, or `None` where it is left out for its
-/// units. The same for every order of `linked`, of its ids and of the two items.
+/// units. The same for every order of `linked` and of the two items.
 #[track_caller]
 fn placement_listed_by(own: &[u64], linked: &[u64]) -> Option<f64> {
     let part = rep(170, &[]) + &rep(171, &[101, 1]) + &plain(181, 170, 171);
-    let (forward, back): (Vec<u64>, Vec<u64>) =
-        (linked.to_vec(), linked.iter().rev().copied().collect());
     let mut found: Vec<Option<f64>> = Vec::new();
-    for (contexts, items) in [
-        (&forward, IN_ORDER),
-        (&forward, CROSSED),
-        (&back, IN_ORDER),
-        (&back, CROSSED),
-    ] {
+    for (contexts, items) in orders(linked)
+        .iter()
+        .flat_map(|o| [(o, IN_ORDER), (o, CROSSED)])
+    {
         let mut shapes = CONTEXTS.to_owned() + &part + &rep(160, own);
-        for (id, context) in (161..).zip(contexts) {
+        for (id, context) in (261..).zip(contexts) {
             let _ = writeln!(shapes, "#{id}=SHAPE_REPRESENTATION('',(#1,#2),#{context});");
             shapes += &plain(id + 30, 160, id);
         }
@@ -248,11 +267,7 @@ fn placement_listed_by(own: &[u64], linked: &[u64]) -> Option<f64> {
             s.left_out
         );
     }
-    let near = |a: Option<f64>, b: Option<f64>| match (a, b) {
-        (Some(a), Some(b)) => (a - b).abs() < 1e-9,
-        (a, b) => a == b,
-    };
-    assert!(found.iter().all(|x| near(*x, found[0])), "{found:?}");
+    assert!(found.iter().all(|x| *x == found[0]), "{found:?}");
     found[0]
 }
 
@@ -273,21 +288,29 @@ fn an_items_lengths_are_in_the_units_of_the_representation_that_lists_it() {
     assert_eq!(by(&[mm, none, metre]), None);
     assert!((by(&[inch, other_inch]).unwrap() - 1270.0).abs() < 1e-9);
     assert_eq!(placement_listed_by(&[3, 2], &[mm, metre]), Some(50.0));
+    // Factors a rounding apart are one unit where the least and the greatest are. Between #20 and
+    // #46 there is more, though #43 is near to both.
+    let (near, middle, far) = (40, 43, 46);
+    assert_eq!(by(&[mm, near, middle]), Some(50.0));
+    assert_eq!(by(&[mm, middle]), Some(50.0));
+    assert!(by(&[middle, far]).is_some());
+    assert_eq!(by(&[mm, middle, far]), None);
 }
 
 /// An origin has no length, so different units of the representations that list it change nothing:
 /// the products of a file often share one.
 #[test]
 fn an_origin_listed_in_different_units_is_the_same_origin() {
-    stands_at_50(
-        &(CONTEXTS.to_owned()
-            + &rep(160, &[3, 2])
-            + &rep(170, &[])
-            + &rep(171, &[101, 1])
-            + "#172=SHAPE_REPRESENTATION('',(#1),#30);\n"
-            + &plain(181, 170, 171)
-            + &plain(182, 170, 172)),
-    );
+    for contexts in [vec![20, 30], vec![20, 43, 46], vec![30, 32, 33]] {
+        for order in orders(&contexts) {
+            let mut shapes = CONTEXTS.to_owned() + &rep(160, &[3, 2]) + &rep(170, &[101]);
+            for (id, context) in (271..).zip(order) {
+                let _ = writeln!(shapes, "#{id}=SHAPE_REPRESENTATION('',(#1),#{context});");
+                shapes += &plain(id + 30, 170, id);
+            }
+            stands_at_50(&shapes);
+        }
+    }
 }
 
 /// Links that run in a ring, twice between the same two or from one representation to itself

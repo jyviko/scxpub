@@ -73,14 +73,12 @@ impl Listed {
             all.extend(rep.items.iter().map(|i| (i.entity, who, unit)));
         }
         all.sort_by_key(|&(item, who, _)| (item, who));
-        all.dedup_by(|next, kept| {
-            let same = (next.0, next.1) == (kept.0, kept.1);
-            if same {
-                kept.2 = agreed(kept.2, next.2);
-            }
-            same
+        let same = |a: &(u64, usize, Unit), b: &(u64, usize, Unit)| (a.0, a.1) == (b.0, b.1);
+        let units = all.chunk_by(same).filter_map(|listers| {
+            let &(item, who, _) = listers.first()?;
+            Some((item, who, agreed(listers.iter().map(|l| l.2))))
         });
-        Self(all)
+        Self(units.collect())
     }
 
     /// The length unit `who` lists `item` in; none where it does not list it.
@@ -172,13 +170,24 @@ impl Sides {
     }
 }
 
-/// The unit two representations name for one item: the one that names one, or both alike but for
-/// the rounding of a conversion (an inch by way of the metre).
-fn agreed(a: Unit, b: Unit) -> Unit {
-    match (a, b) {
-        (Unit::Missing, unit) | (unit, Unit::Missing) => unit,
-        (Unit::Named(x), Unit::Named(y)) if (x - y).abs() <= 4.0 * f64::EPSILON * x.max(y) => a,
-        _ => Unit::Conflicting,
+/// The unit the representations that list one item name for it, whatever their order: the least
+/// factor any names, where the greatest is the same but for the rounding of a conversion (an inch
+/// by way of the metre). Those that name none say nothing.
+fn agreed(units: impl Iterator<Item = Unit>) -> Unit {
+    let mut named: Option<(f64, f64)> = None;
+    for unit in units {
+        match unit {
+            Unit::Missing => {}
+            Unit::Named(x) => {
+                named = Some(named.map_or((x, x), |(least, most)| (least.min(x), most.max(x))));
+            }
+            Unit::Conflicting => return Unit::Conflicting,
+        }
+    }
+    match named {
+        None => Unit::Missing,
+        Some((least, most)) if most - least <= 4.0 * f64::EPSILON * most => Unit::Named(least),
+        Some(_) => Unit::Conflicting,
     }
 }
 
