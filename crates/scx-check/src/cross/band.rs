@@ -1052,6 +1052,55 @@ impl Strip {
     }
 }
 
+/// The boxes `parts` of a band as they are asked, each one no wider along an axis than `least`
+/// (`allowed` over the face's largest speed along it) asked with the part it touches there, the
+/// one that grows the least (row `PF8080`). Two runs of a tube overlap by the slack of their
+/// enclosures, and the sweep that lays the tube's boxes disjoint makes a box of that overlap: a
+/// millionth of a millimetre wide on a turned slit's bevels, where the two faces' own joint runs
+/// through it and the intersector can't take a step inside. The boxes asked cover the parts, so no
+/// common point is missed; they may overlap, and what is asked twice is answered twice.
+pub(super) fn with_slivers_joined(mut parts: Vec<Extent2d>, least: [f64; 2]) -> Vec<Extent2d> {
+    let sides = |b: &Extent2d| [(b.x_min(), b.x_max()), (b.y_min(), b.y_max())];
+    let mut i = 0;
+    while let Some(&part) = parts.get(i) {
+        let near = sides(&part)
+            .into_iter()
+            .zip(least)
+            .enumerate()
+            .filter(|(_, ((lo, hi), w))| hi - lo <= *w)
+            .flat_map(|(axis, _)| {
+                parts
+                    .iter()
+                    .enumerate()
+                    .filter(move |&(j, b)| {
+                        let (mine, other) = (sides(&part), sides(b));
+                        let meet = |k: usize| {
+                            matches!((mine.get(k), other.get(k)), (Some(m), Some(o))
+                                if m.0 <= o.1 && o.0 <= m.1)
+                        };
+                        let beside = matches!((mine.get(axis), other.get(axis)), (Some(m), Some(o))
+                            if m.0 == o.1 || o.0 == m.1);
+                        j != i && beside && meet(1 - axis)
+                    })
+                    .map(|(j, b)| (j, b.union(part)))
+            })
+            .min_by(|(_, a), (_, b)| {
+                (a.x_length() * a.y_length()).total_cmp(&(b.x_length() * b.y_length()))
+            });
+        match near {
+            Some((j, joined)) => {
+                if let Some(b) = parts.get_mut(j) {
+                    *b = joined;
+                }
+                parts.remove(i);
+                // a part before this one that has just grown is no narrower, so none is missed
+            }
+            None => i += 1,
+        }
+    }
+    parts
+}
+
 impl Strip {
     /// The band's copies a period over that lie in `asked`, the part asked of a face whose uv
     /// box is `window` (module doc, "Windows longer than a period"), less the band itself. Empty
@@ -5818,6 +5867,38 @@ mod tests {
                 "{theta} {:e}",
                 via.gap
             );
+        }
+    }
+
+    /// Row `PF8080`: a box narrower than asked is joined to the neighbour it touches that grows
+    /// the least, along either axis; the boxes still cover every part, and a narrow box that
+    /// touches none, or boxes wide enough, stay as they are.
+    #[test]
+    fn a_sliver_between_two_boxes_is_asked_with_one_of_them() {
+        let bx = |x0: f64, y0: f64, x1: f64, y1: f64, turned: bool| {
+            if turned {
+                Extent2d::from_bounds(y0, x0, y1, x1)
+            } else {
+                Extent2d::from_bounds(x0, y0, x1, y1)
+            }
+            .unwrap_or_else(|| unreachable!())
+        };
+        for turned in [false, true] {
+            let parts = vec![
+                bx(0.0, 0.0, 1.0, 0.5, turned),
+                bx(1.0, 0.0, 1.000_001, 0.9, turned),
+                bx(1.000_001, 0.4, 2.0, 0.9, turned),
+            ];
+            let least = if turned { [0.0, 1e-5] } else { [1e-5, 0.0] };
+            let joined = with_slivers_joined(parts.clone(), least);
+            assert_eq!(joined.len(), 2, "{joined:?}");
+            for p in &parts {
+                assert!(joined.iter().any(|j| j.union(*p) == *j), "{p:?} {joined:?}");
+            }
+            assert!(joined.contains(&parts[0]) || joined.contains(&parts[2]));
+            assert_eq!(with_slivers_joined(parts.clone(), [1e-7; 2]), parts);
+            let alone = vec![parts[0], bx(1.5, 0.0, 1.500_001, 0.9, turned)];
+            assert_eq!(with_slivers_joined(alone.clone(), least), alone);
         }
     }
 }

@@ -3377,12 +3377,21 @@ fn pair<'n, 'b: 'n>(
                 .map(|((_, [s, _]), [lap, _])| (s, lap.as_slice())),
             ia_box,
         );
+        // How wide a box of the first face is at least along each axis to reach the allowance
+        // across (0 where its speeds are not had: no box is narrower).
+        // perf: PF8080: a sweep over a band's boxes, and fewer asks where one is joined.
+        let least = face_speeds[0]
+            .as_ref()
+            .and_then(band::speeds_of)
+            .map_or([0.0; 2], |m| {
+                m.map(|m| if m > 0.0 { allowed / m } else { 0.0 })
+            });
         // The box pairs asked: the first face's rest against the second's box, then each
         // band's pieces against the second face's box less that band (`asks`).
         let mut asked = asks::Asks::new(
             core::iter::once((rest, vec![ib_box])).chain(bands.iter().zip(&laps).map(
                 |((_, [band_a, band_b]), [lap_a, lap_b])| {
-                    let mut within = band_a.within(ia_box);
+                    let mut within = band::with_slivers_joined(band_a.within(ia_box), least);
                     within.extend_from_slice(lap_a);
                     let other = core::iter::once((band_b, lap_b.as_slice()));
                     (within, band::beyond_all(other, ib_box))
