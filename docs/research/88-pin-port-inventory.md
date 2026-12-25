@@ -161400,3 +161400,20 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF8527 as built (2026-12-25): a STEP export takes the lowest edition of AP242 that fits, or the one named (PR #439, #422)
+
+- `WriteOptions::edition` is `EditionChoice::LowestThatFits` (the default) or `Named` (`in_edition`), `scx-step` `write/edition.rs`,
+  maxwxyz. It sets the identifier in `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`. `Written::edition` is the one
+  taken, `Written::needing` what in the file edition 1 does not hold.
+- What a named edition does not hold is left out with what rests on it (`write/pmi/records.rs`), each in `Written::omitted` with its
+  cause; never the shape. The pin always writes edition 1 and has no such list.
+- No record needs a later edition yet, so with none named the file is byte for byte the one written before. The first to need one are
+  persistent identifiers and composite layers (edition 4): they report it to `Needs`.
+- A PMI record no edition can hold still refuses the file: leaving it out and listing it, the list before writing and the strict option
+  are PR #446's.
+- The 169 entities the writer uses were compared again with the published long forms of editions 1 to 3 (not 4): all there, the
+  same attributes but for the two widened types research 100 names.
+- The validation property of one tolerance or size stays in edition 1, though that schema's `characterized_definition` takes neither:
+  research 100, "The editions of AP242".
+- Tests: `scx-step` `tests/write/edition.rs`, `src/write/edition/tests.rs`.
