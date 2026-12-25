@@ -83,7 +83,7 @@ use scx_surface::{
 
 use crate::ball_ring::{SeamAtPlane, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
-use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
+use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face, passes_by};
 use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
@@ -12331,8 +12331,8 @@ pub(crate) fn dip_closed(
 }
 
 /// Whether the points `ends` stand between the two crossings of the seam `e` of `side`, a ball's or a
-/// ring's, with a plane face of `faces` ([`seam_at_plane`]), at least one of them on the seam. A
-/// ring's other seam may cut the section between the two.
+/// ring's, with a plane face of `faces` ([`seam_at_plane`]), both beside the seam's own arc and at
+/// least one of them on it. A ring's other seam may cut the section between the two.
 // perf: per section's piece read along an edge with an end at a point on it: one kind match, and
 // the closed form for such a seam.
 fn passes_seam(
@@ -12346,7 +12346,7 @@ fn passes_seam(
     };
     let EdgeShape::Curve {
         curve: Curve::Circle(c),
-        ..
+        interval,
     } = ed.shape()
     else {
         return false;
@@ -12388,16 +12388,17 @@ fn passes_seam(
             return false;
         };
         // the other end may be a turn on from its own parameter
-        [t1, t1 - TAU, t1 + TAU]
-            .into_iter()
-            .any(|t| (lo - slack..=hi + slack).contains(&t))
+        [t1, t1 - TAU, t1 + TAU].into_iter().any(|t| {
+            (lo - slack..=hi + slack).contains(&t)
+                && (interval.min() - slack..=interval.max() + slack).contains(&t)
+        })
     })
 }
 
 /// Whether `p`, a touch of a ball or a ring with a plane, is only where a seam of the one comes near
-/// the other: the seam stands apart from the plane there or crosses it on both sides of `p`
-/// ([`seam_at_plane`]), so the two surfaces' section passes `p` by. No surface touches the plane at
-/// a point where that is told.
+/// the other: the seam is told to cross the plane or to miss it ([`seam_at_plane`]), `p` is beside the
+/// seam's own arc, and from the seam's place there the plane is farther along the surface than the
+/// reach ([`passes_by`]), so the two surfaces' section passes `p` by.
 // perf: per touch of such a pair, one distance per circle edge of the turned face, and the closed
 // form for a seam the touch is on.
 fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) -> bool {
@@ -12413,17 +12414,32 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
             own.loops().flat_map(scx_brep::Loop::uses).any(|u| {
                 let EdgeShape::Curve {
                     curve: Curve::Circle(c),
-                    ..
+                    interval,
                 } = u.edge().shape()
                 else {
                     return false;
                 };
-                let off = p - c.frame().origin();
-                let up = off.dot(c.frame().z().as_vec());
-                let out = (off - c.frame().z().as_vec() * up).length() - c.radius().mm();
-                fmath::hypot(up, out) <= reach
-                    && seam_surface(ops.of(side), u.edge()) == Some(k)
-                    && seam_at_plane((k, 0.0), c, (plane, 0.0), 0.0, reach).is_some()
+                let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+                let off = p - o;
+                let up = off.dot(z);
+                let (flat, r) = (off - z * up, c.radius().mm());
+                let out = flat.length();
+                if !(out > 0.0 && fmath::hypot(up, out - r) <= reach)
+                    || seam_surface(ops.of(side), u.edge()) != Some(k)
+                {
+                    return false;
+                }
+                // the seam's own place beside `p`, on its arc
+                let t = fmath::atan2(
+                    flat.dot(c.frame().y().as_vec()) * c.sense().sign(),
+                    flat.dot(c.frame().x().as_vec()),
+                );
+                let (min, max) = (interval.min(), interval.max());
+                let t = min + (t - min).rem_euclid(TAU);
+                let slack = reach / r;
+                (t <= max + slack || t >= min + TAU - slack)
+                    && seam_at_plane((k, 0.0), c, (plane, 0.0), t, reach).is_some()
+                    && passes_by((k, 0.0), o + flat * (r / out), plane, reach)
             })
         })
 }

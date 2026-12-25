@@ -39,8 +39,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
 use scx_surface::{
-    Aim, Contact as HitContact, CurveSurfaceHit, GapError, KNOT_RANGE_SLACK, OnSurface, Short,
-    Sphere, Surface, SurfaceError, curve_on_surface, grown_by, intersect_curve_apart,
+    Aim, Contact as HitContact, CurveSurfaceHit, GapError, KNOT_RANGE_SLACK, OnSurface, Plane,
+    Short, Sphere, Surface, SurfaceError, curve_on_surface, grown_by, intersect_curve_apart,
     intersect_curve_ranged, read_as,
 };
 
@@ -2634,7 +2634,7 @@ pub(crate) fn plane_run_gap(
 /// A certified bound on how far the point of `line` at `t` stands from the plane through the
 /// origin of `plane` along its x and y axes, in outward-rounded intervals: not finite, or a NaN,
 /// where there is none.
-fn off_plane(line: &Line, t: f64, plane: &scx_surface::Plane) -> f64 {
+fn off_plane(line: &Line, t: f64, plane: &Plane) -> f64 {
     let f = plane.frame();
     let [x, z] = [f.x(), f.z()].map(|d| d.as_vec().map(Ivl::from));
     // The y axis is not stored: it is `z` across `x`, and the two need not be square to a rounding.
@@ -3208,51 +3208,54 @@ fn pole_apart(
     let Some((k, p)) = smooth_at(ops.of(side), v) else {
         return Ok(false);
     };
-    if seam_tells(ops, side, v, (k, 0.0), other) {
-        return Ok(true);
-    }
     if let Some(told) = clear_of((k, 0.0), p, (ops, side, other), known, reach, budget, stop)? {
         return Ok(told);
     }
     between_faces(ops, side, v, other, reach, budget, stop)
 }
 
-/// Whether a seam of the ring `k` that ends at `v`, where the ring's seams meet, is told to miss the
-/// plane face `other` or to cross it on both sides of `v`, each time farther off than the
-/// coincidence ([`seam_at_plane`]): `v` is then no place of the plane, as its seam is none there
-/// (PF8672). [`clear_of`] tells the same by its own bounds, a few `1e-12` mm later. `false` for a ball,
-/// whose poles are ends of one seam.
-// perf: the closed form per circle edge at the one vertex of a ring near a plane.
-fn seam_tells(
-    ops: Operands<'_>,
-    side: Side,
-    v: VertexId,
-    (k, off): (&Surface, f64),
-    other: Face<'_>,
-) -> bool {
-    let (Surface::Torus(_), Surface::Plane(plane)) = (k, other.surface()) else {
-        return false;
-    };
-    let Some(vx) = ops.of(side).vertex(v) else {
-        return false;
-    };
-    vx.edges().any(|ed| {
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            interval,
-        } = ed.shape()
-        else {
-            return false;
-        };
-        let reach = ops.coincidence(recorded(ed.accuracy()), None);
-        let slack = reach / c.radius().mm();
-        let at = interval.min();
-        match seam_at_plane((k, off), c, (plane, 0.0), at, reach) {
-            Some(SeamAtPlane::Apart) => true,
-            Some(SeamAtPlane::Crosses([lo, hi])) => lo + slack < at && at < hi - slack,
-            None => false,
+/// The centre of the round of the ball or the ring `k` through its point `p` that the normal there
+/// runs from, and the least radius `k` bends by. `None` for any other surface.
+fn round_through(k: &Surface, p: Point3) -> Option<(Point3, f64)> {
+    match k {
+        Surface::Sphere(k) => Some((k.frame().origin(), k.radius().mm())),
+        Surface::Torus(t) => {
+            let (o, z) = (t.frame().origin(), t.frame().z().as_vec());
+            let out = ((p - o) - z * (p - o).dot(z)).normalized()?;
+            Some((o + *out * t.major().mm(), 1.0 / bend_bound(k, p, 0.0)?))
         }
-    })
+        _ => None,
+    }
+}
+
+/// Whether the ball or the ring `k` comes nowhere within `reach` of its point `p` to the plane
+/// `plane` (PF8672): a step of `reach` along `k` the steepest way towards the plane ends short of it by
+/// more than the rounding and than the face stands `off` `k`. Asked at the one place, of nothing beside
+/// it: a seam may cross the plane farther on and `p` still be on it. The steepest way is the
+/// nearest to the square of the bend over the step, which is why `k` has to slope far more than it
+/// bends within `reach`; `false` where it does not.
+// perf: one closed-form foot on `k`.
+pub(crate) fn passes_by((k, off): (&Surface, f64), p: Point3, plane: &Plane, reach: f64) -> bool {
+    let Some((c, r)) = round_through(k, p) else {
+        return false;
+    };
+    let Some(no) = (p - c).normalized() else {
+        return false;
+    };
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let h = (p - o).dot(n);
+    let w = n - *no * n.dot(*no);
+    let sin = w.length();
+    if sin.is_nan() || sin <= 1e3 * reach / r {
+        return false;
+    }
+    let to = p - w * (h.signum() * reach / sin);
+    let q = match k {
+        Surface::Torus(k) => k.invert(to, None).foot().point,
+        Surface::Sphere(k) => k.invert(to, None).foot().point,
+        _ => return false,
+    };
+    (q - o).dot(n) * h.signum() > rounding_of_copies(size_of(&[p, o])).mm() + off
 }
 
 /// Whether the place `p` of the surface `k`, smooth there, is apart from `other`, a face of the side
@@ -3295,19 +3298,8 @@ fn clear_of(
     };
     // The centre of the surface's round through the vertex that its normal there runs from, and the
     // least radius it bends by.
-    let (c, r) = match k {
-        Surface::Sphere(k) => (k.frame().origin(), k.radius().mm()),
-        Surface::Torus(k) => {
-            let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
-            let (Some(out), Some(bend)) = (
-                ((p - o) - z * (p - o).dot(z)).normalized(),
-                bend_bound(&Surface::Torus(*k), p, 0.0),
-            ) else {
-                return Ok(Some(false));
-            };
-            (o + *out * k.major().mm(), 1.0 / bend)
-        }
-        _ => return Ok(Some(false)),
+    let Some((c, r)) = round_through(k, p) else {
+        return Ok(Some(false));
     };
     let Some(no) = (p - c).normalized() else {
         return Ok(Some(false));
@@ -3345,7 +3337,12 @@ fn clear_of(
     // at most a half.
     let left =
         h.abs() - sin * arc - arc * arc / (2.0 * r) - bend * across * across / 2.0 * (1.0 + y * y);
-    if left <= rounding_of_copies(size_of(&[p])).mm() + off {
+    let kept = match (k, other.surface()) {
+        // the same with nothing given away, as the ring's seams are told (`seam_at_plane`)
+        (Surface::Torus(_), Surface::Plane(plane)) => passes_by((k, off), p, plane, reach),
+        _ => left > rounding_of_copies(size_of(&[p])).mm() + off,
+    };
+    if !kept {
         return Ok((!matches!(k, Surface::Sphere(_))).then_some(false));
     }
     let s = h.abs() / sin;
@@ -3429,9 +3426,7 @@ fn net_corners(
                     break;
                 };
                 let of = (ops, side, other);
-                if seam_tells(ops, side, v, (&k, gap), other)
-                    || clear_of((&k, gap), p, of, None, reach, budget, stop)? == Some(true)
-                {
+                if clear_of((&k, gap), p, of, None, reach, budget, stop)? == Some(true) {
                     out.push((side, v, g));
                 }
             }
@@ -6354,13 +6349,13 @@ mod parts_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod pole_tests {
-    use scx_brep::{Brep, Document};
+    use scx_brep::{Brep, Document, Face};
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::Surface;
-    use scx_testkit::bodies::made::{block, sphere};
+    use scx_testkit::bodies::made::{block, sphere, torus};
 
     use super::pole_apart;
     use crate::geom::{Operands, Side};
@@ -6393,6 +6388,69 @@ mod pole_tests {
             &Stop::new(),
         )
         .unwrap()
+    }
+
+    /// The vertex where a ring's seam round the axis, cut in two, meets a slanted plane exactly is
+    /// on that plane, though the seam is told to cross it there and a long way off (PF8672, review
+    /// 1282A): as either end of the parts, and with the ring as either operand.
+    #[test]
+    fn a_split_seam_s_vertex_on_a_plane_is_not_apart_from_it() {
+        let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+        let home = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let ring = torus(&home, mm(8.0), mm(3.0), &doc).unwrap().body;
+        let round = |e: &scx_brep::Edge<'_>| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => (c.radius().mm() - 11.0).abs() < 1e-9,
+            _ => false,
+        };
+        let round = ring.edges().find(round).unwrap().id();
+        let half = scx_num::fmath::acos(10.99 / 11.0);
+        // the face on x + z = 10.99, the block past it
+        let (n, x) = (Vec3::X + Vec3::Z, Vec3::X - Vec3::Z);
+        let corner = Point3::new(5.495, 0.0, 5.495) - x * 10.0 - n.cross(x) * 5.0;
+        let at = Frame::new(corner, n, x).unwrap();
+        let flat = block(&at, [mm(30.0), mm(30.0), mm(10.0)], &doc).unwrap();
+        let flat = flat.body;
+        let on_it = |f: &Face<'_>| match f.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                (n.x - n.z).abs() < 1e-9
+                    && ((Point3::new(10.99, 0.0, 0.0) - p.frame().origin()).dot(n)).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let face = flat.faces().find(on_it).expect("the slanted face");
+        for t in [half, core::f64::consts::TAU - half] {
+            let mut d = ring.edit();
+            let (v, _) = d.split_edge(round, t).unwrap();
+            let split = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            for side in [Side::A, Side::B] {
+                let ops = match side {
+                    Side::A => Operands {
+                        a: &split,
+                        b: &flat,
+                    },
+                    Side::B => Operands {
+                        a: &flat,
+                        b: &split,
+                    },
+                };
+                let apart = pole_apart(
+                    ops,
+                    side,
+                    v,
+                    face,
+                    None,
+                    ops.coincidence(None, None),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert!(!apart.unwrap(), "{t} {side:?}");
+            }
+        }
     }
 
     /// PF6281: whether the seam of a ball (radius 5) about y, in the half plane `x = 0`,

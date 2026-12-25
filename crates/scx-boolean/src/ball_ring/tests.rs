@@ -13,6 +13,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Sphere, Surface, Torus};
 
 use super::{Ring, SeamAtPlane, on_edge, seam_at_plane, short_arc};
+use crate::contact::passes_by;
 
 const ZONE: f64 = 1e-5;
 
@@ -307,5 +308,28 @@ fn a_ring_s_seam_meets_a_plane_where_the_ring_s_section_does() {
                 "a touch {round} {at}"
             );
         }
+    }
+}
+
+/// The place on the ring's seam is asked of the surface there alone (PF8672): where the seam crosses
+/// the plane the place is on it, though a step along the seam the plane is well clear of both sides
+/// of the seam's top; and beside the place where the section passes the seam by most, the seam may be
+/// told and the place still be within the reach.
+#[test]
+fn a_place_on_a_ring_s_seam_is_clear_of_a_plane_by_the_surface_there() {
+    use scx_num::fmath::{acos, cos, sin};
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = Surface::Torus(Torus::new(f, mm(8.0), mm(3.0), Sense::Forward).unwrap());
+    let over = Point3::new(10.99, 0.0, 0.0);
+    let plane = Plane::new(Frame::new(over, Vec3::X + Vec3::Z, Vec3::Y).unwrap());
+    let half = acos(10.99 / 11.0);
+    let at = |t: f64| Point3::new(11.0 * cos(t), 11.0 * sin(t), 0.0);
+    let clear = |t: f64| passes_by((&ring, 0.0), at(t), &plane, 1e-5);
+    for t in [half, -half, half + 1e-6, half - 1e-6] {
+        assert!(!clear(t), "{t}");
+    }
+    for t in [0.0, half / 2.0, half + 1e-3, half - 1e-3, 1.0] {
+        assert!(clear(t), "{t}");
     }
 }

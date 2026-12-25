@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Contacts;
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -325,6 +326,98 @@ fn a_net_ring_s_seam_and_its_corner_are_read_as_the_ring_s() {
                 past
             };
             assert!((volume - want).abs() <= 1e-3, "{of}: {volume} not {want}");
+        }
+    }
+}
+
+/// Beside the vertex the two seams share (PF8672): the section passes the one seam by a hair over the
+/// resolution at most, `1e-4` rad from the vertex along it, and stands within the resolution of the vertex,
+/// so the vertex is on the flat between that seam's two crossings. The section leaves it on the
+/// one side in a direction that crosses the seam's, though the two meet again only at the crossing.
+/// All three operations, either seam.
+#[test]
+fn a_flat_that_passes_a_ring_s_seam_beside_the_other_seam_holds_their_vertex() {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = torus(&f, mm(RING.0), mm(RING.1), &Document::default());
+    let ring = ring.unwrap().body;
+    let whole = 2.0 * PI * PI * RING.0 * RING.1 * RING.1;
+    let lean = (FLAT / R).acos();
+    // round the axis the vertex is within the resolution up to a pass of about 1.009, round the tube
+    // up to about 1.0025: below and above
+    for (round, lean, k) in [
+        (true, lean, 2.000_1),
+        (true, -lean, 2.01),
+        (true, lean, 2.05),
+        (false, -lean, 2.000_1),
+        (false, lean, 2.02),
+    ] {
+        let (n, far) = beside_seam(&f, round, 1e-4, lean, k * 5e-6);
+        let past = past_plane(far, n.z);
+        let tool = beyond(f.origin(), n, far);
+        let size = 40.0_f64.powi(2) * 20.0;
+        for (op, want) in [
+            (BooleanOp::Subtract, whole - past),
+            (BooleanOp::Intersect, past),
+            (BooleanOp::Union, whole + size - past),
+        ] {
+            let of = format!("round {round} lean {lean} k {k} {op:?}");
+            let (body, volume) = built(&ring, &tool, op, (Proofs::Prove, true), &of)
+                .unwrap_or_else(|e| panic!("{of}: {e:?}"));
+            assert!((volume - want).abs() <= 1e-3, "{of}: {volume} not {want}");
+            if op == BooleanOp::Subtract {
+                assert_eq!(body.edges().count(), 6, "{of}");
+            }
+        }
+    }
+}
+
+/// A ring whose seam round the axis is cut in two where it meets a slanted plane, exactly: the new
+/// vertex is an end of the one part and the start of the other, and it is on the plane, though the seam
+/// is told to cross it there and a long way off. Either operand first.
+#[test]
+fn a_vertex_where_a_ring_s_split_seam_crosses_a_flat_is_on_it() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = torus(&f, mm(RING.0), mm(RING.1), &doc).unwrap().body;
+    let round = ring
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => (c.radius().mm() - R).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let whole = 2.0 * PI * PI * RING.0 * RING.1 * RING.1;
+    let (half, sin) = ((10.99 / R).acos(), 0.5_f64.sqrt());
+    let past = past_plane(10.99 * sin, sin);
+    let tool = beyond(Point3::ORIGIN, Vec3::new(sin, 0.0, sin), 10.99 * sin);
+    let size = 40.0_f64.powi(2) * 20.0;
+    for t in [half, 2.0 * PI - half] {
+        let mut d = ring.edit();
+        let (v, _) = d.split_edge(round, t).unwrap();
+        let split = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let place = split.vertex(v).unwrap().point();
+        for (a, b, op, want) in [
+            (&split, &tool, BooleanOp::Subtract, whole - past),
+            (&tool, &split, BooleanOp::Subtract, size - past),
+            (&split, &tool, BooleanOp::Intersect, past),
+            (&tool, &split, BooleanOp::Intersect, past),
+            (&split, &tool, BooleanOp::Union, whole + size - past),
+            (&tool, &split, BooleanOp::Union, whole + size - past),
+        ] {
+            let of = format!("split at {t} {op:?}");
+            let (body, volume) = built(a, b, op, (Proofs::Prove, true), &of)
+                .unwrap_or_else(|e| panic!("{of}: {e:?}"));
+            assert!((volume - want).abs() <= 1e-3, "{of}: {volume} not {want}");
+            // on the cut's rim: one vertex there, that the rim passes
+            let there = body.vertices().filter(|v| v.point().distance(place) < 1e-4);
+            let edges: Vec<usize> = there.map(|v| v.edges().count()).collect();
+            assert!(matches!(edges[..], [n] if n >= 2), "{of}: {edges:?}");
         }
     }
 }

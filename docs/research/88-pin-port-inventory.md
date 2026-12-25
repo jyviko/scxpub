@@ -162534,15 +162534,19 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
   reviews 1273U and 1275G are as they were: the stored circle has to agree, and far parameters are not told.
 - **Where the two seams meet.** The ring's seams share a vertex, as smooth a place as a ball's pole, and it was held on the plane by its
   distance alone. `pole_apart` is asked of it too, against a plane (`smooth_at`); a net's is asked before stage 2 (`net_corners`).
-  Where a seam that ends there is told to miss the plane, or to cross it on both sides of the vertex, the vertex follows it (`seam_tells`).
+  The vertex is asked of the surface there alone (`passes_by`: a step of the coincidence along the ring, the steepest way, ends short of the
+  plane), not of its seams: a seam may cross the plane twice well away along itself and the vertex still be on it (review 1282A).
+- **A lens at that vertex.** Beside the vertex, a section may pass the one seam by a hair over the coincidence and the vertex by less. The
+  vertex is then on the plane between the seam's two crossings, and the section leaves it across the seam's direction though the
+  two do not cross; the walk took them in the wrong order, `Defect(Seeds)`. A circle meets a plane twice at most, so the seam's piece between
+  its crossings has no point on a section in that plane, and the two are ordered by their middles (`imprint.rs` `seam_apart`).
 - **The touch the closed form gives.** The plane's section is clipped to the ring's uv box, and a section stopping within the
-  coincidence of the box's side came back as a touch as well. Where the seam rule tells crossings or none, that touch is dropped
-  (`off_the_seam`); a union refused `TouchUnshared` on it.
+  coincidence of the box's side came back as a touch as well. Where the seam rule tells crossings or none, the touch is beside the seam's own arc, and the
+  plane is farther than the coincidence along the surface from the seam there (`passes_by`), that touch is dropped (`off_the_seam`); a union refused `TouchUnshared` on it.
 - **The section's piece between two crossings.** At a hair over the tolerance the piece runs within its own fitted accuracy of the seam
   and was judged to run along it. A piece that ends in the seam's told crossings, or lies between them, is kept (`passes_seam`).
-- Open, refused as a defect and never built wrong: a section passing the seam by a hair over the coincidence (up to 1.005 resolutions)
-  whose farthest point lies 1e-4 rad beside the vertex the two seams share, where that vertex is still within the coincidence of the
-  plane; and a plane leaning 1.2 rad that stops just one resolution short of the seam round the axis (union and difference).
+- Open, refused as a defect: a plane leaning 1.2 rad that stops just one resolution short of the seam round the axis (union and
+  difference); before this row it was refused there over a wider range.
 - Open as before: where the section is a touch a little short of the seam, the full check finds a sharp trim (`TrimShape`, `Sharp`) at two of
   the 16 places swept, a net ring and a moved one. The values are those from before this row; six of eighteen such bodies are gone.
 - Not covered: a seam of a cylinder, a cone or a revolved wall, and a ring's seam against anything but a plane.
