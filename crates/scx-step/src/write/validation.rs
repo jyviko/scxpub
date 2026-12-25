@@ -33,6 +33,7 @@ use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
 use super::topology::in_surface_model;
+use crate::validation::sums::{Total, known, norm};
 
 pub(crate) mod assembly;
 
@@ -92,23 +93,6 @@ fn in_mass(f: Face<'_>) -> bool {
         .any(|&side| !f.shell(side).region().is_solid())
 }
 
-/// A sum of estimates, and how far it may be off: by the error of each and by its own rounding.
-#[derive(Clone, Copy, Default)]
-struct Total {
-    value: f64,
-    error: f64,
-}
-
-impl Total {
-    /// Adds `times` times the estimate `x`.
-    fn add(&mut self, times: f64, x: f64, error: f64) {
-        let x = times * x;
-        self.value += x;
-        // Each of the two is half of this off at most; the rest is for the error's own rounding.
-        self.error += times * error + f64::EPSILON * (x.abs() + self.value.abs());
-    }
-}
-
 /// The volume or the area of some bodies or faces, and its first moment about a reference.
 #[derive(Clone, Copy, Default)]
 struct Moment {
@@ -149,7 +133,7 @@ impl Moment {
         let [x, y, z] = self.first;
         let [x, y, z] = [axis(x, about.x), axis(y, about.y), axis(z, about.z)];
         let off = if error < value {
-            Vec3::new(x.1, y.1, z.1).length()
+            norm([x.1, y.1, z.1])
         } else {
             f64::INFINITY
         };
@@ -172,7 +156,7 @@ pub(crate) fn totals<'b>(
     let boxes = bodies.clone().into_iter();
     let about_all = (boxes.filter_map(|(b, _)| b.bounding_box())).reduce(Extent3d::union);
     let about = about_all.map_or(Point3::ORIGIN, |b| b.mid());
-    let size = about_all.map_or(0.0, |b| (b.max() - b.min()).length());
+    let size = about_all.map_or(0.0, |b| norm((b.max() - b.min()).to_array()));
     let spec = MassSpec::new(accuracy).with_about(about);
     let (mut owed, mut area_owed, mut gaps_proved) = (None, None, true);
     let mut volume = Moment::default();
@@ -263,11 +247,13 @@ pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
         (v.centroid, v.centroid_error),
         (v.sheet_centroid, v.sheet_centroid_error),
     ];
-    let near = |x: f64, error: f64| error <= accuracy.get() * x.abs();
+    let near = |x: f64, error: f64| known(error, x, accuracy.get());
     v.area_owed.is_none()
         && v.gaps_proved
         && (values.into_iter()).all(|(value, error)| value.is_none_or(|x| near(x, error)))
-        && (centroids.into_iter()).all(|(c, error)| c.is_none() || near(v.size, error))
+        && (centroids.into_iter()).all(|(c, error)| {
+            c.is_none_or(|c| c.iter().all(|x| x.is_finite()) && near(v.size, error))
+        })
 }
 
 fn s(text: &str) -> Param {
@@ -409,17 +395,10 @@ const SHEET_CENTROID: &str = "independent surface centroid";
 mod tests {
     use super::*;
 
-    /// What rounding alone takes is in the errors, those of the integrals being zero: 1 of the sum
-    /// of 1e16, 1 and -1e16, and a third of a centroid at 1e16 and a third.
+    /// What rounding alone takes is in the error, those of the integrals being zero: a third of a
+    /// centroid at 1e16 and a third.
     #[test]
-    fn what_rounding_takes_is_in_the_errors() {
-        let mut sum = Total::default();
-        for x in [1e16, 1.0, -1e16] {
-            sum.add(1.0, x, 0.0);
-        }
-        let off = (sum.value - 1.0).abs();
-        assert!(off > 0.5 && off <= sum.error, "{off} {}", sum.error);
-
+    fn what_rounding_takes_is_in_a_centroids_error() {
         let mut third = Moment::default();
         third.add(1.0, [3.0, 0.0], [Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO]);
         let (at, error) = third.centroid(Point3::new(1e16, 0.0, 0.0)).unwrap();

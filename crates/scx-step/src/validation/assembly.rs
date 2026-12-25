@@ -22,6 +22,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
 use super::outcome::{Kind, Value, Why};
+use super::sums::{Total, norm};
 use super::{Judged, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point};
 use crate::products::ProductTree;
 
@@ -30,7 +31,7 @@ pub(crate) const NAME: &str = "assembly validation property";
 
 /// How far a notional solids centroid may be from the file's, mm (the practice's section
 /// 4.13.3).
-const NOTIONAL: f64 = 1e-4;
+pub(crate) const NOTIONAL: f64 = 1e-4;
 
 /// How much further, for each millimetre the centroid is from the origin: a file may write six
 /// digits of a coordinate, which is less than [`NOTIONAL`] a few metres out.
@@ -42,6 +43,12 @@ const CENTRE: f64 = 10.0;
 /// How far from square, or from one length, the images of a placement's axes may be, relatively,
 /// for it to scale every area alike.
 const SIMILAR: f64 = 1e-9;
+
+/// How far a place in an assembly may be off by rounding, for each millimetre the assembly and what
+/// it places stand from the file's origin: the reader has their places there, and this one is
+/// worked out from the two. Each coordinate takes fewer than sixteen roundings, and the root of
+/// three is for its three axes.
+const ROUNDING: f64 = 32.0 * f64::EPSILON;
 
 /// What a file states of an assembly.
 #[derive(Clone, Copy, Debug)]
@@ -113,23 +120,26 @@ impl Stated {
 /// The product tree a caller read, by what a file states values of.
 pub(super) struct Placed<'a> {
     tree: &'a ProductTree,
-    /// The instance each definition is looked at in: one that has a place before one that has
-    /// none, then the one with the most below it, then the first. The reader cuts an assembly
-    /// nested too deep, and the same one may stand whole elsewhere.
+    /// The instance each definition's places are looked at in: one that has a place before one
+    /// that has none, then one with all below it that the file has, then the one with the most
+    /// below it, then the first. The reader cuts an assembly nested too deep, and the same one may
+    /// stand whole elsewhere.
     parts: BTreeMap<u64, usize>,
     /// The same for each occurrence.
     occurrences: BTreeMap<u64, usize>,
     /// The instances placed in each instance, in order.
     children: Vec<Vec<usize>>,
+    /// The definition of each instance that does not have all the file places in it.
+    lacking: Vec<Option<u64>>,
     /// What is placed in each definition that is an assembly.
     assemblies: BTreeMap<u64, Assembly>,
 }
 
 /// What occurrences of the kind the practice counts place in an assembly.
 struct Assembly {
-    /// How many there are.
+    /// How many there are, in the instance of it with the most: the count needs no place.
     children: u64,
-    /// Their notional solids; `Err`: one has no place.
+    /// Their notional solids; `Err`: one has no place, or is not there.
     notional: Result<Notional, Why>,
 }
 
@@ -141,6 +151,7 @@ impl<'a> Placed<'a> {
             parts: BTreeMap::new(),
             occurrences: BTreeMap::new(),
             children: vec![Vec::new(); n],
+            lacking: vec![None; n],
             assemblies: BTreeMap::new(),
         };
         for (i, instance) in tree.instances.iter().enumerate() {
@@ -154,19 +165,39 @@ impl<'a> Placed<'a> {
                 list.push(i);
             }
         }
-        // How many instances stand at and below each: they come after it.
+        // The children the practice counts: how many each definition has in the file, and each
+        // instance in the tree.
+        let mut in_file: BTreeMap<u64, u64> = BTreeMap::new();
+        for (_, e) in ex.instances() {
+            if let Some(assembly) = relating(e) {
+                *in_file.entry(assembly).or_default() += 1;
+            }
+        }
+        let counted: Vec<u64> = (0..n).map(|i| out.counted(ex, i).count() as u64).collect();
+        for ((lacking, instance), &counted) in
+            out.lacking.iter_mut().zip(&tree.instances).zip(&counted)
+        {
+            let definition = tree.parts.get(instance.part).map(|p| p.definition);
+            *lacking = definition.filter(|d| in_file.get(d).is_some_and(|&all| all > counted));
+        }
+        // How many instances stand at and below each, and whether all do: they come after it.
         let mut below = vec![1_usize; n];
+        let mut whole: Vec<bool> = out.lacking.iter().map(Option::is_none).collect();
         for i in (0..n).rev() {
             let children = out.children.get(i).map_or(&[][..], Vec::as_slice);
             let sum: usize = children.iter().filter_map(|&c| below.get(c)).sum();
             if let Some(b) = below.get_mut(i) {
                 *b += sum;
             }
+            let all = children.iter().all(|&c| whole.get(c) == Some(&true));
+            if let Some(w) = whole.get_mut(i) {
+                *w &= all;
+            }
         }
         let better = |i: usize, than: usize| {
             let rank = |i: usize| {
                 let placed = (tree.instances.get(i)).is_some_and(|x| x.world.placed().is_some());
-                (placed, below.get(i))
+                (placed, whole.get(i), below.get(i))
             };
             rank(i) > rank(than)
         };
@@ -184,10 +215,20 @@ impl<'a> Placed<'a> {
                 keep(&mut out.occurrences, by.entity, i);
             }
         }
-        out.assemblies = out
-            .parts
-            .iter()
-            .filter_map(|(&definition, &i)| Some((definition, out.assembly(ex, i)?)))
+        let mut most: BTreeMap<u64, u64> = BTreeMap::new();
+        for (instance, &counted) in tree.instances.iter().zip(&counted) {
+            if let Some(part) = tree.parts.get(instance.part) {
+                let most = most.entry(part.definition).or_default();
+                *most = counted.max(*most);
+            }
+        }
+        out.assemblies = most
+            .into_iter()
+            .filter(|&(_, children)| children > 0)
+            .filter_map(|(definition, children)| {
+                let notional = out.notional(ex, *out.parts.get(&definition)?);
+                Some((definition, Assembly { children, notional }))
+            })
             .collect();
         out
     }
@@ -212,33 +253,57 @@ impl<'a> Placed<'a> {
         self.assemblies.keys().copied()
     }
 
-    /// Instance `i` as an assembly; `None` when nothing the practice counts is placed in it.
-    fn assembly(&self, ex: &Exchange, i: usize) -> Option<Assembly> {
-        let (mut children, mut n) = (0_u64, 0.0);
-        let (mut origins, mut diagonals, mut fault) = (Vec3::ZERO, Vec3::ZERO, None);
-        for &c in self.children.get(i)? {
+    /// The instances the practice counts of those placed in instance `i`.
+    fn counted(&self, ex: &Exchange, i: usize) -> impl Iterator<Item = usize> {
+        let children = self.children.get(i).map_or(&[][..], Vec::as_slice);
+        children.iter().copied().filter(|&c| {
             let by = self.tree.instances.get(c).and_then(|i| i.by.as_ref());
-            if !by.is_some_and(|by| is_occurrence(ex, by.entity)) {
-                continue;
-            }
-            children += 1;
-            n += 1.0;
-            match self.local(c) {
-                Ok(local) => {
-                    origins += local.translation_part();
-                    diagonals += local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
+            by.is_some_and(|by| is_occurrence(ex, by.entity))
+        })
+    }
+
+    /// Why nothing is said of all that instance `i` places: it does not have all of it.
+    fn incomplete(&self, i: usize) -> Option<Why> {
+        let definition = self.lacking.get(i).copied().flatten()?;
+        Some(Why::Incomplete { definition })
+    }
+
+    /// The notional solids of what is placed in instance `i`.
+    fn notional(&self, ex: &Exchange, i: usize) -> Result<Notional, Why> {
+        let mut notional = Notional::default();
+        for c in self.counted(ex, i) {
+            let local = self.local(c)?;
+            let [origin, axes] = self.rounding(c).ok_or(Why::NotRead)?;
+            notional.n += 1.0;
+            let diagonal = local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
+            for (sums, of, error) in [
+                (&mut notional.origins, local.translation_part(), origin),
+                (&mut notional.diagonals, diagonal, axes),
+            ] {
+                for (sum, x) in sums.iter_mut().zip(of.to_array()) {
+                    sum.add(1.0, x, error);
                 }
-                Err(why) => fault = fault.or(Some(why)),
             }
         }
-        let notional = Notional {
-            origins: origins * (1.0 / n),
-            diagonals: diagonals * (1.0 / n),
+        self.incomplete(i).map_or(Ok(notional), Err)
+    }
+
+    /// How far [`Self::local`] of instance `i` may be off by rounding: its origin, and what it
+    /// makes of the vector (1, 1, 1). A parent that does not scale every direction alike has the
+    /// more of it, by its conditioning.
+    fn rounding(&self, i: usize) -> Option<[f64; 2]> {
+        let size = |map: &Affine| {
+            norm([map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array())))
         };
-        (children > 0).then_some(Assembly {
-            children,
-            notional: fault.map_or(Ok(notional), Err),
-        })
+        let from = |map: &Affine| norm(map.translation_part().to_array());
+        let instance = self.tree.instances.get(i)?;
+        let world = instance.world.placed()?;
+        let parent = self.tree.instances.get(instance.parent?)?.world.placed()?;
+        let back = size(&parent.inverse()?);
+        // Three for a map that turns and scales alike.
+        let uneven = size(parent) * back / 3.0;
+        let each = ROUNDING * uneven * uneven * back;
+        Some([each * (from(world) + from(parent)), each * size(world)])
     }
 
     /// The map from the frame of what instance `i` places to that of the instance it is placed
@@ -309,6 +374,9 @@ impl<'a> Placed<'a> {
         for (i, instance) in instances.iter().enumerate().rev() {
             let part = self.tree.parts.get(instance.part);
             let mut total = part.map_or(Totals::Unknown(Why::NotRead), |p| own(p.definition));
+            if let (Totals::Known(_), Some(why)) = (total, self.incomplete(i)) {
+                total = Totals::Unknown(why);
+            }
             for &c in self.children.get(i).map_or(&[][..], Vec::as_slice) {
                 let Totals::Known(sum) = total else { break };
                 total = match self.moved(c, &out) {
@@ -390,7 +458,7 @@ impl Sum {
     /// These bodies moved by `map`; `None` for a map that does not scale every direction alike,
     /// which gives no area from the area alone.
     fn moved(&self, map: &Affine) -> Option<Self> {
-        let [x, y, z] = map.axis_lengths();
+        let [x, y, z] = [map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array()));
         let scale = (x + y + z) / 3.0;
         let even = |l: f64| (l - scale).abs() <= SIMILAR * scale;
         let square = |a: Vec3, b: Vec3| a.dot(b).abs() <= SIMILAR * scale * scale;
@@ -416,32 +484,70 @@ impl Sum {
     }
 }
 
-/// The means over an assembly's children, in its frame (mm), of the origin of what each places
+/// The assembly an occurrence the practice counts (`e`) is in: the definition's entity id.
+fn relating(e: &Instance) -> Option<u64> {
+    let own = e.record("NEXT_ASSEMBLY_USAGE_OCCURRENCE")?;
+    let relationship = if e.is_complex() {
+        e.record("PRODUCT_DEFINITION_RELATIONSHIP")?
+    } else {
+        own
+    };
+    relationship.get(3)?.as_ref_id()
+}
+
+/// The sums over an assembly's children, in its frame (mm), of the origin of what each places
 /// and of the vector (1, 1, 1) of its axes: a notional solid's centre is some way along it.
+#[derive(Clone, Copy, Default)]
 struct Notional {
-    origins: Vec3,
-    diagonals: Vec3,
+    origins: [Total; 3],
+    diagonals: [Total; 3],
+    /// How many children there are.
+    n: f64,
+}
+
+impl Notional {
+    /// The centroid of solids whose centre is at `centre` on each axis, and how far it may be off.
+    fn centroid(&self, centre: f64) -> ([f64; 3], f64) {
+        let (mut at, mut error) = ([0.0; 3], [0.0; 3]);
+        let sums = self.origins.iter().zip(&self.diagonals);
+        for ((at, error), (origin, diagonal)) in at.iter_mut().zip(&mut error).zip(sums) {
+            let along = diagonal.value * centre;
+            *at = (origin.value + along) / self.n;
+            let rounding = 4.0 * f64::EPSILON * (origin.value.abs() + along.abs());
+            *error = (origin.error + centre.abs() * diagonal.error + rounding) / self.n;
+        }
+        (at, norm(error))
+    }
 }
 
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
-/// so for either.
+/// so for either. Where rounding could take it over the limit nothing is said of it.
 fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional) -> Judged {
-    let at = |centre: f64| {
-        let c = notional.origins + notional.diagonals * centre;
-        let c = [c.x, c.y, c.z];
-        (apart(stated, c), c)
-    };
-    let (mm, own) = (at(CENTRE), at(CENTRE * unit));
-    let (distance, found_at) = if own.0 < mm.0 { own } else { mm };
-    let limit = NOTIONAL + DIGITS * apart(found_at, [0.0; 3]);
-    // A distance that is not a number is past the limit.
-    if distance <= limit {
-        Judged::Matches
-    } else {
-        Judged::Off {
-            stated: Value::Point(stated),
-            found: Value::Point(found_at),
+    let (mut uncertain, mut nearest) = (false, (f64::INFINITY, stated));
+    for centre in [CENTRE, CENTRE * unit] {
+        let (found, error) = notional.centroid(centre);
+        let distance = apart(stated, found);
+        let limit = NOTIONAL + DIGITS * norm(found);
+        // The limit goes by the centroid found, and may be off with it.
+        let error = error * (1.0 + 2.0 * DIGITS)
+            + 8.0 * f64::EPSILON * (norm(stated) + norm(found) + limit);
+        if ![distance, limit, error].iter().all(|x| x.is_finite()) {
+            return Judged::Skipped(Why::TooLarge);
         }
+        if distance + error <= limit {
+            return Judged::Matches;
+        }
+        uncertain |= distance - error <= limit;
+        if distance < nearest.0 {
+            nearest = (distance, found);
+        }
+    }
+    if uncertain {
+        return Judged::Skipped(Why::Uncertain);
+    }
+    Judged::Off {
+        stated: Value::Point(stated),
+        found: Value::Point(nearest.1),
     }
 }

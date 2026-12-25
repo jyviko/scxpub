@@ -19,7 +19,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{self, Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
 use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
-use scx_step::{ClosedModels, ProductTree, World};
+use scx_step::{ClosedModels, ProductTree, Unplaced, World};
 use scx_testkit::bodies::Kind as Shape;
 
 mod validation_files;
@@ -1388,8 +1388,17 @@ fn a_centre_rounding_may_take_past_the_accuracy_is_left_out() {
             },
         ];
         let written = run(|cx| write(&parts, 2, &WriteOptions::default(), cx)).unwrap();
-        let listed = [(2, Omitted::Placed { child: 0 })];
-        assert_eq!(written.omitted, listed[usize::from(!left_out)..]);
+        let omitted = &written.omitted;
+        if left_out {
+            // The root's notional centroid stands as far out as the pair.
+            let [(2, Omitted::Notional { error }), placed] = &omitted[..] else {
+                panic!("{omitted:?}")
+            };
+            assert!((1e-4..1e-2).contains(error), "{error}");
+            assert_eq!(*placed, (2, Omitted::Placed { child: 0 }));
+        } else {
+            assert_eq!(*omitted, []);
+        }
         let opened = open(&file(&parts, &WriteOptions::default()));
         let report = opened.compare();
         let not_checked = report.answers.iter().filter_map(|a| match a.outcome {
@@ -1397,11 +1406,12 @@ fn a_centre_rounding_may_take_past_the_accuracy_is_left_out() {
             Outcome::NotChecked {
                 why: Why::Unplaced { occurrence },
             } => Some(occurrence),
+            Outcome::NotStated if left_out && a.kind == Kind::NotionalCentre => None,
             _ => panic!("{far:e}: {a:?}"),
         });
         let at_fault: Vec<u64> = not_checked.collect();
-        // The cubes' centres, and the notional centroids of the pair and of the root.
-        assert_eq!(at_fault.len(), if left_out { 4 } else { 0 });
+        // The cubes' centres, and the notional centroid of the pair.
+        assert_eq!(at_fault.len(), if left_out { 3 } else { 0 });
         let names = |id: u64| opened.ex.get(id).unwrap().params()[1].as_str().unwrap();
         assert!(
             at_fault.iter().all(|&id| names(id) == "pair"),
@@ -1409,4 +1419,207 @@ fn a_centre_rounding_may_take_past_the_accuracy_is_left_out() {
         );
         assert_eq!(report.answers.len(), 3 + 4 + 2 + usize::from(!left_out));
     }
+}
+
+/// `text` with the notional solids centroid of its one assembly stated as (`x`, 10, 10), beside its
+/// number of children.
+fn with_notional(text: &str, x: &str) -> String {
+    let start = text.find("REPRESENTATION('number of children',(").unwrap();
+    let end = start + text[start..].find("),").unwrap();
+    let item = format!("#999999=CARTESIAN_POINT('centre point',({x},10.,10.));\n");
+    let last = text.rfind("ENDSEC;").unwrap();
+    format!(
+        "{},#999999{}{item}{}",
+        &text[..end],
+        &text[end..last],
+        &text[last..]
+    )
+}
+
+/// Three blocks, not turned, at x = 2^42 - 1, 0.00045 and 1 - 2^42: the notional centroid is at
+/// 10.00015, and rounding alone, by the order they are added in, may take it further off than the
+/// limit allows. It is left out in either order, with how far off it may be. A file that states it
+/// is told that rounding could decide, and one that states what no rounding explains differs. A
+/// thousand mm out it is written, and right.
+#[test]
+fn a_notional_centroid_rounding_could_decide_is_neither_written_nor_judged() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    let far = (1_u64 << 42) as f64;
+    for [a, b, c] in [[0, 1, 2], [0, 2, 1]] {
+        let row = |far: f64| {
+            let x = [far - 1.0, 0.00045, 1.0 - far];
+            [a, b, c].map(|k| at([x[k], 0.0, 0.0]))
+        };
+        let cube = block([20.0; 3]);
+        let parts = [
+            Part {
+                name: "cube",
+                bodies: vec![Body::new("cube", &cube)],
+                ..Part::default()
+            },
+            Part {
+                name: "row",
+                children: row(far).map(|at| child(0, at)).to_vec(),
+                ..Part::default()
+            },
+        ];
+        let written = run(|cx| write(&parts, 1, &WriteOptions::default(), cx)).unwrap();
+        let bound = written.omitted.iter().find_map(|(part, o)| match o {
+            Omitted::Notional { error } => Some((*part, *error)),
+            _ => None,
+        });
+        let (part, error) = bound.unwrap();
+        // 1.3e-5 is what one order loses; a bound says no less.
+        assert!(part == 1 && error > 1e-4 && error < 1.0, "{error}");
+
+        let text = cubes(&row(far), &WriteOptions::default());
+        let report = open(&text).compare();
+        let answer = report
+            .answers
+            .iter()
+            .find(|a| a.kind == Kind::NotionalCentre);
+        assert_eq!(answer.unwrap().outcome, Outcome::NotStated);
+        // The reader gives no such place out of a file, so the tree has them put in.
+        let judged = |stated: &str| {
+            let mut opened = open(&with_notional(
+                &cubes(&row(1000.0), &WriteOptions::default()),
+                stated,
+            ));
+            let instances = &mut opened.import.read.products.instances;
+            let placed = instances.iter_mut().filter(|i| i.parent.is_some());
+            for (instance, frame) in placed.zip(row(far)) {
+                let by = frame.origin() - Point3::ORIGIN;
+                instance.world = World::Placed(Affine::translation(by));
+            }
+            let stated = of_kind(&opened.compare(), Kind::NotionalCentre);
+            // The one put in stands before the one the file has of its own.
+            stated[0].1
+        };
+        let why = Why::Uncertain;
+        for x in ["10.00015", "10.0004"] {
+            assert_eq!(judged(x), Outcome::NotChecked { why }, "{x}");
+        }
+        let wrong = judged("15.");
+        assert!(matches!(wrong, Outcome::Differs { .. }), "{wrong:?}");
+
+        let near = open(&cubes(&row(1000.0), &WriteOptions::default())).compare();
+        assert_eq!(of_kind(&near, Kind::NotionalCentre)[0].1, Outcome::Matches);
+    }
+}
+
+/// A centre 1e160 mm from the one stated differs, though no square of that is a number; two places
+/// whose sum is more than a number holds say nothing.
+#[test]
+fn places_near_the_end_of_the_numbers_do_not_match() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Vec3;
+    let mut opened = open(&cubes(&row(false)[..2], &WriteOptions::default()));
+    let mut with = |x: f64| {
+        for i in &mut opened.import.read.products.instances {
+            if i.parent.is_some() {
+                i.world = World::Placed(Affine::translation(Vec3::new(x, 0.0, 0.0)));
+            }
+        }
+        let report = opened.compare();
+        let notional = of_kind(&report, Kind::NotionalCentre)[0].1;
+        [notional, placed(&report)[0]]
+    };
+    for outcome in with(1e160) {
+        assert!(matches!(outcome, Outcome::Differs { .. }), "{outcome:?}");
+    }
+    let why = Why::TooLarge;
+    assert_eq!(with(1.5e308), [Outcome::NotChecked { why }; 2]);
+}
+
+/// The pair placed twice: once with a place and one of its two cubes missing, once whole but with
+/// no place. It has two children, as the file says, and nothing is said of where they stand on
+/// average, nor of the centre of what the first places.
+#[test]
+fn a_part_is_counted_where_it_is_whole_and_placed_only_there() {
+    let cube = block([20.0; 3]);
+    let parts = [
+        Part {
+            name: "cube",
+            bodies: vec![Body::new("cube", &cube)],
+            ..Part::default()
+        },
+        Part {
+            name: "pair",
+            children: vec![child(0, at([0.0; 3])), child(0, at([100.0, 0.0, 0.0]))],
+            ..Part::default()
+        },
+        Part {
+            name: "root",
+            children: vec![child(1, at([0.0; 3])), child(1, at([0.0, 500.0, 0.0]))],
+            ..Part::default()
+        },
+    ];
+    let mut opened = open(&file(&parts, &WriteOptions::default()));
+    let tree = &mut opened.import.read.products;
+    let pair = tree.parts.iter().position(|p| p.name == "pair").unwrap();
+    let definition = tree.parts[pair].definition;
+    let pairs: Vec<usize> = (0..tree.instances.len())
+        .filter(|&i| tree.instances[i].part == pair)
+        .collect();
+    let first_cube = |of: usize| move |i: &&mut scx_step::Instance| i.parent == Some(of);
+    let gone = tree.instances.iter_mut().find(first_cube(pairs[0]));
+    gone.unwrap().parent = None;
+    let nowhere = World::Unplaced(Unplaced::NoTransformation { link: 1 });
+    for (i, instance) in tree.instances.iter_mut().enumerate() {
+        if i == pairs[1] || instance.parent == Some(pairs[1]) {
+            instance.world = nowhere;
+        }
+    }
+    let report = opened.compare();
+    let of = |kind| of_kind(&report, kind);
+    let is_pair = |x: &&(On, Outcome)| x.0 == On::Part(definition);
+    assert!(of(Kind::Children).iter().all(|x| x.1 == Outcome::Matches));
+    let why = Why::Incomplete { definition };
+    let notional = of(Kind::NotionalCentre);
+    let notional = notional.iter().find(is_pair).unwrap();
+    assert_eq!(notional.1, Outcome::NotChecked { why });
+    let by = |i: usize| opened.import.read.products.instances[i].by.as_ref();
+    let first = On::Occurrence(by(pairs[0]).unwrap().entity);
+    let centre = of(Kind::Centre).into_iter().find(|x| x.0 == first).unwrap();
+    assert_eq!(centre.1, Outcome::NotChecked { why });
+}
+
+/// An assembly cut for its depth wherever it stands has fewer children than the file says, which is
+/// what was imported. Of nothing else that is cut a difference is said: not of where the children
+/// stand, nor of the centre of what holds them.
+#[test]
+fn of_an_assembly_that_was_cut_only_the_count_differs() {
+    let cube = block([20.0; 3]);
+    let mut parts = vec![Part {
+        name: "cube",
+        bodies: vec![Body::new("cube", &cube)],
+        ..Part::default()
+    }];
+    for i in 0..36 {
+        let mut children = vec![child(i, at([1.0, 0.0, 0.0]))];
+        if i > 0 {
+            children.push(child(0, at([0.0, 50.0, 0.0])));
+        }
+        parts.push(Part {
+            name: "link",
+            children,
+            ..Part::default()
+        });
+    }
+    let report = open(&file(&parts, &WriteOptions::default())).compare();
+    let (mut differs, mut incomplete) = (0, 0);
+    for a in &report.answers {
+        match a.outcome {
+            Outcome::Differs { .. } => {
+                assert_eq!(a.kind, Kind::Children, "{a}");
+                differs += 1;
+            }
+            Outcome::NotChecked {
+                why: Why::Incomplete { .. },
+            } => incomplete += 1,
+            _ => {}
+        }
+    }
+    assert!(differs > 0 && incomplete > 0, "{differs} {incomplete}");
 }

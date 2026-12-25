@@ -17,8 +17,9 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
 use super::{GEOMETRIC, Property, SHEET_CENTROID, Validation, point, property, s};
-use crate::validation::{ASSEMBLY, NOTIONAL_NAME};
-use crate::write::Part;
+use crate::validation::sums::{Total, known, norm};
+use crate::validation::{ASSEMBLY, NOTIONAL, NOTIONAL_NAME};
+use crate::write::{Omitted, Part};
 
 /// A child as it was written.
 pub(crate) struct Placed {
@@ -95,14 +96,34 @@ impl Centre {
         let origin = placement.origin() - Point3::ORIGIN;
         Self {
             at: origin + placement.dir_to_world(self.at),
-            error: self.error + ROUNDING * (origin.length() + self.at.length()),
+            error: self.error + ROUNDING * (norm(origin.to_array()) + norm(self.at.to_array())),
             ..self
         }
+    }
+
+    /// Whether everything known of it is a number.
+    fn is_finite(&self) -> bool {
+        let Vec3 { x, y, z } = self.at;
+        [
+            self.weight,
+            self.weight_error,
+            x,
+            y,
+            z,
+            self.error,
+            self.size,
+        ]
+        .iter()
+        .all(|x| x.is_finite())
     }
 
     /// All of `bodies` together. No weight is negative, so the centroid is no further off than
     /// the worst of theirs, but for what the weights' errors and the sums' rounding take it.
     fn together(bodies: &[Self]) -> Self {
+        // One that is no number is lost in the largest of several: it is looked for before.
+        if let Some(&unknown) = bodies.iter().find(|b| !b.is_finite()) {
+            return unknown;
+        }
         let bodies = || bodies.iter().filter(|b| b.weight > 0.0);
         let (mut weight, mut first, mut n) = (0.0, Vec3::ZERO, 2.0);
         for b in bodies() {
@@ -115,9 +136,9 @@ impl Centre {
         }
         let most = |of: &dyn Fn(&Self) -> f64| bodies().map(of).fold(0.0, f64::max);
         let at = first * (1.0 / weight);
-        let spread = most(&|b| (b.at - at).length());
+        let spread = most(&|b| norm((b.at - at).to_array()));
         let weight_error = most(&|b| b.weight_error);
-        let rounding = 2.0 * n * f64::EPSILON * most(&|b| b.at.length());
+        let rounding = 2.0 * n * f64::EPSILON * most(&|b| norm(b.at.to_array()));
         Self {
             weight,
             weight_error: weight_error + n * f64::EPSILON,
@@ -129,8 +150,7 @@ impl Centre {
 
     /// Whether the centroid is known to `accuracy` of the bodies' size.
     fn within(&self, accuracy: RelAccuracy) -> bool {
-        // An error that is no number is not.
-        self.error <= accuracy.get() * self.size
+        self.is_finite() && known(self.error, self.size, accuracy.get())
     }
 }
 
@@ -203,9 +223,9 @@ impl Below<'_> {
 }
 
 /// Writes what the assemblies of `placed` (in the order written) state: `parts` and `own` are
-/// the parts and the validation properties written of them. The children one of whose centroids is
-/// left out, because what is known of it is not within `accuracy`, are given back, each by its
-/// assembly and its place in that one's list ([`Omitted::Placed`](crate::write::Omitted::Placed)).
+/// the parts and the validation properties written of them. What is left out is given back, by the
+/// assembly: the notional centroids ([`Omitted::Notional`]), and the children one of whose
+/// centroids is not known to `accuracy` ([`Omitted::Placed`]).
 pub(crate) fn write(
     w: &mut Writer,
     placed: &[Placed],
@@ -213,7 +233,7 @@ pub(crate) fn write(
     own: &[Validation],
     ids: &Ids<'_>,
     accuracy: RelAccuracy,
-) -> Result<Vec<(usize, usize)>, P21Error> {
+) -> Result<Vec<(usize, Omitted)>, P21Error> {
     let mut left_out = Vec::new();
     let mut below = Below {
         parts,
@@ -229,16 +249,18 @@ pub(crate) fn write(
         else {
             continue;
         };
-        structure(w, children, definition, shape, ids.ctx)?;
+        if let Some(error) = structure(w, children, definition, shape, ids.ctx)? {
+            left_out.push((parent, Omitted::Notional { error }));
+        }
         for c in children {
             let [solids, sheets] = below.of(c.child).map(|centre| {
                 centre
                     .map(|centre| centre.placed(&c.placement))
-                    .filter(|centre| centre.weight > 0.0)
+                    .filter(|centre| centre.weight != 0.0)
             });
             let known = [solids, sheets].into_iter().flatten();
             if !known.into_iter().all(|centre| centre.within(accuracy)) {
-                left_out.push((c.parent, c.index));
+                left_out.push((c.parent, Omitted::Placed { child: c.index }));
             }
             for (centroid, item, name) in [
                 (solids, "centre point", "centroid"),
@@ -265,20 +287,27 @@ pub(crate) fn write(
 }
 
 /// Writes the number of `children` of the assembly `definition`, and the centroid of their
-/// notional solids on its `shape`.
+/// notional solids on its `shape`. The centroid is a sum of rounded places: where it may be off by
+/// more than the practice lets it, it is left out, and how far it may be off is given back.
 fn structure(
     w: &mut Writer,
     children: &[Placed],
     definition: u64,
     shape: u64,
     ctx: u64,
-) -> Result<(), P21Error> {
+) -> Result<Option<f64>, P21Error> {
     // An integer item's value is a real number in the file: the schema's type of it is NUMBER
     // (the practice's section 4.10.1).
-    let (mut n, mut sum) = (0.0, Vec3::ZERO);
+    let (mut n, mut sum) = (0.0, [Total::default(); 3]);
     for c in children {
         n += 1.0;
-        sum += c.placement.to_world(Point3::new(10.0, 10.0, 10.0)) - Point3::ORIGIN;
+        let at = c.placement.to_world(Point3::new(10.0, 10.0, 10.0)) - Point3::ORIGIN;
+        let origin = c.placement.origin() - Point3::ORIGIN;
+        let axes = at.to_array().into_iter().zip(origin.to_array());
+        for (sum, (at, origin)) in sum.iter_mut().zip(axes) {
+            // Each coordinate is the origin's and ten of each of the three axes'.
+            sum.add(1.0, at, ROUNDING * (origin.abs() + 30.0));
+        }
     }
     let count = "number of children";
     let item = w.add_distinct(Instance::simple(
@@ -294,8 +323,13 @@ fn structure(
         ctx,
     };
     property(w, &p)?;
-    let mean = sum * (1.0 / n);
-    let item = point(w, "centre point", [mean.x, mean.y, mean.z])?;
+    let mean = sum.map(|sum| sum.value / n);
+    let error = norm(sum.map(|sum| (sum.error + f64::EPSILON * sum.value.abs()) / n));
+    // An error that is no number is not within it.
+    if !known(error, NOTIONAL, 1.0) {
+        return Ok(Some(if error.is_nan() { f64::INFINITY } else { error }));
+    }
+    let item = point(w, "centre point", mean)?;
     let p = Property {
         family: ASSEMBLY,
         of: shape,
@@ -304,5 +338,5 @@ fn structure(
         item,
         ctx,
     };
-    property(w, &p)
+    property(w, &p).map(|()| None)
 }

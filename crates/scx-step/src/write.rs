@@ -422,6 +422,13 @@ pub enum Omitted {
     /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
     /// estimates) are here, and none is written.
     Inexact(Validation),
+    /// The notional solids centroid of an assembly: its children stand so far out that the
+    /// rounding of their places, of the sum and of the division may take it past the 0.0001 mm
+    /// the practice lets it be off. The number of children is written all the same.
+    Notional {
+        /// How far it may be off, mm; infinite where nothing is known of it.
+        error: f64,
+    },
     /// The centroid of what a child places, its solids' or its sheets': it is so far from the
     /// origin of the part, or of one below it, that rounding alone may take it past the accuracy
     /// asked, or the volumes it is a mean by are not known well enough for how far apart they
@@ -1294,11 +1301,7 @@ fn instances(
         };
         let left_out =
             validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids, accuracy)?;
-        out.omitted.extend(
-            left_out
-                .into_iter()
-                .map(|(pi, child)| (pi, Omitted::Placed { child })),
-        );
+        out.omitted.extend(left_out);
     }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(

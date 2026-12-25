@@ -41,11 +41,12 @@ use scx_p21::units::length_mm;
 mod assembly;
 mod compare;
 mod outcome;
+pub(crate) mod sums;
 
 pub use compare::{Found, compare, needed, unit_name};
 pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 
-pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL_NAME};
+pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL, NOTIONAL_NAME};
 
 /// The name every geometric validation property carries.
 const NAME: &str = "geometric validation property";
@@ -770,12 +771,8 @@ fn scalar(stated: f64, measured: f64) -> Judged {
 }
 
 /// How far apart two points are.
-fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| (a - b) * (a - b))
-        .sum::<f64>()
-        .sqrt()
+fn apart([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> f64 {
+    sums::norm([ax - bx, ay - by, az - bz])
 }
 
 /// A centre against the bodies', `weighted / w`, to [`RELATIVE`] of `size` (nothing to compare
@@ -786,8 +783,10 @@ fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64) -> Judged {
     }
     let measured = weighted.map(|x| x / w);
     let distance = apart(stated, measured);
-    // A distance or size that is not a number reads as past it, as the pin's.
-    if distance.is_nan() || size.is_nan() || distance > RELATIVE * size {
+    if !distance.is_finite() || !size.is_finite() {
+        return Judged::Skipped(Why::TooLarge);
+    }
+    if distance > RELATIVE * size {
         Judged::Off {
             stated: Value::Point(stated),
             found: Value::Point(measured),
@@ -889,6 +888,7 @@ pub fn check(
                 distance: apart(stated, measured),
             }),
             Judged::Skipped(Why::Bodies { why, .. }) => Some(Finding::Unchecked(why)),
+            Judged::Skipped(Why::TooLarge) => Some(Finding::Unchecked(Unchecked::Unmeasured)),
             // Two values of one figure are of one form.
             Judged::Matches | Judged::Skipped(_) | Judged::Off { .. } => None,
         };

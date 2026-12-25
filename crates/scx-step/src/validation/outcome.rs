@@ -205,8 +205,17 @@ pub enum Why {
     NoBodies,
     /// The bodies have no volume (or area) to have a centre of.
     NoSize,
-    /// The bodies an assembly places add up to more than a number holds.
+    /// What it is compared with, or how far the two are apart, is more than a number holds.
     TooLarge,
+    /// It is so near its limit, or stands so far out, that rounding could decide whether it is
+    /// right.
+    Uncertain,
+    /// The import does not have all that a part places (an assembly nested too deep is cut), and
+    /// the value depends on it.
+    Incomplete {
+        /// The part's definition (entity id).
+        definition: u64,
+    },
     /// The value is stated as the solids' area and is that of the solids and the sheets together,
     /// as files this crate wrote before it stated the two apart have it.
     AreaOfBoth,
@@ -246,7 +255,11 @@ impl fmt::Display for Why {
             }
             Self::NoBodies => f.write_str("the part has no body it could be of"),
             Self::NoSize => f.write_str("its bodies have no size"),
-            Self::TooLarge => f.write_str("its bodies add up to more than a number holds"),
+            Self::TooLarge => f.write_str("it is of more than a number holds"),
+            Self::Uncertain => f.write_str("rounding could decide it"),
+            Self::Incomplete { definition } => {
+                write!(f, "not all that #{definition} places was imported")
+            }
             Self::AreaOfBoth => f.write_str("it is the area of the solids and the sheets together"),
             Self::InnerShells => f.write_str("a body has inner shells"),
             Self::CentreOfVolume => f.write_str("a surface came in as a solid"),
