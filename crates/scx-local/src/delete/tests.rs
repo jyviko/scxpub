@@ -1950,68 +1950,7 @@ fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     .unwrap();
     assert!(first + net.period(ParamAxis::U).unwrap() < last);
 
-    let doc = Document::default();
-    // The hole's faces, and a face of a block laid on the net inside a rectangle up to `end`.
-    let bore = |r: f64| {
-        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        scx_make::cylinder(&frame, mm(r), mm(10.0), &mut PlainCx::new().cx(&doc))
-            .unwrap()
-            .body
-    };
-    let clear = |end: f64, r: f64| {
-        // Both ends of the trim are on the line y = 0: a block beside it, its side there laid on
-        // the net.
-        let wall = Surface::Nurbs(Arc::new(net.clone()));
-        let [far, near] = [-0.1, end].map(|u| wall.point(Point2::new(u, 0.25)).x);
-        let frame = Frame::new(Point3::new(near, -1.0, 2.5), Vec3::Z, Vec3::X).unwrap();
-        let size = [mm(far - near), mm(1.0), mm(5.0)];
-        let made = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc)).unwrap();
-        let body = made.body;
-        let on_line = |f: &Face<'_, Finished>| f.uses().all(|u| u.start().point().y.abs() < 1e-9);
-        let side = body.faces().find(on_line).unwrap();
-        let id = side.id();
-        let laid: Vec<UseGeom> = side
-            .uses()
-            .map(|u| {
-                let e = u.edge();
-                let [p, q] = [e.start(), e.end()].map(|v| {
-                    let x = v.point();
-                    let over = if x.x - near < far - x.x { end } else { -0.1 };
-                    [over, x.z / 10.0]
-                });
-                let EdgeShape::Curve { interval: ivl, .. } = e.shape() else {
-                    panic!("a block's edges are lines")
-                };
-                let (a, b) = (ivl.min(), ivl.max());
-                let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
-                let c = NurbsCurve::new(knots, vec![p, q], None).unwrap();
-                UseGeom::Pcurve {
-                    curve: Curve2::Nurbs(Arc::new(c)),
-                    interval: *ivl,
-                }
-            })
-            .collect();
-        let mut d = body.into_draft();
-        let f = d.face_mut(id).unwrap();
-        f.surface = wall;
-        for (u, geom) in f.loops[0].uses.iter_mut().zip(laid) {
-            u.geom = geom;
-        }
-        let body = d.finish_unoriented(&doc).map_err(|u| u.cause).unwrap().0;
-        let face = body.face(id).unwrap();
-        let hole = bore(r);
-        let faces: Vec<_> = hole
-            .faces()
-            .map(|f| (f, Held::WORLD.corners(&f.bounding_box().unwrap())))
-            .collect();
-        let (res, stop) = (doc.resolution(), Stop::new());
-        let mut budget = Budget::unlimited();
-        let at = (res, res.xsect().mm());
-        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
-        let boxed = face.uv_box().unwrap().x_max();
-        let off = super::net_off_tube(&mut work, face, &net, &faces).unwrap();
-        (boxed, off)
-    };
+    let clear = |end: f64, r: f64| wall_clear(&net, ParamAxis::U, [-0.1, end], r);
     let past = last + 1.0 / 128.0;
     let (boxed, off) = clear(past, 3.95);
     assert!(boxed < last, "the uv box is cut at {boxed}");
@@ -2023,6 +1962,112 @@ fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
         assert!(!clear(end, 3.95).1, "{end}");
     }
     assert!(clear(past, 1.9).1);
+}
+
+/// The largest parameter along `axis` of the uv box of a face laid on `net`, and whether the net is
+/// shown clear of a bore of radius `r` about the z axis there. The face is a block's side, laid
+/// over `far..=near` along `axis` (`near` the end nearer the bore) and a quarter to three quarters
+/// the other way: the net stands in the plane y = 0, its other direction straight up, ten high.
+fn wall_clear(
+    net: &NurbsSurface<3>,
+    axis: ParamAxis,
+    [far, near]: [f64; 2],
+    r: f64,
+) -> (f64, bool) {
+    let doc = Document::default();
+    let order = |along: f64, up: f64| match axis {
+        ParamAxis::U => [along, up],
+        ParamAxis::V => [up, along],
+    };
+    let wall = Surface::Nurbs(Arc::new(net.clone()));
+    let [fx, nx] = [far, near].map(|t| wall.point(Point2::from_array(order(t, 0.25))).x);
+    // The net's normal, out of the block, is +y led along u and -y along v.
+    let behind = match axis {
+        ParamAxis::U => -1.0,
+        ParamAxis::V => 0.0,
+    };
+    let frame = Frame::new(Point3::new(nx, behind, 2.5), Vec3::Z, Vec3::X).unwrap();
+    let size = [mm(fx - nx), mm(1.0), mm(5.0)];
+    let made = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc)).unwrap();
+    let body = made.body;
+    let on_line = |f: &Face<'_, Finished>| f.uses().all(|u| u.start().point().y.abs() < 1e-9);
+    let side = body.faces().find(on_line).unwrap();
+    let id = side.id();
+    let laid: Vec<UseGeom> = side
+        .uses()
+        .map(|u| {
+            let e = u.edge();
+            let [p, q] = [e.start(), e.end()].map(|v| {
+                let x = v.point();
+                let along = if x.x - nx < fx - x.x { near } else { far };
+                order(along, x.z / 10.0)
+            });
+            let EdgeShape::Curve { interval: ivl, .. } = e.shape() else {
+                panic!("a block's edges are lines")
+            };
+            let (a, b) = (ivl.min(), ivl.max());
+            let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let c = NurbsCurve::new(knots, vec![p, q], None).unwrap();
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c)),
+                interval: *ivl,
+            }
+        })
+        .collect();
+    let mut d = body.into_draft();
+    let f = d.face_mut(id).unwrap();
+    f.surface = wall;
+    for (u, geom) in f.loops[0].uses.iter_mut().zip(laid) {
+        u.geom = geom;
+    }
+    let body = d.finish_unoriented(&doc).map_err(|u| u.cause).unwrap().0;
+    let face = body.face(id).unwrap();
+    let about = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let hole = scx_make::cylinder(&about, mm(r), mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let faces: Vec<_> = hole
+        .faces()
+        .map(|f| (f, Held::WORLD.corners(&f.bounding_box().unwrap())))
+        .collect();
+    let (res, stop) = (doc.resolution(), Stop::new());
+    let mut budget = Budget::unlimited();
+    let at = (res, res.xsect().mm());
+    let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+    let most = face.uv_box().unwrap().max();
+    let boxed = match axis {
+        ParamAxis::U => most.x,
+        ParamAxis::V => most.y,
+    };
+    let off = super::net_off_tube(&mut work, face, net, &faces).unwrap();
+    (boxed, off)
+}
+
+/// A wall on an open net that runs on a little past the net's end is not shown clear (1280S on row
+/// PF7689). The wall leans to the bore as it goes: 2e-6 clear at the net's end, and 6e-6 short of
+/// clear where the face ends, 8e-6 past it. The uv box is cut to the net, and shows only the first.
+#[test]
+fn a_wall_run_past_its_nets_open_end_is_not_shown_clear() {
+    let r = 5.0;
+    let least = r + Document::default().resolution().xsect().mm();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let at = |along: f64, up: f64| [least + 2e-6 + (1.0 - along), 0.0, 10.0 * up];
+        let points = match axis {
+            ParamAxis::U => vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+            ParamAxis::V => vec![at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)],
+        };
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+        let net = NurbsSurface::new(line(), line(), net, None).unwrap();
+        // The block's faces carry no error of their own; up to the end the wall is clear, and past it
+        // by a rounding, as a loop written on the end may be.
+        for near in [0.95, 1.0, 1.0 + 2.0 * f64::EPSILON] {
+            assert!(wall_clear(&net, axis, [0.9, near], r).1, "{axis:?} {near}");
+        }
+        let (boxed, off) = wall_clear(&net, axis, [0.9, 1.0 + 8e-6], r);
+        assert_eq!(boxed, 1.0, "{axis:?}: the uv box is cut to the net");
+        assert!(!off, "{axis:?}");
+    }
 }
 
 /// The straight piece from `p` to `q`.

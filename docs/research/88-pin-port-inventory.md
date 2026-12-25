@@ -161633,7 +161633,8 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
 - **Bore.** The features are split off and the bore filled, which asked for proof that the fill stays clear of the walls; none was
   given for a net. `net_off_tube` bounds the wall's distance from the axis over all of the face (`Face::uv_cover`) by the control hulls of its
   halved pieces, against the radius, both accuracies and the tolerance, both sides rounded outward. A trim that reaches the cut of a net
-  that repeats (the nearer of its last knot and the first and a period) is read over the whole turn, with the gap at the cut counted. A wall not shown clear is refused as before.
+  that repeats (the nearer of its last knot and the first and a period) is read over the whole turn, with the gap at the cut counted. A face
+  that runs on past an open end is bounded by the net's own hulls and as much more as it may stand off them (`Face::net_cover_past`; 1280S). A wall not shown clear is refused as before.
 - **A net marked sampled.** `stored_supports` takes one since PF1992, under Prove too, and owes nothing. The drop does not: it reads a round's
   supports so only where its net has a bound, and any other by `RoundSupports`, or edge by edge.
 - **A placed round's radius.** With the rails known, the drop reaches rounds on a placed body, and must read what the offset leaves of their

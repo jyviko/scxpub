@@ -2512,7 +2512,9 @@ fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: 
 /// Whether the whole of NURBS face `face`'s surface `net` keeps further from the axis of the
 /// hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and the tolerance
 /// ([`filled_clear`]): [`net_keeps_off`] over the box that leaves nothing of the face out at a
-/// closed net's cut ([`Face::uv_cover`](scx_brep::Face::uv_cover)). Each piece read charges one
+/// closed net's cut ([`Face::uv_cover`](scx_brep::Face::uv_cover)), further by as much as the
+/// face may stand off the net past an open end of it
+/// ([`Face::net_cover_past`](scx_brep::Face::net_cover_past)). Each piece read charges one
 /// unit of the operation's budget.
 fn net_off_tube(
     work: &mut Work<'_, '_>,
@@ -2523,9 +2525,22 @@ fn net_off_tube(
     let (Some(tube), Some(over)) = (tube_of(faces), face.uv_cover()) else {
         return Ok(false);
     };
+    // `over` is cut to the net's open ends: a face that runs on past one, where the wall goes on as
+    // its last span does, is out of the hulls read here by a share of the control points' extent
+    // (1280S). The whole net's box holds the ones that share is of.
+    let pts = net.points().points().iter();
+    let (Some((_, past)), Some(all)) = (
+        face.net_cover_past(),
+        Extent3d::hull(pts.map(|p| Point3::from_array(*p))),
+    ) else {
+        return Ok(false);
+    };
+    let side = |a: f64, b: f64| (Ivl::from(b) - Ivl::from(a)).square();
+    let (lo, hi) = (all.min(), all.max());
+    let past = Ivl::from(past) * (side(lo.x, hi.x) + side(lo.y, hi.y) + side(lo.z, hi.z)).sqrt();
     let own = |f: scx_brep::Face<'_>| Ivl::from(f.accuracy().map_or(0.0, |a| a.length().mm()));
     let bored = faces.iter().map(|(g, _)| own(*g).hi).fold(0.0, f64::max);
-    let reach = Ivl::from(bored) + own(face) + Ivl::from(tube.radius) + Ivl::from(work.tol);
+    let reach = Ivl::from(bored) + own(face) + past + Ivl::from(tube.radius) + Ivl::from(work.tol);
     let tol = work.tol;
     net_keeps_off(net, over, &tube, reach, tol, &mut || {
         if work.stop.check().is_err() {
