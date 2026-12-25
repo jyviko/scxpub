@@ -161567,8 +161567,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Between NURBS walls the one blend still took the setback, without a word: `leaning_rim` asked for stored planes. It now reads the corner by its edges' own directions
   at the vertex (`saddle::across`), as the square corner beside nets is read (PF7351), so no net is recognized as a plane. The first pass's body gives the mitre; a corner without one is
   refused (`RollRefused NoArc`). 28 cells of drafts 5, 15, 25 and 40 have the integral's volume, Full clean. Rounded in turn the nets were right before (21 cells).
-- Refused by name, not cured: a square corner beside leaning ones on nets (`ViaSetback`, PF8553); the mitres of a rounded or chamfered rim chamfered in turn;
-  walls leaning 25 and 0 degrees at 3 after 4.
+- Whole NURBS twins (curves too) at the lab's corner of 127 degrees: the setback is no longer taken, but the second pass is refused (`trace_roll_on`, and `blend_loop`, a
+  defect's name; PF8757). Main built wrong bodies there: 70381.995222 mm3 at 6 and 3 where 70392.422011 is right, 70533.893119 for 70536.802648 at 4 and 1, 70391.706667
+  for 70400.024706 at 6 and 1. Twins of 3 at 2, a round larger than the rim's, are built as before.
+- Not cured: a square corner beside leaning ones on nets (`ViaSetback`, PF8553); on the box, the mitres of a rounded or chamfered rim chamfered in turn (PF8758); walls
+  leaning 25 and 0 degrees at 3 after 4. A round that meets chamfers in one blend is a wrong body, on main too (PF8759).
 - A million millimetres out the body has the right volume, but Full reports the rounds' closed ends as nearly singular (`health::base::nearly_singular`, whose
   zero does not grow with the coordinates); a square box's corner gives the same.
 - Lab: `angled_corner_block` has `top`, `top_size` and `together`; `round` takes an array of radii, one a selection.

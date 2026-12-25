@@ -7683,6 +7683,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   The side by 2e-5 mm, run on pin c72e97cac7: 71.2572656981, near the truth, in a body its own check calls not solid.
 - scx (PF7566, PF7638, PF7351): on nets the solid the planes give, or a refusal by name.
 - Evidence: crates/scx-blend/tests/unequal_nets.rs. Row: none (scx right). Seen: pin bce254529d.
+- The same where the walls lean (`angled_corner_block`, two walls leaning 15 degrees, 127 degrees apart, one blend, the body's faces and curves NURBS): the top edges
+  rounded 6 and the edge between the walls 3 leave 70392.422011 mm3 (the integral over the ball's centres), as solidcore's plain body has. On nets it leaves 70381.995222,
+  valid, no warning; 70533.893119 for 70536.802648 at 4 and 1, 70391.021078 for 70400.024706 at 6 and 1. scx did the same until PF8694; now a refusal (PF8757).
+  Evidence: the lab's point `top_round_with_cut_nurbs`. Seen: pin d917cbe37f.
 
 ### `capsule-cut-flat-wall-stops-short`
 

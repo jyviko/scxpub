@@ -45336,7 +45336,7 @@ solidcore::blend::blend_corner::mixed_saddle::picked_corner	solidcore-blend	blen
 solidcore::blend::blend_corner::mixed_saddle::contact_of_unit_round	solidcore-blend	blend/blend_corner/mixed_saddle.rs	843	13	blend	duplicate	scx_blend::corner::saddle::leaning_setbacks		PI-ledger	PF8003 (12-24)
 solidcore::blend::blend_corner::mixed_saddle::rim_corner	solidcore-blend	blend/blend_corner/mixed_saddle.rs	860	72	blend	ported	scx_blend::corner::leaning_rim::rim_corner		PI-ledger	PF8003 (12-24)
 solidcore::blend::blend_corner::mixed_saddle::picks_joined_to_pairs	solidcore-blend	blend/blend_corner/mixed_saddle.rs	935	30	blend	ported	scx_blend::corner::leaning_rim::joined_to_pairs		PI-ledger	PF8003 (12-24)
-solidcore::blend::blend_corner::mixed_saddle::leaning_rim_plan	solidcore-blend	blend/blend_corner/mixed_saddle.rs	978	77	blend	ported	scx_blend::corner::leaning_rim::leaning_rim		PI-ledger	PF8003 (12-24)
+solidcore::blend::blend_corner::mixed_saddle::leaning_rim_plan	solidcore-blend	blend/blend_corner/mixed_saddle.rs	978	77	blend	ported	scx_blend::corner::leaning_rim::leaning_rim		PI-ledger	PF8003 (12-24); beside nets too, where the pin takes the setback (PF8694, 12-25)
 solidcore::blend::blend_corner::mixed_saddle::mitres_at	solidcore-blend	blend/blend_corner/mixed_saddle.rs	1160	16	blend	duplicate	scx_blend::corner::curved_rim::wall_mitre		PI-ledger	PF8003 (12-24)
 solidcore::blend::blend_corner::mixed_saddle::other_end	solidcore-blend	blend/blend_corner/mixed_saddle.rs	1178	6	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::blend_corner::mixed_saddle::MixedSaddlePasses::first_alone	solidcore-blend	blend/blend_corner/mixed_saddle.rs	1260	3	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)

@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin d917cbe37f
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -861,3 +861,51 @@ point side_round_1_65_cut_10_rim_round_1_5_nurbs
   pin {"area":10408.027451199821,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.169501327}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+
+point top_round_with_cut
+  note The cuts' top edges rounded 6 and the edge between them 3, in one blend: the smaller round runs on along their mitre. Integrated without a kernel: 70392.422011.
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut round
+  param cut_angle 15.0
+  param cut_size 3.0
+  param hole none
+  param hole_d 2.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 6.0
+  pin {"area":10497.56175832037,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":70392.42201054303}
+  expect match
+
+point top_round_with_cut_nurbs
+  note NURBS twin of top_round_with_cut: The cuts' top edges rounded 6 and the edge between them 3, in one blend: the smaller round runs on along their mitre. Integrated without a kernel: 70392.422011.
+  row PF8757
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut round
+  param cut_angle 15.0
+  param cut_size 3.0
+  param hole none
+  param hole_d 2.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 6.0
+  pin {"area":10495.014753047026,"edges":45,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":70381.99522218131}
+  pin_wrong unequal-corner-on-nets-filled truth 70392.422011
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":5,"outcome":"trace_roll_on","rank":0,"volume":null}
+  twin scx PF8757 verdict right=analytic
+  twin pin PF8757 patches,volume,shape right=analytic
+  equivalence required the same solid, its faces and curves stored as NURBS
