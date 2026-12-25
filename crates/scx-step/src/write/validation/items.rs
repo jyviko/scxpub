@@ -1,0 +1,274 @@
+// Written for solidcorex. Apache-2.0.
+//! The validation properties of a part's items by themselves (the CAx-IF practice for geometric
+//! and assembly validation properties 4.6, section 4.5): the volume, area and centroid of a
+//! body, the area of a face and the length of an edge, each where the caller asks for them
+//! ([`ItemValidation`]).
+//!
+//! The properties are on a `SHAPE_ASPECT` of the part's shape, which has an `ID_ATTRIBUTE` of
+//! its own (AP242's rule on semantic PMI, section 4.5.1) and names its item in a
+//! `GEOMETRIC_ITEM_SPECIFIC_USAGE`. A body the file has as several solids names them in an
+//! `ITEM_IDENTIFIED_REPRESENTATION_USAGE`, the practice's form for more than one; a body with
+//! both solids and sheets has an aspect for each. [`crate::validation::compare`] reads them back.
+
+use scx_brep::op::Cx;
+use scx_brep::{EdgeId, Entity, FaceId};
+use scx_mass::{Estimate, MassError, RelAccuracy, edge_length, face_area};
+use scx_p21::exchange::{Instance, Param};
+use scx_p21::{P21Error, Writer};
+
+use super::super::topology::in_surface_model;
+use super::super::{Body, Omitted};
+use super::{Validation, area_item, r, s, state, totals, value_of, within};
+use crate::validation::within as near;
+
+/// Which items of a part have validation properties of their own, beside the part's. None by
+/// default: each costs the file about ten entities.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ItemValidation {
+    /// Each body: its solids' volume, area and centroid, its sheets' area and centroid.
+    pub bodies: bool,
+    /// Each face: its area.
+    pub faces: bool,
+    /// Each edge: its length.
+    pub edges: bool,
+}
+
+impl ItemValidation {
+    /// Every kind of item.
+    pub const ALL: Self = Self {
+        bodies: true,
+        faces: true,
+        edges: true,
+    };
+    /// Bodies alone.
+    pub const BODIES: Self = Self {
+        bodies: true,
+        faces: false,
+        edges: false,
+    };
+}
+
+/// Whether an item's estimate is written: as [`within`] says of a part's, it is near enough and its
+/// error is a bound.
+fn stands(e: &Estimate, accuracy: RelAccuracy) -> bool {
+    e.area_owed.is_none() && e.gaps_proved && near(e, accuracy)
+}
+
+/// The items a body is written as.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Written {
+    /// Its `MANIFOLD_SOLID_BREP`s and `BREP_WITH_VOIDS` (entity ids).
+    pub solids: Vec<u64>,
+    /// Its surface models.
+    pub sheets: Vec<u64>,
+    /// The first id of its surface models' entities: what is at or past it is in the sheets'
+    /// representation.
+    pub sheets_from: Option<u64>,
+}
+
+/// A part whose items state values.
+pub(crate) struct Items<'a> {
+    pub part: usize,
+    pub which: ItemValidation,
+    pub accuracy: RelAccuracy,
+    pub bodies: &'a [Body<'a>],
+    /// What each body is written as.
+    pub written: &'a [Written],
+    /// The faces written, by body.
+    pub faces: &'a [Vec<(FaceId, u64)>],
+    /// The edges written, by body.
+    pub edges: &'a [Vec<(EdgeId, u64)>],
+    /// The representations of the part's solids and of its sheets.
+    pub reps: [Option<u64>; 2],
+    /// The part's `PRODUCT_DEFINITION_SHAPE`.
+    pub pds: u64,
+    /// The context of its units.
+    pub ctx: u64,
+    /// The millimetre.
+    pub mm: u64,
+}
+
+impl Items<'_> {
+    /// Writes the values asked for and gives those that could not be measured.
+    pub(crate) fn write(&self, w: &mut Writer, cx: &mut Cx<'_>) -> Result<Vec<Omitted>, P21Error> {
+        let mut omitted = Vec::new();
+        for (body, (b, written)) in self.bodies.iter().zip(self.written).enumerate() {
+            if self.which.bodies {
+                self.body(w, body, b, written, &mut omitted, cx)?;
+            }
+            let mut budget = cx.budget();
+            let mut left = |at: Entity, error: Option<MassError>| {
+                omitted.push(Omitted::Item {
+                    body,
+                    at: Some(at),
+                    error,
+                });
+            };
+            let faces = self.faces.get(body).filter(|_| self.which.faces);
+            for &(id, entity) in faces.into_iter().flatten() {
+                let Some(face) = b.body.face(id) else {
+                    continue;
+                };
+                match face_area(face, self.accuracy, cx.scratch, &mut budget, cx.stop) {
+                    Ok(e) if stands(&e, self.accuracy) => {
+                        let sheet = in_surface_model(face);
+                        let of = format!("face #{entity}");
+                        let aspect = self.aspect(w, &of, written, &[entity])?;
+                        let item = area_item(w, sheet, e.value)?;
+                        let name = if sheet {
+                            "independent surface area"
+                        } else {
+                            "surface area"
+                        };
+                        value_of(w, aspect, &format!("area of {of}"), name, item, self.ctx)?;
+                    }
+                    Ok(_) => left(Entity::Face(id), None),
+                    Err(e) => left(Entity::Face(id), Some(e)),
+                }
+            }
+            let edges = self.edges.get(body).filter(|_| self.which.edges);
+            for &(id, entity) in edges.into_iter().flatten() {
+                let Some(edge) = b.body.edge(id) else {
+                    continue;
+                };
+                match edge_length(edge, self.accuracy, &mut budget, cx.stop) {
+                    Ok(e) if stands(&e, self.accuracy) => {
+                        let of = format!("edge #{entity}");
+                        let aspect = self.aspect(w, &of, written, &[entity])?;
+                        let item = w.add_distinct(Instance::simple(
+                            "MEASURE_REPRESENTATION_ITEM",
+                            vec![
+                                s("curve length measure"),
+                                Param::typed("LENGTH_MEASURE", Param::Real(e.value)),
+                                r(self.mm),
+                            ],
+                        ))?;
+                        let name = "independent curve length";
+                        value_of(w, aspect, &format!("length of {of}"), name, item, self.ctx)?;
+                    }
+                    Ok(_) => left(Entity::Edge(id), None),
+                    Err(e) => left(Entity::Edge(id), Some(e)),
+                }
+            }
+        }
+        Ok(omitted)
+    }
+
+    /// The values of one body.
+    fn body(
+        &self,
+        w: &mut Writer,
+        body: usize,
+        b: &Body<'_>,
+        written: &Written,
+        omitted: &mut Vec<Omitted>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), P21Error> {
+        if written.solids.is_empty() && written.sheets.is_empty() {
+            return Ok(());
+        }
+        // As they were written: what is written twice is twice in the items the aspect names.
+        let faces = self.faces.get(body).map_or(&[][..], Vec::as_slice);
+        let mut budget = cx.budget();
+        let mut left = |error| {
+            omitted.push(Omitted::Item {
+                body,
+                at: None,
+                error,
+            });
+        };
+        let v = match totals(
+            self.part,
+            [(b.body, faces)],
+            self.accuracy,
+            cx.scratch,
+            &mut budget,
+            cx.stop,
+        ) {
+            Ok(v) if within(&v, self.accuracy) => v,
+            Ok(_) => {
+                left(None);
+                return Ok(());
+            }
+            Err(e) => {
+                left(Some(e));
+                return Ok(());
+            }
+        };
+        let solids = Validation {
+            sheet_area: None,
+            sheet_centroid: None,
+            ..v
+        };
+        let sheets = Validation {
+            volume: None,
+            centroid: None,
+            solid_area: None,
+            ..v
+        };
+        for (kind, items, v) in [
+            ("solid", &written.solids, solids),
+            ("surface model", &written.sheets, sheets),
+        ] {
+            let Some(first) = items.first() else {
+                continue;
+            };
+            let of = format!("{kind} #{first}");
+            let aspect = self.aspect(w, &of, written, items)?;
+            state(w, &v, &of, aspect, self.ctx)?;
+        }
+        Ok(())
+    }
+
+    /// The aspect that names `items` of a body, `of` in words, which are all in one
+    /// representation.
+    fn aspect(
+        &self,
+        w: &mut Writer,
+        of: &str,
+        written: &Written,
+        items: &[u64],
+    ) -> Result<u64, P21Error> {
+        let aspect = w.add_distinct(Instance::simple(
+            "SHAPE_ASPECT",
+            vec![s(of), s(""), r(self.pds), Param::Enum("F".into())],
+        ))?;
+        // Unique among the part's, as the practice's section 4.5.1 asks.
+        w.add_distinct(Instance::simple(
+            "ID_ATTRIBUTE",
+            vec![s(&format!("{of} for #{}", self.pds)), r(aspect)],
+        ))?;
+        let [solid_rep, sheet_rep] = self.reps;
+        let sheet = |id: &u64| written.sheets_from.is_some_and(|from| *id >= from);
+        let rep = if items.first().is_some_and(sheet) {
+            sheet_rep
+        } else {
+            solid_rep
+        };
+        let (kind, item) = match items {
+            [one] => ("GEOMETRIC_ITEM_SPECIFIC_USAGE", r(*one)),
+            // A defined type in a select is typed (ISO 10303-21 §12.1.8).
+            _ => (
+                "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+                Param::typed(
+                    "SET_REPRESENTATION_ITEM",
+                    Param::List(items.iter().map(|i| r(*i)).collect()),
+                ),
+            ),
+        };
+        if let Some(rep) = rep {
+            w.add_distinct(Instance::simple(
+                kind,
+                vec![
+                    s("Shape for Validation Properties"),
+                    s(""),
+                    r(aspect),
+                    r(rep),
+                    item,
+                ],
+            ))?;
+        }
+        Ok(aspect)
+    }
+}

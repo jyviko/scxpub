@@ -25,7 +25,7 @@ use scx_testkit::bodies::Kind as Shape;
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
+    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
     round_in_a_cube, run, sheet, stood_off,
 };
 
@@ -385,8 +385,8 @@ fn an_assembly_in_an_assembly_has_values_of_its_own() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:?}"
     );
-    // Volume, area and centre of two parts, two values of two assemblies, four placed parts.
-    assert_eq!(report.answers.len(), 6 + 4 + 4);
+    // Volume, area, centre and box of two parts, two values of two assemblies, four placed parts.
+    assert_eq!(report.answers.len(), 8 + 4 + 4);
 }
 
 /// A file in which only what the reader makes of the placements is written by hand: an assembly
@@ -711,9 +711,13 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
             report.answers.iter().all(|a| a.outcome == Outcome::Matches),
             "{report:#?}"
         );
-        // Of the part: its sheet's two values and its cube's three. Of the root: two. Of the
-        // placed part: a centre of each kind.
-        let kinds = if with_cube { 2 + 3 + 2 + 2 } else { 2 + 2 + 1 };
+        // Of the part: its sheet's two values, its cube's three and its box. Of the root: two. Of
+        // the placed part: a centre of each kind.
+        let kinds = if with_cube {
+            2 + 3 + 1 + 2 + 2
+        } else {
+            2 + 1 + 2 + 1
+        };
         assert_eq!(report.answers.len(), kinds);
     }
 }
@@ -789,34 +793,13 @@ fn measure(ex: &Exchange, name: &str) -> Option<f64> {
 ///   9, with their centre at x = (4 * 2 * 2 + 3) / 9 = 19 / 9.
 #[test]
 fn a_face_written_twice_counts_twice() {
-    use scx_boolean::{Faces, Membership, Rule, merge};
-    let one = Length::from_mm;
-    let (a, b) = (
-        block([1.0; 3]),
-        run(|cx| scx_make::block(&at([1.0, 0.0, 0.0]), [one(2.0), one(1.0), one(1.0)], cx))
-            .unwrap()
-            .body,
-    );
     let cases = [
         ([true, true], [Some(16.0), None], 0.0),
         ([false, false], [None, Some(16.0)], 23.0 / 16.0),
         ([true, false], [Some(6.0), Some(9.0)], 19.0 / 9.0),
     ];
     for (solid, [solids, sheets], x) in cases {
-        let body = run(|cx| {
-            let every = |_: Membership, _: Membership| true;
-            let rule = Rule {
-                solid: &|m: Membership| {
-                    (m == Membership::A && solid[0]) || (m == Membership::B && solid[1])
-                },
-                faces: Faces::Where(&every),
-            };
-            merge(&[&a, &b], cx)
-                .unwrap()
-                .select(&rule, cx)
-                .unwrap()
-                .body
-        });
+        let body = cells(solid);
         assert_eq!(body.faces().len(), 11);
         let parts = [Part {
             name: "cells",

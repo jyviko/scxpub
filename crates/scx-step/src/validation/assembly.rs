@@ -23,19 +23,13 @@ use scx_p21::exchange::{Instance, Param};
 
 use super::outcome::{Kind, Value, Why};
 use super::sums::{Total, norm};
-use super::{Judged, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point};
+use super::{
+    Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
+};
 use crate::products::ProductTree;
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
-
-/// How far a notional solids centroid may be from the file's, mm (the practice's section
-/// 4.13.3).
-pub(crate) const NOTIONAL: f64 = 1e-4;
-
-/// How much further, for each millimetre the centroid is from the origin: a file may write six
-/// digits of a coordinate, which is less than [`NOTIONAL`] a few metres out.
-const DIGITS: f64 = 1e-6;
 
 /// The coordinate, on each axis of what is placed, of its notional solid's centre.
 const CENTRE: f64 = 10.0;
@@ -340,7 +334,7 @@ impl<'a> Placed<'a> {
     }
 
     /// What the file states of definition `#definition` against what the reader placed in it.
-    pub(super) fn judged(&self, definition: u64, stated: Stated) -> Judged {
+    pub(super) fn judged(&self, definition: u64, stated: Stated, limits: &Limits) -> Judged {
         if !self.parts.contains_key(&definition) {
             return Judged::Skipped(Why::NotRead);
         }
@@ -358,7 +352,7 @@ impl<'a> Placed<'a> {
                 }
             }
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
-                Some(Ok(found)) => judged_notional(stated, unit, found),
+                Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),
                 None => Judged::Skipped(Why::NoChildren),
             },
@@ -523,22 +517,31 @@ impl Notional {
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
 /// so for either. Where rounding could take it over the limit nothing is said of it.
-fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional) -> Judged {
+fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Limits) -> Judged {
+    let near = limits.notional;
+    // Nothing is within a limit that is none, or below 0.
+    let usable = near.distance >= 0.0 && near.of_size >= 0.0;
     let (mut uncertain, mut nearest) = (false, (f64::INFINITY, stated));
     for centre in [CENTRE, CENTRE * unit] {
         let (found, error) = notional.centroid(centre);
         let distance = apart(stated, found);
-        let limit = NOTIONAL + DIGITS * norm(found);
+        let limit = if usable {
+            near.distance + near.of_size * norm(found)
+        } else {
+            0.0
+        };
         // The limit goes by the centroid found, and may be off with it.
-        let error = error * (1.0 + 2.0 * DIGITS)
+        let error = error * (1.0 + 2.0 * near.of_size)
             + 8.0 * f64::EPSILON * (norm(stated) + norm(found) + limit);
-        if ![distance, limit, error].iter().all(|x| x.is_finite()) {
-            return Judged::Skipped(Why::TooLarge);
+        if usable {
+            if ![distance, limit, error].iter().all(|x| x.is_finite()) {
+                return Judged::Skipped(Why::TooLarge);
+            }
+            if distance + error <= limit {
+                return Judged::Matches;
+            }
+            uncertain |= distance - error <= limit;
         }
-        if distance + error <= limit {
-            return Judged::Matches;
-        }
-        uncertain |= distance - error <= limit;
         if distance < nearest.0 {
             nearest = (distance, found);
         }

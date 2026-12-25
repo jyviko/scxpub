@@ -14,8 +14,8 @@ use scx_brep::Brep;
 use scx_p21::Exchange;
 use scx_step::pmi::{self, counts, elements};
 use scx_step::validation::{
-    Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Quantity, Report,
-    Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
+    Answer, Finding, Found, Kind, Limits, Measured, On, Outcome, PartBodies, PartItem, Quantity,
+    Report, Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
 };
 use scx_step::write::{Body, Child, Part, WriteOptions};
 
@@ -95,9 +95,14 @@ fn stated(report: &Report) -> Vec<(On, Kind, Outcome)> {
 
 /// The one outcome of a file whose property on the part's shape states `defined` (#102).
 fn outcome(context: u64, defined: &str) -> Outcome {
+    outcome_within(Limits::default(), context, defined)
+}
+
+/// [`outcome`] with `limits`.
+fn outcome_within(limits: Limits, context: u64, defined: &str) -> Outcome {
     let (parts, measured) = bodies();
     let ex = part(&property(13, context, "#102", defined));
-    let report = compare(&ex, &Found::new(&parts, &measured));
+    let report = compare(&ex, &Found::new(&parts, &measured).within(limits));
     let [(on, _, outcome)] = stated(&report)[..] else {
         panic!("{report:?}")
     };
@@ -140,11 +145,15 @@ fn every_value_that_is_right_matches() {
     assert_eq!(report.outcome(), Outcome::Matches);
 }
 
-/// A value that is not what was built differs, with both values.
+/// A value that is not what was built differs, with both values. A volume 0.2 % off is past a
+/// limit of 0.1 %, which the caller asks for here: the default is 0.5 %.
 #[test]
 fn a_wrong_value_differs_with_what_was_built() {
+    let mut limits = Limits::default();
+    limits.volume = 1e-3;
     assert_eq!(
-        outcome(
+        outcome_within(
+            limits,
             5,
             "#102=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1002.),#40);\n"
         ),
@@ -303,7 +312,7 @@ fn a_value_scx_does_not_compare_is_not_checked() {
     let aspect = format!("{defined}#150=SHAPE_ASPECT('','',#13,.F.);\n");
     assert_eq!(
         of(&property(150, 5, "#105", &aspect)),
-        [(On::Other(Some(150)), Kind::Centre, not(Why::NotOfAPart))]
+        [(On::Aspect(150), Kind::Centre, not(Why::NoItem))]
     );
 }
 
@@ -808,7 +817,8 @@ fn a_part_written_and_read_back_matches_its_own_values() {
             );
         }
         let report = opened.compare();
-        assert_eq!(report.answers.len(), 3, "{report:?}");
+        // The three, and the part's box.
+        assert_eq!(report.answers.len(), 3 + 1, "{report:?}");
         assert!(
             report.answers.iter().all(|a| a.outcome == Outcome::Matches),
             "{report:?}"
@@ -1168,7 +1178,7 @@ fn no_nist_value_that_matched_differs() {
     }
     assert_eq!(files.len(), 33, "{files:?}");
     files.sort();
-    let mut seen = 0;
+    let (mut seen, mut items, mut boxes) = (0, 0, 0);
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         if read(&scx_p21::parse(&text).unwrap().exchange).is_empty() {
@@ -1177,9 +1187,17 @@ fn no_nist_value_that_matched_differs() {
         let name = f.file_stem().unwrap().to_string_lossy();
         let report = open(&text).compare();
         let of_parts = |a: &&Answer| matches!(a.on, On::Part(_));
-        for a in report.answers.iter().filter(of_parts) {
+        for a in &report.answers {
             eprintln!("{name}: {a}");
+            assert!(!matches!(a.outcome, Outcome::Differs { .. }), "{name}: {a}");
         }
+        items += report
+            .answers
+            .iter()
+            .filter(|a| matches!(a.on, On::Aspect(_)) && a.outcome == Outcome::Matches)
+            .count();
+        let boxed = |a: &&Answer| a.kind == Kind::BoundingBox && a.outcome == Outcome::Matches;
+        boxes += report.answers.iter().filter(boxed).count();
         for (_, kinds) in MATCHED.iter().filter(|m| m.0 == name) {
             for kind in *kinds {
                 let a = report
@@ -1193,4 +1211,5 @@ fn no_nist_value_that_matched_differs() {
         }
     }
     assert_eq!(seen, 37);
+    eprintln!("{items} values of items match, {boxes} boxes");
 }
