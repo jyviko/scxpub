@@ -4876,6 +4876,36 @@ fn on_face(
             }
         }
     }
+    // PF8129: a circle on a cone, a cylinder or a net that dips through it by less than the
+    // reach meets it at its two crossings ([`crate::rim_crossings`]).
+    let mut rim_crossings: Vec<(f64, [f64; 2])> = Vec::new();
+    if let Curve::Circle(_) = curve {
+        let at_net = !is_read && matches!(fc.surface(), Surface::Nurbs(_));
+        let rim = (ops.of(side), ed);
+        let failed = |x| BooleanError::of_surface(x, operand, f, NurbsSite::EdgeSurface);
+        for h in &hits {
+            let CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            } = *h
+            else {
+                continue;
+            };
+            if at_net {
+                if let Some(x) =
+                    crate::rim_crossings::on_net(rim, fc, t, reach, budget, stop).map_err(failed)?
+                {
+                    net_crossings.push((t, x));
+                }
+            } else if let Some(x) =
+                crate::rim_crossings::crossings(rim, fc, &surface, t, reach, budget, stop)
+                    .map_err(failed)?
+            {
+                rim_crossings.push((t, x));
+            }
+        }
+    }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the
     // pair is one touch over meets it where it meets their generator ([`crate::crescent`]).
     let mut crescent_touches: Vec<(f64, CurveSurfaceHit)> = Vec::new();
@@ -4968,6 +4998,27 @@ fn on_face(
             } if let Some((_, at)) = crescent_touches.iter().find(|(from, _)| *from == t) => {
                 vec![*at]
             }
+            CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            } if let Some((_, ts)) = rim_crossings.iter().find(|(at, _)| *at == t) => ts
+                .iter()
+                .filter_map(|&t| {
+                    let point = curve.point(t);
+                    let uv = match &*surface {
+                        Surface::Cylinder(k) => k.invert(point, Some(&over)).foot().at,
+                        Surface::Cone(k) => k.invert(point, Some(&over)).foot().at,
+                        _ => return None,
+                    };
+                    Some(CurveSurfaceHit::Point {
+                        t,
+                        uv,
+                        point,
+                        contact: HitContact::Crossing,
+                    })
+                })
+                .collect(),
             h => vec![h],
         })
         .collect();

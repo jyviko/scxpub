@@ -161557,3 +161557,20 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8129 as built (2026-12-25): a rim that dips through a round wall by less than the resolution crosses it twice
+
+- Input: a bar of radius 10 and a 45 degree cone on a parallel axis, whose circle in the bar's cap has radius 9.25 and passes the bar's wall by `d`.
+  Main: clean with the bar's seam on the contact. With it elsewhere, one merged vertex at 1e-10 and 1e-9; `Defect(Seeds)`, `Defect(Trace)` or a body with
+  `VertexNotManifold` from 1e-8 to 3e-7; clean from 1e-6.
+- Cause: the bar's rim dips through the cone by `d`. The intersector reads a dip under the reach as one touch at its deepest point. The faces' sections end at the two
+  crossings, `2 (2 R d)^(1/2)` apart with `R` 123 (3.1e-3 at `d` 1e-8). Lines had their two crossings back already (PF2234, PF3258, PF3434); circles did not.
+- Now (`rim_crossings.rs`): a circle edge meets a cone or a cylinder at both crossings where the closed form, in intervals, proves them farther apart than the reach, whatever the
+  seams. On a net both are proved by the curve-net solve (`net_crossings`, the line's own, with the curve's bend in its starts). Where rounding explains the dip, the touch stands.
+  Left as touches: two walls that are one touch over the lens between them (two cylinders side by side, a crescent pair).
+- Changed answers: `d` of 1e-10 and 1e-9 have two crossings with every seam, not one vertex with some. With both seams on the contact the body is as before and carries the
+  `FeatureRemoved` warning the cone's seam alone already gave.
+- Checked: `d` 1e-12 to 1e-4, nine seam placements, both orders, subtraction and both parts of a split: Full clean, volumes within 1e-9 mm3 of an integral. 1 m and 100 m out, turned:
+  clean. As nets (bar, cone, both): clean from 1e-10; at 1e-12 some placements keep the touch.
+- Pin d917cbe37f, run: one vertex up to 3e-7, two crossings from 1e-6, right with the cone's seam off the contact; with it there, docs/12 `cone-seam-on-a-rim-contact`.
+- Not covered: a leaning bar, a circle against a sphere or torus. No pin function was ported. sampled: none. retries: none.

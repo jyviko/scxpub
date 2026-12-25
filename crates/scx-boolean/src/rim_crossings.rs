@@ -1,0 +1,230 @@
+// Written for solidcorex. Apache-2.0.
+//! The two crossings of a circle edge with a round wall it dips through by less than the
+//! resolution (PF8129).
+//!
+//! A bar of radius 10 cut by a 45 degree cone whose circle in the bar's cap has radius 9.25 and
+//! passes the bar's wall by `d`: the two circles cross twice, `2 (2 R d)^(1/2)` apart with `R` their
+//! relative radius of curvature (`3.1e-3` for `d` 1e-8, `R` 123). The intersector reads a dip
+//! shallower than the reach as one touch at its deepest point, while the sections of the faces end
+//! at the crossings: the loops then lay open, or closed on one vertex too many. The crossings are
+//! places of their own as far as they stand apart, as they do where a seam happens to part the
+//! edge between them. So the edge meets the wall at its two crossings where they are proved farther
+//! apart than the reach. Nearer than that, or where rounding explains the dip, the touch stands.
+//!
+//! Asked only where the faces beside the edge cross the wall too: the edge's plane is square to
+//! the wall's axis, and its own wall is the other kind, a cylinder against a cone or a cone
+//! against a cylinder, not read as one touch with it ([`crate::crescent`]). Two cylinders side by
+//! side are one touch over a lens that thin, and their rims touch with them. Where a face is a
+//! NURBS face, the same is asked of the faces' normals at the crossings ([`parts`]), and on a
+//! NURBS wall both crossings are proved by the curve-net solve ([`on_net`]).
+
+use core::f64::consts::{PI, TAU};
+
+use scx_brep::{Brep, Edge, EdgeShape, Face};
+use scx_curve::{Circle, Curve};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{NetCrossing, Surface, SurfaceError};
+
+use crate::crescent;
+use crate::faceface::{LineDip, net_crossings};
+
+/// The parameters where the circle edge `ed` crosses `wall`, the surface the face `fc` is read
+/// as, either side of its touch at `at` (the module's doc). `None` where the touch stands.
+///
+/// # Errors
+///
+/// The drops' onto a NURBS face beside the edge.
+// perf: one closed form per tangent hit of a circle on a cone or a cylinder; where the edge's own
+// wall is a net, one drop onto it at each crossing.
+pub(crate) fn crossings(
+    (body, ed): (&Brep, Edge<'_>),
+    fc: Face<'_>,
+    wall: &Surface,
+    at: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, SurfaceError> {
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Circle(c),
+        interval,
+    } = ed.shape()
+    else {
+        return Ok(None);
+    };
+    let (mut own, mut net) = (false, false);
+    for fin in ed.fins() {
+        let Some(g) = body.face(fin.face) else {
+            return Ok(None);
+        };
+        match g.surface() {
+            Surface::Plane(_) => {}
+            Surface::Nurbs(_) => net = true,
+            s if crescent::cone_cylinder(s, wall) => {
+                if crescent::touch([g, fc], reach).is_some() {
+                    return Ok(None);
+                }
+                own = true;
+            }
+            _ => return Ok(None),
+        }
+    }
+    if !(own || net) {
+        return Ok(None);
+    }
+    let Some(ts) = roots(c, wall, at, reach)
+        .and_then(|[lo, hi]| Some([on(*interval, lo)?, on(*interval, hi)?]))
+    else {
+        return Ok(None);
+    };
+    let at = ts.map(|t| curve.point(t));
+    if net && !parts((body, ed), wall, at, reach, budget, stop)? {
+        return Ok(None);
+    }
+    Ok(Some(ts))
+}
+
+/// `t` or the lift of it by a turn that lies inside `interval`.
+fn on(interval: Extent1d, t: f64) -> Option<f64> {
+    [t, t - TAU, t + TAU]
+        .into_iter()
+        .find(|&t| interval.min() < t && t < interval.max())
+}
+
+/// The circle `c`'s two crossings with `wall` about its parameter `at`, proved farther apart than
+/// `reach`.
+fn roots(c: &Circle, wall: &Surface, at: f64, reach: f64) -> Option<[f64; 2]> {
+    let i = Ivl::from;
+    let (frame, base, slope) = match wall {
+        Surface::Cylinder(k) => (k.frame(), k.radius().mm(), 0.0),
+        Surface::Cone(k) => (k.frame(), k.radius().mm(), k.slope()),
+        _ => return None,
+    };
+    let (z, n) = (frame.z().as_vec(), c.frame().z().as_vec());
+    let r = c.radius().mm();
+    let w = c.frame().origin() - frame.origin();
+    // Square to the axis: over the circle the wall's section stays a circle to rounding.
+    if z.cross(n).length() > 8.0 * f64::EPSILON {
+        return None;
+    }
+    let dot = |a: Vec3, b: Vec3| i(a.x) * i(b.x) + i(a.y) * i(b.y) + i(a.z) * i(b.z);
+    let height = dot(w, z);
+    // What the axes and their tilt within that rounding may move the section's radius and centre by.
+    let size = (r + base.abs() + w.length()) * (1.0 + slope.abs());
+    let slack = 16.0 * f64::EPSILON * size;
+    let big = i(base) + i(slope) * height + Ivl::new(-slack, slack);
+    // From the circle's centre to the wall's axis, in the circle's plane.
+    let (cx, cy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+    let (px, py) = (-dot(w, cx), -dot(w, cy));
+    let d = (px * px + py * py).sqrt();
+    let r = i(r);
+    let four = i(4.0) * d * r;
+    if big.lo <= 0.0 || four.lo <= 0.0 {
+        return None;
+    }
+    // The square of the sine of half the angle from the direction to the axis to a crossing,
+    // and from the opposite direction.
+    let near = (big - d + r) * (big + d - r) / four;
+    let far = (d + r - big) * (d + r + big) / four;
+    let (q, turn) = if near.hi < far.hi {
+        (near, 0.0)
+    } else {
+        (far, PI)
+    };
+    if !(q.lo > 0.0 && q.hi < 0.25) {
+        return None;
+    }
+    let s = q.sqrt();
+    // The chord between them, `2 r sin h` with `h` twice the half angle.
+    let chord = i(4.0) * r * s * (i(1.0) - q).sqrt();
+    if chord.lo <= reach {
+        return None;
+    }
+    let half = 2.0 * fmath::asin(s.mid());
+    let mid = c.sense().sign() * (fmath::atan2(py.mid(), px.mid()) + turn);
+    let mid = mid + TAU * ((at - mid) / TAU).round();
+    ((at - mid).abs() < half).then_some([mid - half, mid + half])
+}
+
+/// The unit normal of `s` at its point nearest `p`.
+fn normal(
+    s: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, SurfaceError> {
+    let at = s.invert(p, None, None, budget, stop)?.into_foot().at;
+    Ok(s.normal(at, [Approach::Above; 2]).map(UnitVec3::as_vec))
+}
+
+/// Whether each face beside `ed` parts from `wall` by more than `reach` between the crossings `at`.
+/// Two arcs that cross at both ends of a chord `c`, at a small angle `a`, stand `c a / 4` apart at
+/// most. Under the reach the two faces are one touch over that lens, as two cylinders side by side
+/// are, and the edge touches with them.
+fn parts(
+    (body, ed): (&Brep, Edge<'_>),
+    wall: &Surface,
+    at: [Point3; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let chord = at[0].distance(at[1]);
+    for p in at {
+        let Some(n) = normal(wall, p, budget, stop)? else {
+            return Ok(false);
+        };
+        for fin in ed.fins() {
+            let Some(g) = body.face(fin.face) else {
+                return Ok(false);
+            };
+            let Some(m) = normal(g.surface(), p, budget, stop)? else {
+                return Ok(false);
+            };
+            if m.cross(n).length() * chord <= 4.0 * reach {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The crossings of the circle edge `ed` with the NURBS face `fc` either side of its touch at
+/// `at`, each proved ([`net_crossings`]) and farther apart than `reach`, where the faces beside
+/// the edge cross the net there too ([`parts`]). `None` where the touch stands.
+///
+/// # Errors
+///
+/// The drops' onto the surfaces.
+// perf: per tangent hit of a circle on a net, one proof ([`net_crossings`]), and where it holds
+// one drop per face at each crossing.
+pub(crate) fn on_net(
+    (body, ed): (&Brep, Edge<'_>),
+    fc: Face<'_>,
+    at: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<NetCrossing>>, SurfaceError> {
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Circle(c),
+        interval,
+    } = ed.shape()
+    else {
+        return Ok(None);
+    };
+    let out = curve.point(at) - c.frame().origin();
+    let step = (c.frame().z().as_vec().cross(out) * c.sense().sign(), -out);
+    let wall = fc.surface();
+    let dip = net_crossings(curve, step, *interval, wall, at, reach, budget, stop)?;
+    let Some(LineDip::Two([x, y])) = dip else {
+        return Ok(None);
+    };
+    let places = [x.point, y.point];
+    Ok(parts((body, ed), wall, places, reach, budget, stop)?.then(|| vec![x, y]))
+}

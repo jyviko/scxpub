@@ -8161,3 +8161,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+
+### `cone-seam-on-a-rim-contact`
+
+**A bar cut by a cone that passes its wall by a hair loses the cut, or is refused, where the cone's seam stands at the contact.**
+- Input: a bar of radius 10 and height 17, intersected with a 45 degree cone on a parallel axis whose circle in the bar's cap has radius 9.25 and passes the wall by 1e-10 to 1e-7 mm; the cone's seam towards the contact.
+- Truth: an integral round the cone's axis: 5314.645217 mm3; the bar whole is 5340.707511.
+- solidcore (pin d917cbe37f, the application's fixes on, run): the bar's seam at 37 or 90 degrees, 26.1 mm3 too much (the bar whole), its own check passes; the bar's seam at the contact too, 127 mm3 too much
+  at 1e-10 and `ResultBoundsNoMaterial` above. The subtraction is refused (`EmptyRefuted`). With the cone's seam elsewhere, at exact contact and from 1e-6 it is right.
+- scx: right at every one, Full clean (PF8129).
+- Row: none (scx right). Evidence: crates/scx-boolean/tests/bevel_past_wall.rs. Seen: pin d917cbe37f.
