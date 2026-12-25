@@ -177,6 +177,30 @@ fn a_scaled_round_is_offset_at_the_size_it_shows() {
     all_right(cases);
 }
 
+/// A mirrored frustum's side moved out by 1: its radii grow by `1 / cos` of the half-angle. It was
+/// refused as past the cone's apex, whose height was read against the mirrored cone's sense.
+#[test]
+fn a_mirrored_cones_side_moves_as_the_cones_own() {
+    let whole = with_cx(|cx| {
+        let at = Frame::new(Point3::new(0., 0., 10.), Vec3::Z, Vec3::X).unwrap();
+        scx_make::cone(&at, [mm(5.), mm(15.)], mm(20.), cx).unwrap()
+    })
+    .body;
+    let grown = 1.25_f64.sqrt();
+    let [a, b] = [5.0 + grown, 15.0 + grown];
+    let want = core::f64::consts::PI * 20.0 / 3.0 * (a * a + a * b + b * b);
+    for k in [1.0, -1.0] {
+        let s = scaled(&whole, k, [0.0; 3]);
+        let side = s
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .id();
+        let v = vol(&offset(&s, &[side], 1.0).unwrap_or_else(|e| panic!("{k}: {e:?}")));
+        assert!((v - want).abs() < 1e-8, "{k}: {v} for {want}");
+    }
+}
+
 /// About a centre off the cone's apex and the plane, and turned as well, neither support stays
 /// where it was.
 #[test]

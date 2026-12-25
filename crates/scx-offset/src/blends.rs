@@ -528,7 +528,7 @@ fn picked(
                 let Some(toward) = toward_centre(face.surface(), b) else {
                     return Ok(None);
                 };
-                (stored(body, f, b), -toward)
+                (stored(body, f, b), toward)
             }
             _ => return Ok(None),
         },
