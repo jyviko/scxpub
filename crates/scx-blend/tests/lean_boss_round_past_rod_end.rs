@@ -580,6 +580,49 @@ fn knees(lean: f64) -> (Brep, Vec<Knee>) {
     (got, arcs)
 }
 
+/// Row `PF8847`: at lean 30.7 the round meets `a`'s end disc in two short arcs, whose curvature
+/// stays under 2. The intersector's march had a vertex 6.6e-5 short of a knot line of the round
+/// and 1.5e-8 off the arc, where the arc bends by 0.35, so the span the line cut there bent by
+/// 20.9, and a chamfer of the arc by 0.04 or more had a crease (the largest one is in
+/// [`a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls`]).
+#[test]
+fn the_rounds_arcs_on_the_end_disc_bend_as_the_faces_cross() {
+    let joined = joined(30.7);
+    within(Proofs::Prove, |cx| {
+        let round = BlendAsk {
+            edges: joint(&joined, 30.7),
+            size: Size::Radius(mm(0.1)),
+            section: Section::Circle,
+        };
+        let body = blend(&joined, &[round], cx).unwrap().done.body;
+        let mut arcs = 0;
+        for e in body.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let q = curve.point(interval.mid());
+            if !((q.x - 3.0).abs() < 1e-6 && q.z > 0.9 && q.y.abs() < 0.053) {
+                continue;
+            }
+            arcs += 1;
+            let Curve::Nurbs(c) = curve else {
+                panic!("{:?}: {curve:?}", e.id())
+            };
+            for &t in c.knots() {
+                for side in [Approach::Below, Approach::Above] {
+                    let [_, d1, d2] = c.derivs::<3>(t, side).unwrap();
+                    let v = |d: [f64; 3]| Vec3::new(d[0], d[1], d[2]);
+                    let (d1, d2) = (v(d1), v(d2));
+                    let speed = d1.length();
+                    let bend = d1.cross(d2).length() / (speed * speed * speed);
+                    assert!(bend < 2.0, "{:?} bends by {bend} at {t}", e.id());
+                }
+            }
+        }
+        assert_eq!(arcs, 2, "the arc's two halves");
+    });
+}
+
 /// Row `PF6383`: below the transition each of the crease's two arcs, mirror images across
 /// `y = 0`, has its knee inside it. At 29.869 the knee is 3.2e-3 mm, over the check's tolerance
 /// on the whole arc, and the arc is one edge. At 29.8694463 and 29.86944632 the knees are under it
@@ -711,11 +754,8 @@ fn refused_past_the_net(body: &Brep, edges: &[EdgeId], proofs: Proofs) -> Result
 /// the round's seam. Chamfered, they run on past their outer ends until they leave the part, held
 /// to their distance from the walls carried on, no farther than those are carried: before, the run
 /// there followed the fitted arcs' last cubics, up to 8e-4 off the walls, and took off 0.4 to 1.7
-/// per cent too much. The round is built in both modes. The fit the certified one gives the arc has
-/// a span of 6.6e-5 whose curvature is 20.9 where the round and the disc cross with none: at 0.01 it
-/// turns the foot on the round by 0.40 degrees and the arc's curve is the chamfer's spine still, at
-/// 0.02 by 2.1 and at the largest by 54, and the spine is the curve the two faces meet in (before,
-/// the largest had a kink of 4.5 degrees). From 0.055 a rail is still on the part where
+/// per cent too much. The round is built in both modes; on the certified one the arc had a sharp bend
+/// that showed on the chamfer from 0.04 up (row `PF8847`). From 0.055 a rail is still on the part where
 /// the round's net, continued, ends: refused.
 #[test]
 fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
@@ -724,13 +764,7 @@ fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
         let (body, edges) = short_arc(built);
         let before = vol(&body);
         for (d, truth) in SHORT_ARC {
-            // every size on the certified round, the largest on the sampled one too
-            let modes: &[Proofs] = match (built, d > 0.04) {
-                (Proofs::Prove, _) => &[Proofs::Prove],
-                (Proofs::Sample, true) => &[Proofs::Prove, Proofs::Sample],
-                _ => continue,
-            };
-            for &proofs in modes {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
                 let ask = BlendAsk {
                     edges: edges.clone(),
                     size: Size::Chamfer(Chamfer::Equal(mm(d))),
