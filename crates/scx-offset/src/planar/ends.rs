@@ -227,7 +227,7 @@ impl<'b> Front<'b> {
                 let goes = own + g.d * self.way;
                 if level <= own + self.tol
                     && goes < self.travel - self.tol
-                    && !self.stands_on(own)
+                    && !self.stands_on(own, g.d)
                     && self.takes(gap, face, own, budget, stop)?
                 {
                     out.push((id, self.me.h + self.me.d - g.h));
@@ -257,20 +257,22 @@ impl<'b> Front<'b> {
 
     /// Whether the move cuts and every wall at the moved face's outline ends at `own` on
     /// treads, along the whole of its line there: the face is the end of a post, and what a hole
-    /// through the post shows there is the stock it stands on.
-    fn stands_on(&self, own: f64) -> bool {
+    /// through the post shows there is the stock it stands on. The treads must go where that stock
+    /// does, `d` along their normal: a foot that moves off is none.
+    fn stands_on(&self, own: f64, d: f64) -> bool {
         self.way < 0.0
             && self.face.loops().filter(|l| outer(*l)).all(|l| {
                 let foot = self.carried(l, own);
                 let next = foot.iter().cycle().skip(1);
-                l.uses()
-                    .zip(foot.iter().zip(next))
-                    .all(|(u, (&a, &b))| across(u).all(|wall| self.ends_along(wall, own, [a, b])))
+                l.uses().zip(foot.iter().zip(next)).all(|(u, (&a, &b))| {
+                    across(u).all(|wall| self.ends_along(wall, (own, d), [a, b]))
+                })
             })
     }
 
-    /// Whether the edges of `wall` with a tread at `own` cover the line from `a` to `b` there.
-    fn ends_along(&self, wall: Loop<'b>, own: f64, [a, b]: [Point2; 2]) -> bool {
+    /// Whether the edges of `wall` with a tread at `own` that moves by `d` cover the line from `a` to
+    /// `b` there.
+    fn ends_along(&self, wall: Loop<'b>, (own, d): (f64, f64), [a, b]: [Point2; 2]) -> bool {
         let long = (b - a).length();
         if long <= self.tol {
             return true;
@@ -280,6 +282,7 @@ impl<'b> Front<'b> {
             self.ins.get(&l.face().id()).is_some_and(|g| {
                 self.turn(g) == Turn::Tread
                     && ((g.h - self.me.h) * self.way - own).abs() <= self.tol
+                    && (g.d - d).abs() <= self.tol
             })
         };
         let mut parts: Vec<[f64; 2]> = wall

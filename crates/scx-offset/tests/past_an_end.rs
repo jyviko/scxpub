@@ -340,7 +340,19 @@ fn a_block_is_a_post_only_on_its_whole_foot() {
     moved(&less(&tabbed, &hole), 60., -30., 1200. * 30. + 48. * 40.);
     let collar = with(&stock(), &[block([-3., -3., 0.], [43., 33., 40.])]);
     let whole = 46. * 36. * 40. - 1200. * 10.;
-    moved(&less(&collar, &hole), 60., -30., whole + 36. * 10.);
+    let post = less(&collar, &hole);
+    moved(&post, 60., -30., whole + 36. * 10.);
+    // The collar lowered in the same call is no foot at the floor's height, unless the floor goes too.
+    let (end, foot) = ((top(&post, 60.), -30.), (top(&post, 40.), -5.));
+    let floor = post.faces().map(|f| f.id()).find(|&f| {
+        f != foot.0
+            && post
+                .face(f)
+                .is_some_and(|f| f.uses().all(|u| (u.start().point().z - 40.).abs() < 1e-9))
+    });
+    let low = 1200. * 30. + 456. * 35.;
+    builds(&post, &[end, foot], low);
+    builds(&post, &[end, foot, (floor.unwrap(), -5.)], low + 36. * 5.);
     let gap = less(&collar, &[block([20., -3., 0.], [21., 0., 40.])]);
     moved(&less(&gap, &hole), 60., -30., whole - 3. * 40.);
     // A round hole beside the tabs: neither command can tell its floor to go along yet.
