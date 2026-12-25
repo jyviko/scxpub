@@ -27,6 +27,7 @@ use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UseGeom, UvSide, Ve
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -268,9 +269,10 @@ fn followed(
 
 /// Whether `now`, what a blend left of the face `f` of `body`, is that face's tangent plane at the
 /// wall's end `v`, so that a round ends alike on either: a plane, or a net the whole of which, as it
-/// was run on, lies within the tolerance of the tangent plane at `v`. The tangent elsewhere on the
-/// face does not do: a shallow net within the tolerance of its middle's leaves the wall's by several
-/// (t2 1279Q).
+/// was run on and as far as the face's trims pass its open ends, lies within the tolerance of the
+/// tangent plane at `v`. The face's uv box does not tell how far: it is cut to the net's domain
+/// (t2 1281P). The tangent elsewhere on the face does not do: a shallow net within the tolerance of
+/// its middle's leaves the wall's by several (t2 1279Q).
 ///
 /// # Errors
 ///
@@ -287,13 +289,30 @@ fn on_tangent(
         Surface::Nurbs(_) => {}
         _ => return Ok(false),
     }
-    let (Some(at), Some(uv)) = (body.vertex(v), now.uv_box()) else {
+    let (Some(at), Some(over)) = (body.vertex(v), trims(now)) else {
         return Ok(false);
     };
     let n = tangent_outward_by(body, f, v, None, budget, stop)?;
     Ok(n.is_some_and(|n| {
-        crate::free_cap::net_on_plane(now.surface(), uv, (at.point(), n), tolerance(body))
+        crate::free_cap::net_on_plane(now.surface(), over, (at.point(), n), tolerance(body))
     }))
+}
+
+/// What the trims of `f` run over in its surface's parameters, enclosed and not cut to the
+/// surface's domain; `None` for a face of no trims.
+fn trims(f: Face<'_>) -> Option<[Ivl; 2]> {
+    f.uses()
+        .map(|u| match u.geom() {
+            UseGeom::Point(p) => [p.x, p.y].map(Ivl::from),
+            UseGeom::Pcurve { curve, interval } => {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                [p.x, p.y]
+            }
+        })
+        .reduce(|a, b| {
+            let join = |a: Ivl, b: Ivl| Ivl::new(a.lo.min(b.lo), a.hi.max(b.hi));
+            [join(a[0], b[0]), join(a[1], b[1])]
+        })
 }
 
 fn tolerance(body: &Brep) -> f64 {
@@ -496,6 +515,7 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_curve::Line2;
     use scx_make::{Span, cylinder, extrude};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
@@ -647,7 +667,10 @@ mod tests {
             let (uv, s) = (now.uv_box().unwrap(), now.surface());
             let mid = s.normal(uv.mid(), [scx_nurbs::Approach::Above; 2]).unwrap();
             let middle = (s.point(uv.mid()), mid.as_vec());
-            assert!(crate::free_cap::net_on_plane(s, uv, middle, tol), "{k}");
+            assert!(
+                crate::free_cap::net_on_plane(s, trims(now).unwrap(), middle, tol),
+                "{k}"
+            );
             let ends = |x: f64| {
                 let near = |v: &scx_brep::Vertex<'_>| {
                     let p = v.point();
@@ -658,6 +681,75 @@ mod tests {
             let mut budget = Budget::unlimited();
             let got = on_tangent(&was, (f, ends(0.1)), now, &mut budget, &Stop::new());
             assert_eq!(got.unwrap(), flat, "{k}");
+        }
+    }
+
+    /// t2 1281P: a top whose net has its last knot at 0.9999 and rises from there to 0.98 tolerances
+    /// at its open end, 1. Trimmed to 1.000004 the face goes on to 1.06, which its uv box, cut at
+    /// the end, does not tell. Trimmed at the end, a tenth as high, or flat, it is the tangent end.
+    #[test]
+    fn a_net_is_read_as_far_as_its_trims_pass_its_open_end() {
+        let doc = Document::default();
+        let tol = doc.resolution().approx().mm();
+        let block = made::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &doc);
+        let b = nurbs_twin(&block.unwrap().body, &[]).unwrap().body;
+        let high = b.vertices().map(|v| v.point().z).fold(f64::MIN, f64::max);
+        let top = b
+            .faces()
+            .find(|f| f.uses().all(|u| (u.start().point().z - high).abs() < 1e-9))
+            .unwrap()
+            .id();
+        let low = b.vertices().filter(|v| (v.point().z - high).abs() < 1e-9);
+        let corner = low
+            .min_by(|a, b| (a.point().x + a.point().y).total_cmp(&(b.point().x + b.point().y)))
+            .unwrap();
+        let (v, o) = (corner.id(), corner.point());
+        // the top on the net, trimmed over `u` to `end`
+        let on = |end: f64, k: f64| {
+            let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.9999, 1.0, 1.0, 1.0]).unwrap();
+            let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = [
+                (0.0, 0.0),
+                (0.49995, 0.0),
+                (0.99995, 0.0),
+                (1.0, 0.98 * k * tol),
+            ]
+            .iter()
+            .flat_map(|&(x, z)| [0.0, 1.0].map(|y| [o.x + x, o.y + y, o.z + z]))
+            .collect();
+            let net = NurbsSurface::new(us, vs, Net::new(4, 2, points).unwrap(), None).unwrap();
+            let mut d = b.edit();
+            let face = d.face_mut(top).unwrap();
+            let was = std::mem::replace(&mut face.surface, net.into());
+            for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                    panic!("a side of the face");
+                };
+                let [p, q] = [interval.min(), interval.max()].map(|t| {
+                    let p = was.point(curve.point(t));
+                    let far = |x: f64, to: f64| if x > 0.5 { to } else { 0.0 };
+                    Point2::new(far(p.x - o.x, end), far(p.y - o.y, 1.0))
+                });
+                let by = interval.length();
+                let along = Vec2::new((q.x - p.x) / by, (q.y - p.y) / by);
+                *curve = Curve2::Line(Line2::new(p - along * interval.min(), along).unwrap());
+            }
+            d.finish(&doc).unwrap().0
+        };
+        let was = on(1.0, 1.0);
+        for (end, k, flat) in [
+            (1.000_004, 1.0, false),
+            (1.0, 1.0, true),
+            (1.000_004, 0.1, true),
+            (1.000_004, 0.0, true),
+        ] {
+            let body = on(end, k);
+            let now = body.face(top).unwrap();
+            // the box hides the overrun
+            assert!(now.uv_box().unwrap().x_max() <= 1.0, "{end}");
+            let mut budget = Budget::unlimited();
+            let got = on_tangent(&was, (top, v), now, &mut budget, &Stop::new()).unwrap();
+            assert_eq!(got, flat, "to {end}, {k} high");
         }
     }
 

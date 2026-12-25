@@ -70,6 +70,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
@@ -3807,11 +3808,70 @@ impl Footprint {
     }
 }
 
-/// Whether the net `s`, over its whole domain, which holds `uv`, lies within `tol` of the plane
-/// through `at` of unit normal `n`, by its control points' hull. `false` for any other surface.
-pub(crate) fn net_on_plane(s: &Surface, uv: Extent2d, (at, n): (Point3, Vec3), tol: f64) -> bool {
-    in_domain(s, uv)
-        && hull_of(s).is_some_and(|h| h.iter().all(|&q| reach_along(n, q, at).mag() <= tol))
+/// Whether the net `s` is proved within `tol` of the plane through `at` of unit normal `n`, over its
+/// whole domain and as it continues past an open end over `over` (`u`, then `v`: a face's trims,
+/// not cut to the domain). `false` for any other surface.
+///
+/// On the stored homogeneous points `(H, w)`, whose combination the surface is: each
+/// `n . (H - w at)` is enclosed outward and lies within `tol w`, `w > 0`, so every combination of
+/// them with shares of no sign does. The divided points `H / w` are rounded, at `2^32` mm by a
+/// fifth of the tolerance (t2 1281P). Past an open end the end span's polynomial goes on, and
+/// its own coefficients there are read ([`enclosed_piece`]). A closed direction repeats.
+pub(crate) fn net_on_plane(s: &Surface, over: [Ivl; 2], (at, n): (Point3, Vec3), tol: f64) -> bool {
+    let Surface::Nurbs(net) = s else { return false };
+    let weights = net.weights().map(scx_nurbs_surface::Net::points);
+    let stored = net.weighted_points().unwrap_or_else(|| net.points());
+    let off = |(i, h): (usize, &[f64; 3])| {
+        let w = Ivl::from(weights.map_or(Some(1.0), |w| w.get(i).copied())?);
+        let along = |h: f64, at: f64, n: f64| (Ivl::from(h) - w * Ivl::from(at)) * Ivl::from(n);
+        let d = along(h[0], at.x, n.x) + along(h[1], at.y, n.y) + along(h[2], at.z, n.z);
+        Some([d, Ivl::from(0.0), Ivl::from(0.0), w])
+    };
+    let Some(points) = stored.points().iter().enumerate().map(off).collect() else {
+        return false;
+    };
+    let points: Vec<[Ivl; 4]> = points;
+    let cols = net.knot_vector(ParamAxis::V).point_count();
+    let near = |q: &[Ivl; 4]| q[3].lo > 0.0 && (q[0] / q[3]).mag() <= tol;
+    let domain = s.domain();
+    let (us, vs) = (past(domain.u, over[0]), past(domain.v, over[1]));
+    // each part of the parameters: the domain's own (`None`) or a piece past an end, both ways
+    us.iter().all(|&u| {
+        let rows: Option<Vec<Vec<[Ivl; 4]>>> = match u {
+            None => Some(points.chunks(cols).map(<[_]>::to_vec).collect()),
+            Some((lo, hi)) => (0..cols)
+                .map(|j| {
+                    let column: Vec<_> = points.iter().skip(j).step_by(cols).copied().collect();
+                    enclosed_piece(net.knot_vector(ParamAxis::U), &column, lo, hi)
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|c| {
+                    let count = c.first().map_or(0, Vec::len);
+                    let row = |i: usize| c.iter().filter_map(|c| c.get(i).copied()).collect();
+                    (0..count).map(row).collect()
+                }),
+        };
+        rows.is_some_and(|rows| {
+            vs.iter().all(|&v| {
+                rows.iter().all(|row| match v {
+                    None => row.iter().all(near),
+                    Some((lo, hi)) => enclosed_piece(net.knot_vector(ParamAxis::V), row, lo, hi)
+                        .is_some_and(|part| part.iter().all(near)),
+                })
+            })
+        })
+    })
+}
+
+/// The parts of `over` and the domain `d` a net is read in: the domain (`None`), and what `over`
+/// passes each open end by.
+fn past(d: ParamDomain, over: Ivl) -> Vec<Option<(f64, f64)>> {
+    let mut parts = vec![None];
+    if let ParamDomain::Bounded(e) = d {
+        parts.extend((over.lo < e.min()).then_some(Some((over.lo, e.min()))));
+        parts.extend((over.hi > e.max()).then_some(Some((e.max(), over.hi))));
+    }
+    parts
 }
 
 /// `m . (q - o)`, rounded outward.
@@ -7133,6 +7193,35 @@ mod tests {
             assert!(
                 !over(-0.5, 1.0) && !over(0.0, 1.5) && !over(1.25, 1.5),
                 "{a}"
+            );
+        }
+    }
+
+    /// t2 1281P: a weighted net at `2^32` whose points, divided and rounded, are 4.77e-6 off its
+    /// tangent plane, and whose last stored numerator is 5.09e-6 off it over its weight. It is not
+    /// within 5e-6; flat there, or the same net near the origin, it is.
+    #[test]
+    fn a_weighted_net_is_read_by_its_stored_numerators() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let rise = 5.0 * fmath::powi(2.0, -20);
+        let far = fmath::powi(2.0, 32);
+        for (z, rise, on) in [(far, rise, false), (far, 0.0, true), (0.0, rise, true)] {
+            let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = [(0.0, z), (0.5, z), (1.0, z + rise)]
+                .iter()
+                .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+                .collect();
+            let weights = vec![1.0, 1.0, 1.0, 1.0, 1.5, 1.5];
+            let points = Net::new(3, 2, points).unwrap();
+            let weights = Net::new(3, 2, weights).unwrap();
+            let s = Surface::from(NurbsSurface::new(us, vs, points, Some(weights)).unwrap());
+            let plane = (Point3::new(0.0, 0.0, z), Vec3::Z);
+            assert_eq!(
+                net_on_plane(&s, [Ivl::new(0.0, 1.0); 2], plane, 5e-6),
+                on,
+                "{z} {rise}"
             );
         }
     }
