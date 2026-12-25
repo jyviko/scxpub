@@ -42,8 +42,8 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::BlendAsk;
 use crate::carry_on::{
-    Kind, ONE_PRISM_ANGLE, RunOut, Strip, Wedge, band_fits, band_inside, bound_run, concave_edge,
-    ends_convex, line_distance, one, one_apart, one_prism, wedge_between,
+    Definition, Kind, ONE_PRISM_ANGLE, RunOut, Strip, Wedge, band_fits, band_inside, bound_run,
+    concave_edge, ends_convex, line_distance, one, one_apart, one_prism, wedge_between,
 };
 use crate::corner::ChamfersMeet;
 use crate::insert::InsertError;
@@ -234,11 +234,10 @@ pub(crate) fn plan(
     }
     if alone_each {
         for p in &mut out {
-            p.from_lines = strips.iter().any(|&(i, j, _)| {
-                [i, j]
-                    .iter()
-                    .any(|&k| plans.get(k).is_some_and(|q| q.edge == p.edge))
-            });
+            let beside = |k: &usize| plans.get(*k).is_some_and(|q| q.edge == p.edge);
+            if strips.iter().any(|(i, j, _)| beside(i) || beside(j)) {
+                p.definition = Definition::Lines;
+            }
         }
         return Ok(Some(out));
     }
@@ -425,7 +424,7 @@ fn foot_in_band(
                     + (p.y - Ivl::from(w.start.y)) * Ivl::from(into.y)
                     + (p.z - Ivl::from(w.start.z)) * Ivl::from(into.z);
                 // a box that is no number holds anything
-                !(along.lo >= d)
+                along.lo < d || along.lo.is_nan()
             } else {
                 true
             };

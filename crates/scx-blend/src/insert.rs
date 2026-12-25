@@ -12317,8 +12317,6 @@ fn crossing_bands(
     chamfers: Option<ChamfersMeet>,
     tol: f64,
 ) -> Crossing {
-    // the rounds' pairs, or the chamfers' and what two on one flat leave
-    let (rounds, meet) = (chamfers.is_none(), chamfers.unwrap_or_default());
     struct Band {
         chain: usize,
         edge: EdgeId,
@@ -12343,6 +12341,8 @@ fn crossing_bands(
         /// overflow.
         off: Vec<FaceId>,
     }
+    // the rounds' pairs, or the chamfers' and what two on one flat leave
+    let (rounds, meet) = (chamfers.is_none(), chamfers.unwrap_or_default());
     let bands: Vec<Band> = plan
         .chains()
         .iter()

@@ -166,10 +166,18 @@ pub(crate) struct RunOut {
     pub(crate) cut_together: bool,
     /// The strip this run-out takes for its two picks ([`crate::swallowed`]).
     pub(crate) strip: Option<Strip>,
-    /// Whether the blend's definition is read off its lines ([`RunOut::blend`]) and not traced: a
-    /// chamfer beside a flat it may be wider than, where a trace's rail runs off the flat
-    /// ([`crate::swallowed`], row `PF8849`).
-    pub(crate) from_lines: bool,
+    /// Where the definition of a blend that takes no strip for two picks is read.
+    pub(crate) definition: Definition,
+}
+
+/// Where a blend's definition is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Definition {
+    /// Traced along its edge.
+    Traced,
+    /// Off its edge's line and its contact lines ([`RunOut::blend`]): a chamfer beside a flat it may
+    /// be wider than, where a trace's rail runs off the flat ([`crate::swallowed`], row `PF8849`).
+    Lines,
 }
 
 /// A strip whose two picks are one run-out on the corner of the faces past it.
@@ -638,7 +646,7 @@ fn laid(w: &Wedge, kind: Kind, sizes: [f64; 2]) -> Option<RunOut> {
         tolerance: 0.0,
         cut_together: false,
         strip: None,
-        from_lines: false,
+        definition: Definition::Traced,
     })
 }
 
@@ -2115,7 +2123,7 @@ fn build(
                 // answered by the blend of the strip's other pick
                 continue;
             };
-            if p.strip.is_some() || p.from_lines {
+            if p.strip.is_some() || p.definition == Definition::Lines {
                 let Some(blend) = p.blend(body, cx) else {
                     return Ok(None);
                 };
