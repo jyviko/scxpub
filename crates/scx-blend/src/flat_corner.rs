@@ -35,7 +35,8 @@
 //!   two side faces and nowhere else. A rib whose top is the flat and whose drafted walls meet
 //!   far past the body (1 degree: the feet 57 mm down, past the walls) answers as before; one
 //!   whose walls meet within reach (10 or 30 degrees) is rounded as its pointed twin is.
-//! - **Chamfers** (row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
+//! - **Chamfers**, only where one plane is asked for ([`ChamfersMeet::OnePlane`], row `PF8849`: else
+//!   each stands alone, [`crate::swallowed`]; row `PF4028`, reading A of the owner's 12-14 ruling): one chamfer across
 //!   the corner, set back `d` from the flat's own edges along `A` and `B` (measured from what
 //!   is there, not from the cut-off corner `K`): the two-distance chamfer of `K`, its setbacks
 //!   `d` plus each edge's distance from `K`. Its feet lie on `A` and `B` (the same strip test).
