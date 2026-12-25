@@ -399,7 +399,7 @@ fn net_section_straight(f: scx_brep::Face<'_>, cap: &Cap, tol: f64) -> Option<Ve
 /// A point and unit normal of the tangent plane at the middle of net face `f`'s uv box, and how
 /// far the net's control points, so the net, lie from it, where that is within `tol`. `None`
 /// farther, for a face whose uv box leaves the net's domain, or for any other surface.
-fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
+pub(crate) fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let s = f.surface();
     let hull = hull_of(s)?;
     let uv = f.uv_box()?;
@@ -1452,7 +1452,8 @@ pub(crate) enum Ledge {
     /// The end is of the class, but `F`'s slope at the wall changes along it (a cone under a flat
     /// wall): no one plane goes straight on from `F`. The round ends on `F` carried on, as under
     /// [`crate::SurfaceExtension::Follow`], and the result says so ([`crate::end_notes`]); the ruled
-    /// extension is not built yet.
+    /// extension is not built yet. So too a round along a curved edge (a drum's rim beside a boss)
+    /// where `P` leans off the plane square to it: no cap is built on such a plane yet.
     Turns,
     /// The end is of the class at a vertex where a support is split ([`ledge_sides`]), and the round
     /// was asked to follow `F` ([`follows_past_split`]).
@@ -1685,6 +1686,11 @@ fn class_along(
     if !chamfer && n.cross(open).length() <= corner::PIN_TANGENCY_SIN {
         return Ok(Ledge::Not);
     }
+    // a round along a curved edge has a cap square to it only ([`corner::CapOn::Tangent`])
+    let leans = !chamfer
+        && n.cross(out).length() > corner::FLUSH
+        && body.edge(e).is_some_and(|g| !is_line(g, tol));
+    let mut capped = true;
     let out = if n.dot(out) < 0.0 { -n } else { n };
     // the reach: the ball about the vertex holding the cap's triangle. Where the plan has no
     // cap there, the whole face: a face proved within the resolution of `P` over it (a plane's
@@ -1716,6 +1722,7 @@ fn class_along(
             }
         }
     } else {
+        capped = false;
         let Some(bx) = face.uv_box().and_then(|uv| s.box_over(uv)) else {
             return Ok(Ledge::Open(end));
         };
@@ -1773,6 +1780,9 @@ fn class_along(
     };
     Ok(match past {
         Reading::Back if chamfer => Ledge::Not,
+        // no cap of a curved edge leans, and the crease trim has no such cut: on `F` carried on, as
+        // it is where the read is open, for no answer of it ends the round elsewhere
+        Reading::Holds | Reading::Back | Reading::Open if leans && !capped => Ledge::Turns,
         // whichever way the face curves off `P`, the round ends on `P` (Brett, D120)
         Reading::Holds | Reading::Back => Ledge::On(end, junction, out),
         // a plane's own image: the cut by it is that plane

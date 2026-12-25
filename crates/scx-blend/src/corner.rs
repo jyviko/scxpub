@@ -659,7 +659,8 @@ pub struct BlendOptions {
 #[non_exhaustive]
 pub enum SurfaceExtension {
     /// The face's tangent plane at the wall, straight on from it (new designs). Where the
-    /// face's slope changes along the wall (a cone under a flat wall) no one plane does: the
+    /// face's slope changes along the wall (a cone under a flat wall) no one plane does, and
+    /// where that plane leans to a curved edge no end on it is built yet: the
     /// round still follows the face there for now, as under [`SurfaceExtension::Follow`]. A
     /// warning on its edge says so
     /// ([`NotHonoured::EndFollowsFace`](scx_brep::op::NotHonoured::EndFollowsFace)), or that it

@@ -242,6 +242,13 @@ fn followed(
         let Some(now) = out.face(g) else {
             continue;
         };
+        // a plane, or a net flat to the tolerance as it was run on: carried on, it is its own
+        // tangent plane, so the two ends are one
+        if matches!(now.surface(), Surface::Plane(_))
+            || crate::free_cap::near_plane(now, tolerance(body)).is_some()
+        {
+            continue;
+        }
         let mut same = None;
         for u in now.uses().filter(|u| ribs.contains(&u.edge().id())) {
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
