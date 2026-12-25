@@ -1079,3 +1079,11 @@ fn a_ball_at_or_past_the_largest_that_stands_is_refused_with_a_size_that_builds(
     refused_with_a_size_that_builds(16.25, 1.27);
     refused_with_a_size_that_builds(16.25, 1.3);
 }
+
+/// A ball stands at 1.25, but the march that would trace its round stops where an upright round's
+/// curve has two stations 2.0e-5 mm apart and bends wrongly between them (row `PF8731`). The
+/// refusal is still the folding ball's, with a smaller size that builds.
+#[test]
+fn a_creased_round_the_march_stops_on_is_refused_with_a_size_that_builds() {
+    refused_with_a_size_that_builds(16.25, 1.25);
+}
