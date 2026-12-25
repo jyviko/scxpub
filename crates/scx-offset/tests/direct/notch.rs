@@ -175,8 +175,8 @@ fn a_bevel_or_a_round_on_a_square_end_follows_its_round() {
 
 /// A third blend, on the edge where the second meets the wall, stands on a face that comes off
 /// before it. Its move is refused, naming a blend. No body comes back. The body's volume is the
-/// integral from the input: a chamfer held at its distances to the vertex the second blend stops at
-/// (row PF8828).
+/// integral from the input: a chamfer held at its distances to the vertex the second blend stops
+/// at, where the walls' own edge runs straight on (row PF8828).
 #[test]
 fn a_third_blend_on_the_second_is_refused_by_name() {
     in_both(|cx| {
@@ -197,6 +197,10 @@ fn a_third_blend_on_the_second_is_refused_by_name() {
         let (b, round, ids) = put(&stock, edge, first, ids, cx);
         let second = (Size::Radius(mm(0.4)), Section::Circle);
         let (b, patch, ids) = put(&b, shared(&b, round, ids[2]), second, ids, cx);
+        // With the second blend alone the floor moves, by the area under it for each unit.
+        let before = valid(&b, cx);
+        let made = direct::move_faces(&b, &[ids[0]], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert!((valid(&made.body, cx) - before - 0.1 * 336.).abs() < 1e-6);
         let third = (Size::Chamfer(Chamfer::Equal(mm(0.05))), Section::Chord);
         let (b, _, ids) = put(&b, shared(&b, patch, ids[1]), third, ids, cx);
         assert!((valid(&b, cx) - 6718.342857).abs() < 1e-5);
