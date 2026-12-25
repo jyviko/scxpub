@@ -235,7 +235,7 @@ impl core::fmt::Display for FlushDoubt {
 ///
 /// The coincidence and the overlay's resolution are the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
 /// unit per pair of atoms the overlays cross, nothing for a pair the closed forms reject, and
-/// [`faces_contact`]'s search for a pair they do not settle.
+/// [`faces_contact`]'s search for a pair they do not settle, up to a set number of units each.
 ///
 /// # Errors
 ///
@@ -294,8 +294,17 @@ pub fn flush_contact(
     Ok(out)
 }
 
+/// The most units one pair's proof of standing apart may take ([`apart`]). The search's cells
+/// shrink with the gap where two walls run side by side: a call with two cubic walls 4 by 10 a gap
+/// of 0.1 apart takes 61,000 units, 249,000 at 0.01, 2.3 million at 0.001, over 20 million at 1e-4.
+/// Past this the pair is unsettled, which is what every such pair was before it was asked.
+const MOST_APART: u64 = 1 << 18;
+
 /// Whether face `ia` of `a` and face `ib` of `b`, within their edges, are proved farther
-/// apart than `within`. A search that ends without that proof answers no.
+/// apart than `within`. A search that ends without that proof answers no, one that took
+/// [`MOST_APART`] units or met a face it cannot read among them: only the caller's budget and
+/// `stop` end the query.
+// perf: up to `MOST_APART` units for each pair the closed forms do not settle.
 fn apart(
     a: &Brep,
     ia: FaceId,
@@ -309,13 +318,17 @@ fn apart(
         allowance: within,
         width: within,
     };
-    match faces_contact(a, &[ia], b, &[ib], aim, budget, stop) {
+    let mut own = Budget::new(MOST_APART.min(budget.remaining()));
+    let found = faces_contact(a, &[ia], b, &[ib], aim, &mut own, stop);
+    // (a search the caller's budget cut short is past it here)
+    budget.charge(own.used())?;
+    match found {
         Ok(found) => Ok(found.gap.lower() > within),
         Err(ContactError::Short { reached, why }) => match why {
-            Short::Exhausted(e) => Err(e.into()),
             Short::Stopped => Err(BodyqError::Cancelled),
             _ => Ok(reached.gap.lower() > within),
         },
+        Err(ContactError::Query(BodyqError::Refused(_) | BodyqError::Unsupported(_))) => Ok(false),
         Err(ContactError::Query(e)) => Err(e),
     }
 }
