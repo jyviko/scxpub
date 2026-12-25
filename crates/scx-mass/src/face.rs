@@ -435,10 +435,31 @@ fn strip_error(
     let length = whole_length(strip.edge, ends);
     let noise = CONTRADICTS * strip.terms.noise(strip.edge.point(p.lo));
     let clash = found > strip.tol + noise;
+    let points = spared_work(p, strip.edge);
     let mut wide = strip.tol.max(found);
     let mut proved = strip.proved && !clash;
-    if clash && let Some(gap) = proved_gap(surface, p, strip.edge, found / CONTRADICTED, meter)? {
+    if clash
+        && let Some(gap) = proved_gap(
+            surface,
+            p,
+            strip.edge,
+            Aim::Width(found / CONTRADICTED),
+            points,
+            meter,
+        )?
+    {
         (wide, proved) = (gap.most.max(found), true);
+    }
+    // perf: at most RECORD_POINTS points for a strip whose record nobody proved (row PF8739)
+    if !proved && !clash {
+        let aim = Aim::Against(wide);
+        if let Some(gap) = proved_gap(surface, p, strip.edge, aim, RECORD_POINTS, meter)? {
+            if gap.most <= wide {
+                proved = true;
+            } else if gap.least > wide {
+                (wide, proved) = (gap.most, true);
+            }
+        }
     }
     let Some(asked) = asked else {
         return Ok(StripError {
@@ -468,13 +489,13 @@ fn strip_error(
             None => 0.5 * wide * (asked / least).sqrt(),
         };
         let least = found.max(wide / FINEST).max(enough);
-        if let Some(gap) = proved_gap(surface, p, strip.edge, least, meter)? {
+        if let Some(gap) = proved_gap(surface, p, strip.edge, Aim::Width(least), points, meter)? {
             // a record no proof stood behind is proved by one, or gives way to it; but a search that
             // ran out of points on both sides of the record says nothing of it, and it stays
-            let gives_way = !strip.proved && (gap.ended || gap.least > wide);
+            let gives_way = !proved && (gap.ended || gap.least > wide);
             if gap.most < wide || gives_way {
                 read = Some(bend(gap.most));
-                if !strip.proved {
+                if !proved {
                     (wide, proved) = (gap.most, true);
                 }
             }
@@ -520,6 +541,10 @@ const FINEST: f64 = 64.0;
 /// whose record is read many times. One that ends short still gives a bound.
 const GAP_POINTS_SPARED: u64 = 3584;
 
+/// The points a search is given to prove a record nobody has ([`strip_error`]): a closed form (an
+/// exact curve on its own surface) needs one a span, and a gap well within its record few more.
+const RECORD_POINTS: u64 = 64;
+
 /// Whether `surface` is read through a fitted net whose distance from its definition is a sampled
 /// estimate ([`NetProof::Deferred`]), which [`pcurve_edge_gap`] takes for a bound.
 fn on_an_estimate(surface: &Surface) -> bool {
@@ -544,13 +569,22 @@ struct GapFound {
     ended: bool,
 }
 
-/// Proved bounds of the gap between `p`'s pcurve and `edge`, within about `width` of it where the
-/// search gets so far; `None` where it bounds nothing, or would rest on an estimate.
+/// The points a search for a strip's gap to a width is given.
+fn spared_work(p: &Piece<'_>, edge: &Curve) -> u64 {
+    match p.path {
+        Path::Curve { curve, .. } => gap_work(curve, edge).saturating_sub(GAP_POINTS_SPARED),
+        Path::Segment { .. } => 0,
+    }
+}
+
+/// Proved bounds of the gap between `p`'s pcurve and `edge`, to `aim` where the search gets so far
+/// on `points` points; `None` where it bounds nothing, or would rest on an estimate.
 fn proved_gap(
     surface: &Surface,
     p: &Piece<'_>,
     edge: &Curve,
-    width: f64,
+    aim: Aim,
+    points: u64,
     meter: &mut Meter<'_>,
 ) -> Result<Option<GapFound>, Fail> {
     let (Path::Curve { curve, .. }, Some(over)) = (p.path, Extent1d::new(p.lo, p.hi)) else {
@@ -559,17 +593,8 @@ fn proved_gap(
     if on_an_estimate(surface) {
         return Ok(None);
     }
-    let points = gap_work(curve, edge).saturating_sub(GAP_POINTS_SPARED);
     let mut budget = Budget::new(points);
-    let gap = pcurve_edge_gap(
-        surface,
-        curve,
-        edge,
-        &over,
-        Aim::Width(width),
-        &mut budget,
-        meter.stop(),
-    );
+    let gap = pcurve_edge_gap(surface, curve, edge, &over, aim, &mut budget, meter.stop());
     meter.charge_aside(budget.used())?;
     let (gap, ended) = match gap {
         Ok(gap) => (gap, true),
@@ -3881,7 +3906,15 @@ mod tests {
             };
             let mut budget = Budget::unlimited();
             let mut meter = Meter::new(&mut budget, &stop);
-            proved_gap(&on, &piece, &edge, 1e-6, &mut meter).unwrap()
+            proved_gap(
+                &on,
+                &piece,
+                &edge,
+                Aim::Width(1e-6),
+                spared_work(&piece, &edge),
+                &mut meter,
+            )
+            .unwrap()
         });
         assert!(bounded[0].is_some_and(|gap| gap.most < 1e-4), "{bounded:?}");
         assert!(bounded[1].is_none(), "{bounded:?}");
@@ -3928,7 +3961,15 @@ mod tests {
         };
         let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
         let mut meter = Meter::new(&mut budget, &stop);
-        let gap = proved_gap(&ball, &piece, &edge, 1e-10, &mut meter).unwrap();
+        let gap = proved_gap(
+            &ball,
+            &piece,
+            &edge,
+            Aim::Width(1e-10),
+            spared_work(&piece, &edge),
+            &mut meter,
+        )
+        .unwrap();
         assert!(
             gap.is_some_and(|gap| !gap.ended && gap.least <= tol && gap.most > tol),
             "{gap:?}: no such case"
