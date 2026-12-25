@@ -254,6 +254,40 @@ standards and none: contexts, documents, document types and equivalences checked
 graph, each part read back) and `nist_files_read_the_standard_they_apply` (stc_07 reads
 `Asme2009`, ftc_10 none).
 
+## Persistent identifiers (12-24, #429)
+
+Read from the CAx-IF practice *Persistent IDs for Design Iteration and Downstream Exchange* 1.8 and
+the published edition 4 long form (ISO/TS 10303-442 ed-7, `mim_lf.exp`), which differs from the
+practice's listing: `uuid_relationship` has four attributes (no `tree_root`), and its WR4 forbids
+relationships that lead back to where they start.
+
+- **Reading (`scx_step::ids`).** `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE` with the file entities
+  they stand on, sets and ordered lists alike, and `UUID_RELATIONSHIP` as the file gives it. The
+  kind is the entity's, not the version digit in the text: §4.3.5.1's examples from three systems
+  disagree with the digit, and §4.3.2.2 says to pass over the schema's rule on it.
+- **Where the practice puts them.** A product on the `PRODUCT_DEFINITION_SHAPE` and a version on the
+  `PRODUCT_DEFINITION` (§4.3.1), supplemental geometry on the `SHAPE_ASPECT` that names it
+  (Figure 10), a user-defined attribute on its `PROPERTY_DEFINITION` (Figure 11).
+- **PMI.** The file's entities stand beside the records, in `PartPmi::ids` and `PartOnBodies::ids`
+  (`RecordIds`), and not on them: a record is also what an application makes, and one that is made
+  has no entity. `RecordIds::records` gives the record of each entity, which joins an identifier
+  with it. A frame below another leads to the whole tolerance, and the `DATUM` of a size that is
+  its own datum feature to the size. `on_bodies` takes the ids of the records it leaves out along
+  with them, so the places of the others stay right.
+- **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
+  `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
+- **Said in a note:** text that is no UUID, a missing entity, something named that is no entity, a
+  UUID held twice, an unknown role, an entity of a kind that no reading here has a place for (it is
+  given as `FileTarget::Other`), an entity of UUIDs without a reading, and what an attribute holds
+  beyond its UUID and items (an approximate location).
+- **On the bodies.** `ids::on_bodies` holds the places of each face and edge once, and
+  `OnBodies::of` gives those of one identifier. A list for each identifier would grow with the
+  product of the identifiers on a face and the bodies that share it.
+- **What an import names as unused** no longer has `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE`, as
+  this reader takes them. `ID_ATTRIBUTE` and the hash-based one stay there.
+- **Not tested:** no public file we know of holds a UUID, and there is no writer yet (#465), so the
+  tests splice identifiers into files scx writes or write their own.
+
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 
 When the write asks for validation properties (`WriteOptions::validation`, on by default), a part
@@ -535,7 +569,9 @@ The code is `pmi/losses.rs`.
   the tolerance's modifiers but Ⓜ/Ⓛ, projected and non-uniform zones, affected planes, the unit
   basis, the disposition (Ⓤ) and the maximum tolerance; a datum reference's modifiers, with their
   value; a dimension's notes; and `Entity`, for a record of a complex instance or a zone definition
-  that has no reading here (`RUNOUT_ZONE_DEFINITION`).
+  that has no reading here (`RUNOUT_ZONE_DEFINITION`). One entry may have no record: two `DATUM`s
+  of a part with the same letters are a `DuplicateDatumLetters` also where neither has a datum
+  feature, so a caller cannot take every entry for one of a record.
 - **`Skipped::lost`.** The same of an entity that was skipped. In stc_07 the four tolerances with
   its 8 projected zones are all skipped (a centre of several faces): the zones would be lost
   with them. `Read::losses` gives both lists. An entry is a loss of a record and not an entity of
@@ -543,7 +579,10 @@ The code is `pmi/losses.rs`.
   `Loss::More` stands for what is not listed. A count of entries is a count of the file's entities
   only where neither happens, as in the NIST files, whose zones have one tolerance each.
 - **More skips.** `Skip::Kind` names a dimension or tolerance the reader has no record for:
-  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a
+  `ANGULAR_SIZE`, `DIMENSIONAL_SIZE_WITH_PATH`, `DIMENSIONAL_LOCATION_WITH_PATH`, a simple
+  `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` or
+  `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`, a
+  `GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE`, a
   `GEOMETRIC_TOLERANCE` of no kind (a frame below another too, `Broken` before).
   `Skip::Notes(n)` is the file's notes (RP 4.1 §7.4, a property named `semantic text`) and
   `Skip::Callouts(n)` its drawn callouts, one entry each with the first one's id.
@@ -551,8 +590,11 @@ The code is `pmi/losses.rs`.
   sphere` SØ, the names between lines or surfaces a width. Any other name was a width before, which
   is wrong for a cone: it is `Zone::Unknown` and one `Loss::ZoneForm`. The names of zones that
   are not of one width give a `Loss::NonUniformZone` instead: `non uniform` is `Zone::Unknown`,
-  the two between non-equidistant lines or surfaces are a width. A form named `unknown`, or with
-  no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
+  the two between non-equidistant lines or surfaces are a width. A form whose
+  name is `unknown` or the empty string is `Zone::Unknown` with no entry, as the file says no more.
+  One whose name is not given (`$`), or a zone that leads to no form, is `Zone::Unknown` and a
+  `Loss::ZoneForm` with an empty name: the file should say which zone it is and does not. The
+  writer writes
   `Zone::Unknown` as `unknown`.
 - **A range of values.** The limits a dimension states as values (`lower limit`, `upper limit`) are a
   `Loss::ValueRange` unless its deviations give the same limits, to 1e-6 mm or radians. Deviations
@@ -573,9 +615,19 @@ The code is `pmi/losses.rs`.
 - **`on_bodies`** takes the `Read` and gives an `OnBodies`: each part on the bodies with what was
   left out of it, and both lists.
 - **One reading for each way of writing.** A datum, a datum system and its references, a value and
-  its notes, a location, a target and the links between them have the same reading as a simple instance and as a complex
-  one, whose attributes are each in the record of their entity; the lists of RP 4.1 may be one
-  member without a list. Of an id two `DATA` sections define, the first is meant.
+  its notes, a location and the links between them have the same reading as a simple instance and
+  as a complex one, whose attributes are each in the record of their entity; the lists of RP 4.1
+  may be one member without a list. Of an id two `DATA` sections define, the first is meant.
+- **Not the same in each way of writing.** Two known deviations:
+  - A placed datum target. Its angle unit (the measure of a conversion) and its placement (the
+    `AXIS2_PLACEMENT_3D` with its point and directions) are read as simple instances only, so a
+    file that writes them complex has the target skipped. With every instance of the 17 NIST files
+    rewritten as a complex one, 17 identifiers put on placed targets no longer find their record:
+    15 for the angle unit, 2 for the placement. Every other identifier finds the same one.
+  - `DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT`, `DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE` and
+    `EXTERNALLY_DEFINED_DIMENSION_DEFINITION`. A simple instance names no more than its own kind
+    and is a `Skip::Kind`. A complex one also names the location, the datum feature or the size it
+    is, and is read as that.
 - **Bounds.** Records share zones and datum systems, so the lists could grow with the product of
   two counts of a file. A record lists 64 losses, a text 200 characters, a file as many losses as
   it has entities and 1024 more; what is past that is one `Loss::More` for each record. The work

@@ -4,7 +4,7 @@
 //! entities .
 
 use super::*;
-use scx_step::pmi::{DatumIds, FrameIds, Loss, Partial};
+use scx_step::pmi::{FrameIds, Loss, Partial, RecordIds};
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
 /// and a size (#50), all read whole.
@@ -219,6 +219,22 @@ fn each_entity_without_a_record_is_one_entry_with_its_kind() {
             kind("GEOMETRIC_TOLERANCE"),
         ),
         (
+            "#60=DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT('distance','',#20,#22,(.OPPOSITE.));",
+            kind("DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT"),
+        ),
+        (
+            "#60=DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE('',$,#1,.T.,'distance','',#20,#22);",
+            kind("DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE"),
+        ),
+        (
+            "#60=EXTERNALLY_DEFINED_DIMENSION_DEFINITION(#20,'thread','external size dimension',#99);",
+            kind("EXTERNALLY_DEFINED_DIMENSION_DEFINITION"),
+        ),
+        (
+            "#60=GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE('g','',#40,#20,(#41));",
+            kind("GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE"),
+        ),
+        (
             "#60=PROPERTY_DEFINITION('semantic text','a note',#43);",
             Skip::Notes(1),
         ),
@@ -371,6 +387,8 @@ fn a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said() {
             Some(Loss::NonUniformZone),
         ),
         ("non uniform", Zone::Unknown, Some(Loss::NonUniformZone)),
+        // Said to have no name, which is not the same as a name that is not given (below).
+        ("", Zone::Unknown, None),
         ("unknown", Zone::Unknown, None),
         ("within a cone", Zone::Unknown, other("within a cone")),
         ("some other zone", Zone::Unknown, other("some other zone")),
@@ -384,6 +402,9 @@ fn a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said() {
     }
     // A zone whose form is not there, and a tolerance of two zones of different shapes: the
     // last is kept, as it was, and the other said.
+    let got = changed("'cylindrical or circular'", "$", "");
+    assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::Unknown);
+    assert_eq!(got.partial, vec![lost(43, Loss::ZoneForm(String::new()))]);
     let got = changed("(#43),#44)", "(#43),#99)", "");
     assert_eq!(got.parts[0].pmi.tolerances[0].zone, Zone::Unknown);
     assert_eq!(got.partial, vec![lost(43, Loss::ZoneForm(String::new()))]);
@@ -455,6 +476,162 @@ fn a_common_datums_modifiers_are_said_with_their_datum() {
     assert_eq!(got.partial, vec![lost(43, free)]);
 }
 
+/// A common datum's compartment has no record of a modifier of its own, so the tolerance is
+/// skipped and the modifier said with it, a material one too; a single datum's is still held.
+#[test]
+fn a_common_datums_own_material_modifier_is_said_with_the_skipped_tolerance() {
+    for (word, more) in [
+        ("MAXIMUM_MATERIAL_REQUIREMENT", None),
+        ("LEAST_MATERIAL_REQUIREMENT", Some("FREE_STATE")),
+    ] {
+        let mut own = format!("SIMPLE_DATUM_REFERENCE_MODIFIER(.{word}.)");
+        if let Some(m) = more {
+            own += &format!(",SIMPLE_DATUM_REFERENCE_MODIFIER(.{m}.)");
+        }
+        let got = changed(
+            "#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.))",
+            &format!("COMMON_DATUM_LIST((#60,#61)),({own})"),
+            "#60=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,$);
+#61=DATUM_REFERENCE_ELEMENT('',$,#1,.F.,#32,(SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)));",
+        );
+        let said = |word: &str| Loss::DatumModifier {
+            letters: String::new(),
+            word: word.into(),
+            value_mm: None,
+        };
+        let want = Skipped {
+            entity: 43,
+            why: Skip::DatumReference,
+            lost: [word].into_iter().chain(more).map(said).collect(),
+        };
+        assert_eq!(got.skipped, vec![want]);
+    }
+}
+
+/// Two datums of the same letters that no feature establishes are no records, and are said to
+/// be a pair all the same: an entry of `Read::partial` that no record joins.
+#[test]
+fn a_pair_of_datums_without_a_record_is_said_too() {
+    let got = changed(
+        "",
+        "",
+        "#60=DATUM('',$,#1,.F.,'Q');\n#61=DATUM('',$,#1,.F.,'Q');",
+    );
+    let pair = Loss::DuplicateDatumLetters {
+        letters: "Q".into(),
+        first: 60,
+    };
+    assert_eq!(got.partial, vec![lost(61, pair)]);
+    let records = got.parts[0].ids.records();
+    assert_eq!((records.get(&60), records.get(&61)), (None, None));
+}
+
+/// A simple tolerance of a kind the reader has no record for is skipped, and counts as the
+/// tolerance and the element the file's own figures have it as.
+#[test]
+fn a_skipped_tolerance_of_no_kind_accounts_for_the_files_counts() {
+    let datum = "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE('bare','',#40,#20,(#42))";
+    for bare in [
+        "GEOMETRIC_TOLERANCE('bare','',#40,#20)",
+        datum,
+        "GEOMETRIC_TOLERANCE_WITH_MODIFIERS('bare','',#40,#20,(.FREE_STATE.))",
+        "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT('bare','',#40,#20,#6)",
+        "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT('bare','',#40,#20,#6,.CIRCULAR.,$)",
+        "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE('bare','',#40,#20,(.FREE_STATE.),#6)",
+        "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE('bare','',#40,#20,#6)",
+        "MODIFIED_GEOMETRIC_TOLERANCE('bare','',#40,#20,.MAXIMUM_MATERIAL_CONDITION.)",
+        "GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE('bare','',#40,#20,(#42))",
+        "(GEOMETRIC_TOLERANCE('bare','',#40,#20)\
+         GROUP_GEOMETRIC_TOLERANCE_WITH_DATUM_SYSTEM_REFERENCE((#42)))",
+    ] {
+        let (data, end) = TEXT.rsplit_once("ENDSEC;").unwrap();
+        // Two tolerances, a datum and a size are read.
+        let text = format!(
+            "{data}#60={bare};
+#61=INTEGER_REPRESENTATION_ITEM('number of geometric tolerances',3.);
+#62=INTEGER_REPRESENTATION_ITEM('number of semantic pmi elements',5.);
+#63=PROPERTY_DEFINITION('pmi validation property','',#1);
+#64=REPRESENTATION('',(#61,#62),$);
+#65=PROPERTY_DEFINITION_REPRESENTATION(#63,#64);
+ENDSEC;{end}"
+        );
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        assert_eq!(got.skipped.len(), 1, "{bare}");
+        let found = counts::check(&ex, &got);
+        let is: Vec<_> = found
+            .iter()
+            .map(|m| (m.count, m.stated, m.read, m.skipped, m.accounted()))
+            .collect();
+        let want = [
+            (Count::Tolerances, 3, 2, 1, true),
+            (Count::Elements, 5, 4, 1, true),
+        ];
+        assert_eq!(is, want, "{bare}");
+    }
+}
+
+/// A simple dimension of a kind the reader has no record for counts as what the file's own
+/// figures have it as; written complex it names the dimension it also is and is read as that,
+/// with its kind said.
+#[test]
+fn a_skipped_dimension_accounts_for_the_files_counts() {
+    let normal = "DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT";
+    let defined = "EXTERNALLY_DEFINED_DIMENSION_DEFINITION";
+    let on_datum = "DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE";
+    // The figures: sizes, locations, datum features. A size and a datum are read.
+    for (kind, own, figures) in [
+        (normal, "'','',#20,#22,(.OPPOSITE.)", [1, 1, 1]),
+        (
+            defined,
+            "#20,'diameter','external size dimension',#99",
+            [2, 0, 1],
+        ),
+        (on_datum, "'',$,#1,.T.,'','',#20,#22", [1, 1, 2]),
+    ] {
+        let [sizes, locations, datums] = figures;
+        let (data, end) = TEXT.rsplit_once("ENDSEC;").unwrap();
+        let text = format!(
+            "{data}#60={kind}({own});
+#61=INTEGER_REPRESENTATION_ITEM('number of dimensional sizes',{sizes}.);
+#62=INTEGER_REPRESENTATION_ITEM('number of dimensional locations',{locations}.);
+#63=INTEGER_REPRESENTATION_ITEM('number of datum features',{datums}.);
+#64=PROPERTY_DEFINITION('pmi validation property','',#1);
+#65=REPRESENTATION('',(#61,#62,#63),$);
+#66=PROPERTY_DEFINITION_REPRESENTATION(#64,#65);
+ENDSEC;{end}"
+        );
+        let ex = parse(&text).unwrap().exchange;
+        let got = read_pmi(&ex);
+        let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+        assert_eq!(skipped, [(60, &Skip::Kind(kind.into()))]);
+        let found = counts::check(&ex, &got);
+        assert!(!found.is_empty(), "{kind}");
+        assert!(found.iter().all(counts::Mismatch::accounted), "{found:?}");
+        assert!(found.iter().all(|m| m.skipped == 1), "{found:?}");
+    }
+    let value = "#61=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#52);";
+    for (kind, complex) in [
+        (
+            normal,
+            format!(
+                "(DIMENSIONAL_LOCATION(){normal}((.OPPOSITE.))DIRECTED_DIMENSIONAL_LOCATION()\
+                 SHAPE_ASPECT_RELATIONSHIP('linear distance','',#20,#22))"
+            ),
+        ),
+        (
+            defined,
+            format!("(DIMENSIONAL_SIZE(#20,'diameter')EXTERNALLY_DEFINED_ITEM('',#99){defined}())"),
+        ),
+    ] {
+        let got = changed("", "", &format!("#60={complex};{value}"));
+        assert_eq!(got.skipped, vec![], "{complex}");
+        let said = lost(60, Loss::Entity(kind.into()));
+        assert!(got.partial.contains(&said), "{:?}", got.partial);
+        assert!(got.parts[0].ids.records().contains_key(&60));
+    }
+}
+
 /// A file scx writes, with a record of every kind, a zone not known, a common datum, a frame
 /// below another and a datum target, reads back with nothing said; [`on_bodies`] passes on what
 /// is said of a file that has something.
@@ -515,7 +692,7 @@ const TWO_DATUMS_A: &str = "#60=DATUM_FEATURE('',$,#1,.T.);
 #81=PERPENDICULARITY_TOLERANCE('perp','',#40,#22,(#72));";
 
 /// The names, by `DATUM`, of the frames' first references and of the targets.
-fn named_by(ids: &DatumIds) -> (Vec<Option<u64>>, &[u64]) {
+fn named_by(ids: &RecordIds) -> (Vec<Option<u64>>, &[u64]) {
     let first = |f: &FrameIds| f.datums.first().copied();
     (ids.tolerances.iter().map(first).collect(), &ids.targets)
 }
@@ -611,7 +788,7 @@ fn the_datums_entities_stay_beside_their_records() {
         }
         all.iter().map(|f| f.datums.clone()).collect()
     }
-    fn check<I>(pmi: &Pmi<I>, ids: &DatumIds, agree: impl Fn(Vec<Vec<String>>, Vec<Vec<u64>>)) {
+    fn check<I>(pmi: &Pmi<I>, ids: &RecordIds, agree: impl Fn(Vec<Vec<String>>, Vec<Vec<u64>>)) {
         let one = |s: &String| vec![s.clone()];
         agree(
             pmi.datums.iter().map(|d| one(&d.letters)).collect(),

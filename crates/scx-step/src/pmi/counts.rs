@@ -279,6 +279,7 @@ impl Reader<'_> {
         const SIZE: &[Count] = &[Count::Sizes];
         // A size on a datum feature is both.
         const SIZE_DATUM: &[Count] = &[Count::Sizes, Count::Datums, Count::DatumFeatures];
+        const LOCATION_DATUM: &[Count] = &[Count::Locations, Count::Datums, Count::DatumFeatures];
         let aspect_shape = |a: Option<u64>| a.and_then(|a| self.shape(a)).unwrap_or(0);
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
@@ -296,9 +297,13 @@ impl Reader<'_> {
             Some((aspect_shape(Some(id)), DATUM))
         } else if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             Some((aspect_shape(Some(id)), SIZE_DATUM))
+        } else if e.has("DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE") {
+            // Simple: a complex one is the datum feature above, as it is read.
+            Some((aspect_shape(Some(id)), LOCATION_DATUM))
         } else if e.has("DIMENSIONAL_SIZE")
             || e.has("ANGULAR_SIZE")
             || e.has("DIMENSIONAL_SIZE_WITH_PATH")
+            || e.has("EXTERNALLY_DEFINED_DIMENSION_DEFINITION")
         {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
             Some((aspect_shape(at(p, 0)), SIZE))
@@ -306,6 +311,7 @@ impl Reader<'_> {
             || e.has("DIRECTED_DIMENSIONAL_LOCATION")
             || e.has("ANGULAR_LOCATION")
             || e.has("DIMENSIONAL_LOCATION_WITH_PATH")
+            || e.has("DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT")
         {
             let p = super::losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
             Some((aspect_shape(at(p, 2)), &[Count::Locations]))

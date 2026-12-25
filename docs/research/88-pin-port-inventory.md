@@ -163328,3 +163328,15 @@ Not a port: scx's own, by maxwxyz.
 - Test: `an_applications_own_items_come_back_from_a_file_as_they_were`: PMI of every kind the writer writes, on an application's own
   names, is carried onto the bodies, written, read, and carried back: the same records.
 - sampled: none. retries: none.
+
+## PF8557 as built (2026-12-25, PR #461): the persistent identifiers of AP242 edition 4 are read
+
+- Not a port: the pin reads no UUID. By maxwxyz. `scx_step::ids` reads the V4 and V5 attributes with what they stand on, and the
+  relationships between UUIDs (research 100, "Persistent identifiers"). The kernel carries identifiers and makes none.
+- On top of the PR: the file's entities of the PMI records are beside the records (`RecordIds`), not on them; `RecordIds::records`
+  gives the record of an entity. What was dropped in silence is said in a note. `ids::on_bodies` holds each place once. An import
+  no longer names the two attributes as unused.
+- With it from the PR: four kinds of dimension and tolerance without a reading are skipped by name and counted, and PMI on items
+  written as complex instances is read.
+- Open: the writer (#465); until then no test writes identifiers and reads them back.
+- sampled: none. retries: none.

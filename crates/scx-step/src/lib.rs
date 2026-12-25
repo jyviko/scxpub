@@ -41,6 +41,9 @@
 //!   elsewhere, as text: the kernel opens none of them.
 //!   [`external::join`] puts files the caller has read into one assembly, and
 //!   [`write::write_files`] writes an assembly that way.
+//! - **Persistent identifiers** ([`ids`]): the UUIDs an edition 4 file puts on its products,
+//!   versions, faces, edges and PMI records, and the relationships between them. The kernel
+//!   carries them and makes none.
 //!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
@@ -68,6 +71,7 @@ mod geom;
 #[cfg(test)]
 mod geom_truth;
 mod heal;
+pub mod ids;
 mod import;
 pub mod material;
 pub mod pmi;
