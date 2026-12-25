@@ -37,8 +37,9 @@
 //! ([`plain_rod`]) and what they take is then taken off the part ([`Slit::less`], row `PF7999`).
 //! Where that would cut in under something standing on the rod, it is refused by name.
 //!
-//! A rod's slit whose walls lean by two angles stays with the blend while its bevels stop at each
-//! other ([`mitre_stops_them`]): its mitre is right there, and the union refuses single sizes.
+//! A rod's slit the bisector does not mirror, turned or of two leans, stays with the blend while its
+//! bevels stop at each other ([`mitre_stops_them`]): its mitre is right there, and the union
+//! refuses single sizes.
 //!
 //! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
 //! through the union ([`scx_brep::Changes::reunite`]).
@@ -152,7 +153,10 @@ pub(super) fn option_f(
             let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
                 return Ok(None);
             };
-            if mitre_stops_them(c, t0, [a0, a1], s, zone) {
+            let Some(far) = body.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
+                return Ok(None);
+            };
+            if !mirrors(&host, n, t0, far, zone) && mitre_stops_them(c, t0, [a0, a1], s, zone) {
                 return Ok(None);
             }
             let Some(long) = rod_ends(c, t0, [a0, a1], s) else {
@@ -632,25 +636,26 @@ impl Slit<'_> {
     }
 }
 
-/// Whether the slit of the planes through `at` square to `axes` in the rod `c` is the blend's: its
-/// walls lean on the rod by two angles, and bevels `s` wide stop at each other, which the blend's
-/// own mitre at the tips makes option F (row `PF7999`, measured on nine sizes). The union of the
-/// two parts refuses single sizes of such a slit. Option F's at every size are walls of one
-/// lean, a wall square to the rod, whose corner at the tip the blend does not solve, and bevels
-/// that run round, which no mitre at the tips makes.
+/// Whether the bevels `s` wide of the slit of the planes through `at` square to `axes` in the rod
+/// `c` stop at each other, and at a corner the blend solves: on a slit the bisector does not mirror
+/// its own mitre at the tips is then option F (row `PF7999`), and the union of the two parts
+/// refuses single sizes. No mitre at the tips makes bevels that run round, and the blend does not
+/// solve the corner of a wall square to the rod: those are the union's.
 ///
 /// Along the axis the walls stand `|w . (p - at)|` apart at a point `p` of the section, `w` the
-/// difference of their normals each over its part along the axis; the bevels run round where the
-/// widest of that across the rod from the groove, past the tips, is not over `2 s`.
+/// difference of their normals each over its part along the axis: widest across the rod from the
+/// groove, past the tips, at the end of the radius along `w`. There both rims cross the axis at one
+/// angle, and the setbacks go square to them: the bevels run round where the widest gap, times the
+/// cosine of the rims' slope, is not over `2 s`. A setback's foot lies `s sin` of that slope round
+/// the rod from its rim's, so the gap is read that far round, where it is the smaller: a size at
+/// the very limit goes to the union, which takes both.
 fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64) -> bool {
     let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
     let from = c.frame().origin() - at;
     let to_axis = from - z * from.dot(z);
     let [a0, a1] = axes;
     let [up0, up1] = axes.map(|n| n.dot(z));
-    if (up0.abs() - up1.abs()).abs() * (r + to_axis.length()) <= zone
-        || axes.iter().any(|n| n.cross(z).length() * r <= zone)
-    {
+    if axes.iter().any(|n| n.cross(z).length() * r <= zone) {
         return false;
     }
     let mut w = a0 * (1.0 / up0) - a1 * (1.0 / up1);
@@ -658,7 +663,13 @@ fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64
     if w.dot(a0 + a1) < 0.0 {
         w = -w;
     }
-    to_axis.dot(w) + r * w.length() > 2.0 * s
+    let Some(out) = w.normalized().map(scx_num::vector3d::UnitVec3::as_vec) else {
+        return false;
+    };
+    let slope = a0.dot(z.cross(out)) / up0;
+    let cos = 1.0 / fmath::hypot(1.0, slope);
+    let round = s * (slope * cos).abs() / r;
+    (to_axis.dot(w) + r * w.length() * fmath::cos(round)) * cos > 2.0 * s
 }
 
 /// How far along its axis from its frame's origin the rod `c` runs to hold every wall's whole

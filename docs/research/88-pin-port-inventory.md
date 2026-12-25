@@ -161563,17 +161563,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - A V-groove slit across an analytic rod, both rims chamfered equally, is built at option F like the torus's:
   `groove_tip::chamfer_closing_groove` sends a cylinder host to `groove_tip::host::option_f`. PF1992 holds the setbacks of
   a rod's whole rim, which is what the rod waited for. Both trims apply: the bisector where it mirrors the rod, the union
-  of the two walls' parts where it does not (a turned slit, two leans whose bevels run round).
+  of the two walls' parts where it does not and the bevels run round.
 - **The plain rod.** A wall's plane runs on through whatever else the part has: the rod's end, a hole, a step. The
   bevels are therefore made on the rod alone (`plain_rod`), long enough for both whole rims, and what they take is taken off
   the part. Where other material stands on the rod over a bevel that cut would go in under it, and is refused, `RunsUnder`.
 - **Its seam** lies across from the groove. Along the part's own seam each bevel came out in two faces, one order of
   two leans was refused in the union, and Prove refused s 1.2.
-- **Two leans.** Walls that lean on the rod by two angles stay with the blend while the bevels stop at each other
-  (`mitre_stops_them`, asked up front of the slit's planes): the blend's mitre is at option F there on all nine sizes
-  measured, and the union refuses single ones (zA 7, leans 5 and 30, s 1: the intersector leaves the bevel against the
-  other part's round side `Unresolved`; s 0.5 and 1.4, or a lean of 31, build). Where they run round, option F, and
-  with a wall square to the rod too, whose corner the blend refuses (`blend_corner_solve`).
+- **Slits the bisector does not mirror** (turned, or of two leans) stay with the blend while the bevels stop at each
+  other (`mitre_stops_them`, asked up front of the slit's planes): the blend's mitre is at option F there, and the
+  union refuses single sizes (zA 7, leans 5 and 30, s 1: the intersector leaves the bevel against the other part's round
+  side `Unresolved`; zA 8, leans 2, turned 20, s 0.5 under Prove; their neighbours build). Where the bevels run round,
+  option F by the union, and with a wall square to the rod too, whose corner the blend refuses (`blend_corner_solve`).
+  The limit is read across the rod from the groove, square to the rims there. 150 slits (zA 6 to 8, leans 0 to 45,
+  turned 0 to 20, s 0.3 to 2.4, 1.39 to 1.44 closely) build in Sample and Prove within 3e-4 of the integral.
 - `holds` reads one pair of offsets on a rod by `rod_setback_error`, and a chamfer of one radius (a wall square to the
   rod) as two equal offsets.
 - Pin route: none to port, its chamfer never wraps (docs/12 `pin-groove-rim-chamfer-short-of-option-f`).
