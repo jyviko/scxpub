@@ -161591,3 +161591,11 @@ All Sample, geometry promotion off; the pin builds each.
   read the rounds' deletion refuses nets (`MixedLoops`, PF8819). acid-8, two bores or more (PF7739). acid-9's bore and ball is refused with its own
   faces too (PF7689).
 - **Test.** `acid_shells::a_cone_of_nets_is_shelled_as_its_own_faces_are`. The other two are held by the lab's points.
+### PF7739 (part) as built (2026-12-25): bores of a block whose faces are nets
+- **Case.** A block with one blind bore, or with two that run into each other once grown, every face a net, geometry promotion off,
+  Sample: its shell refused (`Seam`). With its own faces it builds.
+- **Cause.** The shell grows the bore apart from the block, and filling a bore that stood across a closed net's seam leaves vertices
+  partway along that seam, on no other face. `Work::lone_point` (`scx_local::replace`) placed only a net's pole.
+- **Change.** `along_net_seam`: such a vertex goes to the foot of its old point on the new seam, the same line for each piece of it.
+- **Test.** `acid_shells::bores_of_nets_are_shelled_as_their_own_faces_are`, both bodies against the closed form.
+- **Open.** acid-8 with two bores or more: the cap of the bore on the drum's seam, and a bore's own deletion naming its neighbour.
