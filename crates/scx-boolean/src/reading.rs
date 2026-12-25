@@ -16,7 +16,8 @@
 //! of both faces ([`CurveBound::ToSurfaces`]). The nearest-point map from the net to the
 //! surface read moves no point by more than the bound, so it covers all of that surface but a
 //! strip that wide along the net's rim, and each point it covers has the net within the
-//! bound.
+//! bound. Past the rim there is no net: a section that ends at a merged point there is farther
+//! off it, which stage 5 records on the edge (`Build::past_rims`, row PF8605).
 
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
@@ -119,8 +120,9 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    /// What is proved of its curves, their distance from each face; `None` where the surfaces
-    /// read are the faces' own. How far a crossing of two faces read as planes is, which is more,
+    /// What is proved of its curves, their distance from each face up to its net's rim; `None`
+    /// where the surfaces read are the faces' own. How far one runs past a rim stage 5 adds
+    /// (`Build::past_rims`, row PF8605). How far a crossing of two faces read as planes is, which is more,
     /// stage 5 writes on the edge (`Build::read_shift`, row PF8316).
     pub(crate) fn bound(&self) -> Option<CurveBound> {
         let [a, b] = self.gaps;
