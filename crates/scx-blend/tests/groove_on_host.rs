@@ -794,8 +794,12 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: Option<f64>) {
             bevel(*a) && bevel(*b) && at.distance(Point3::new(-0.21924, 0.80879, -9.96680)) < 1e-3
         };
         if (tilt, Some(s)) == (15.0, open) {
-            // what the body says it owes, and nothing else: the chamfer's `ChamferAlong` and
-            // what the slit's cut under Sample left on it
+            // what the body says it owes, and nothing else: the chamfer's `ChamferAlong`, what
+            // the slit's cut under Sample left on it, and the pair the union did not ask
+            // (`EditPairs`, on the edge the two bevels share). That edge is one curve: the stretch
+            // between the rail's rim run and the arc after it is proved to belong to the run (row
+            // `PF7189`), so no second, sampled curve is made beside it (`BoundaryCurve`,
+            // `RimStripWidth`)
             let mut kinds: Vec<Owed> = scx_brep::op::sampled_warnings(&out)
                 .iter()
                 .filter_map(|w| match w.kind {
@@ -806,11 +810,10 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: Option<f64>) {
             kinds.sort_unstable();
             kinds.dedup();
             let mut known = vec![
-                Owed::BoundaryCurve,
                 Owed::ChamferAlong,
+                Owed::EditPairs,
                 Owed::NetGap,
                 Owed::NurbsEdgeFoot,
-                Owed::RimStripWidth,
                 Owed::ScxRetry,
             ];
             known.sort_unstable();
