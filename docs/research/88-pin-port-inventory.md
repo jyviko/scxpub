@@ -162553,14 +162553,16 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   triangles, each with its entity, the item that holds it and the exact edge or vertex it stands for. An item a `REPOSITIONED_TESSELLATED_ITEM`
   places is given where it is put, also in sets in sets. `tessellated::Reader` reads one item by its entity id. All of it is data: no body is
   made of it, and `tessellated()` and `mesh()` still read surface sets only.
-- **Alternative shapes.** A `NAME_ATTRIBUTE('alternative shape representation', ...)` on a part's second `SHAPE_DEFINITION_REPRESENTATION` marks
+- **Alternative shapes.** A `NAME_ATTRIBUTE('alternative shape representation', ...)` on a part's `SHAPE_DEFINITION_REPRESENTATION` marks
   that shape an alternative (CAx-IF practice for Alternative Shapes 1.0, section 5). `ProductTree::placed` has the bodies of the main shapes only,
   `ProductTree::alternatives` those of the marked ones, and `ProductTree::shapes` says which shape each is from. An import that has such bodies says
   so (`ImportWarning::AlternativeBodies`). A file without the mark gives the same `placed` as before.
 - **Limits, for the whole file:** 1,000,000 items of solids, shells, wires and sets, counted each time one is reached; 1,000,000 corners of
   polylines and points; sets 32 deep, and a set that holds itself is refused by that limit. Main shapes and alternatives have 10,000 placed bodies each.
-- **Ours on top.** (1) Where a part's main shape has no body, itself or by a mapped item, the first alternative with one counts as main: else a part
-  the file gives a body would be placed without one. Not for a part that others are components of. (2) `AlternativeBodies`. (3) What a read set has,
+- **Ours on top.** (1) One rule says which marked shape is a main one all the same (`shapes::kept_apart`), for parts without components only: where
+  no other shape has a body, itself or by a mapped item, the first marked one that has; where none has and all are marked, the first. A part with
+  components has its shape from them, so its marked shapes stay alternatives and the warning counts their bodies, also where it has no shape
+  without the mark. `PartShape::alternative` says how a shape is used, not how it is marked. (2) `AlternativeBodies`. (3) What a read set has,
   in sets too, and a mark that was read are not reported as unused. Another name given to a shape is, and marks nothing.
 - **solidcore** (d917cbe37f) has no code for the mark or for these tessellated kinds (searched, not run).
 - **Files we have:** no STEP file of the test data, of the SolidCraft calls or of NIST's PMI set has the mark, so none loses a body from `placed`.

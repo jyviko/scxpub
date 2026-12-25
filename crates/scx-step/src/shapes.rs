@@ -31,19 +31,24 @@ pub struct PartShape {
     /// Its name, or that of the representation it is related to as the same shape where it
     /// has none: what a system calls the shape, such as `LOD_1`.
     pub name: Arc<str>,
-    /// Whether the file marks it an alternative to the part's main shape. A part is its main
-    /// shape or one of its alternatives, never both at once.
+    /// Whether it is kept apart from the part's main shape, as an alternative to it. A part is its
+    /// main shape or one of its alternatives, never both at once.
+    ///
+    /// This says how the shape is used, not only how the file marks it. An alternative always has
+    /// the mark. A shape that has it can be the main one all the same, and is `false` here: of a
+    /// part without components whose other shapes have no body, the first marked one that has a
+    /// body, or the first where none has one and all are marked.
     pub alternative: bool,
 }
 
-/// The shapes marked alternatives: the `PRODUCT_DEFINITION` and the representation of each.
+/// Shapes that are alternatives: the `PRODUCT_DEFINITION` and the representation of each.
 pub(crate) type Alternatives = BTreeSet<(u64, u64)>;
 
-/// The alternatives of `ex`, and the `NAME_ATTRIBUTE`s that mark them.
+/// The shapes `ex` marks as alternatives, and the `NAME_ATTRIBUTE`s that mark them.
 pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> (Alternatives, BTreeSet<u64>) {
-    // Only a part of two shapes or more has one beside its main shape.
-    let several = ps.definitions.iter().filter(|d| d.shapes.len() > 1);
-    let given: Alternatives = several
+    let given: Alternatives = ps
+        .definitions
+        .iter()
         .flat_map(|d| d.shapes.iter().map(move |&s| (d.entity, s)))
         .filter_map(|(d, s)| Some((d, ps.representations.get(s)?.entity)))
         .collect();
@@ -66,15 +71,20 @@ pub(crate) fn alternatives(ex: &Exchange, ps: &ProductStructure) -> (Alternative
         .unzip()
 }
 
-/// `alternatives` without the first that lists a body of each part whose main shape lists none,
-/// itself or through mapped items: that one is of the main shape too, so that a part the file
-/// gives a body is not placed without one. A part that others are components of has its shape
-/// from them, so its alternatives stay.
-pub(crate) fn beside_bodies(
+/// `marked`, the shapes the file marks as alternatives, without those that are main shapes all the
+/// same. This alone decides it.
+///
+/// A part without components is placed with a body where the file gives it one: where none of its
+/// other shapes lists one, itself or through mapped items, the first marked one that does is a
+/// main shape. Where none does and all are marked, the first is. A part with components has its
+/// shape from them, and a marked shape of it is another picture of the whole: it stays an
+/// alternative, also where the file gives no shape without the mark.
+pub(crate) fn kept_apart(
     ps: &ProductStructure,
     plain: &[Vec<usize>],
-    mut alternatives: Alternatives,
+    marked: Alternatives,
 ) -> Alternatives {
+    let mut alternatives = marked;
     if alternatives.is_empty() {
         return alternatives;
     }
@@ -112,13 +122,15 @@ pub(crate) fn beside_bodies(
         if !marked.contains(&d.entity) || assemblies.contains(&at) {
             continue;
         }
-        let mut with = given(ps, d, plain, &alternatives);
-        with.retain(|g| has.get(g.rep) == Some(&true));
-        if with.iter().any(|g| !g.alternative) {
-            continue;
-        }
-        let first = with.first().and_then(|g| ps.representations.get(g.root));
-        if let Some(r) = first {
+        let all = given(ps, d, plain, &alternatives);
+        let mut with = all.iter().filter(|g| has.get(g.rep) == Some(&true));
+        let first = match with.next() {
+            // Those of the main shape are before the others.
+            Some(first) => first.alternative.then_some(first.root),
+            None if all.iter().all(|g| g.alternative) => d.shapes.first().copied(),
+            None => None,
+        };
+        if let Some(r) = first.and_then(|root| ps.representations.get(root)) {
             alternatives.remove(&(d.entity, r.entity));
         }
     }
@@ -143,23 +155,18 @@ impl Given {
 
 /// The representations of `d`'s shape, each once: those of the main shape by id, then each
 /// alternative with those related to it and to no shape before it. `plain` has the
-/// representations each is related to as the same shape. Where all are marked alternatives the
-/// first is the main one, so that the part has a shape.
+/// representations each is related to as the same shape.
 pub(crate) fn given(
     ps: &ProductStructure,
     d: &Definition,
     plain: &[Vec<usize>],
     alternatives: &Alternatives,
 ) -> Vec<Given> {
-    let marked = |rep: usize| {
+    let alternative = |rep: usize| {
         let r = ps.representations.get(rep);
         r.is_some_and(|r| alternatives.contains(&(d.entity, r.entity)))
     };
-    let none_else = d.shapes.iter().all(|&s| marked(s));
-    let (others, main): (Vec<usize>, Vec<usize>) = d
-        .shapes
-        .iter()
-        .partition(|&&s| marked(s) && !(none_else && d.shapes.first() == Some(&s)));
+    let (others, main): (Vec<usize>, Vec<usize>) = d.shapes.iter().partition(|&&s| alternative(s));
     // A shape of its own is not reached from another, whatever relates the two.
     let mut met: BTreeSet<usize> = d.shapes.iter().copied().collect();
     let mut roots = met.clone();

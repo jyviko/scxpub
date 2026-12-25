@@ -303,7 +303,7 @@ pub(crate) fn tree<'a>(
             }
         }
     }
-    let alternatives = &shapes::beside_bodies(ps, &plain, alternatives);
+    let alternatives = &shapes::kept_apart(ps, &plain, alternatives);
     let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {

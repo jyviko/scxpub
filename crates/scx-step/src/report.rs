@@ -103,8 +103,8 @@ pub enum ImportWarning {
         /// How many ([`Imported::meshes`](crate::Imported::meshes)).
         meshes: usize,
     },
-    /// The file gives a part in further shapes that it marks alternatives, with bodies of their
-    /// own. They are placed in [`ProductTree::alternatives`](crate::ProductTree::alternatives),
+    /// The file gives a part in shapes that it marks alternatives, with bodies of their own. Where
+    /// the part has components it can have no other shape. They are placed in [`ProductTree::alternatives`](crate::ProductTree::alternatives),
     /// not among the bodies of the main shapes.
     AlternativeBodies {
         /// How many are placed there.

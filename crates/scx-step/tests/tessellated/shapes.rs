@@ -352,3 +352,69 @@ fn a_mapped_copy_of_an_alternative_has_that_shape_alone() {
         assert_eq!(others, [block(60), block(21)], "{more}");
     }
 }
+
+/// `Pair` with two pegs and, as shapes of its own, the envelopes `marked`: each a definition's
+/// id and a solid, in the order of the ids and all marked alternatives. Its frame #490 lists
+/// `frame`, and is a shape of it as #491.
+fn assembly(frame: &str, marked: &[(u64, u64)]) -> Import {
+    let mut data = format!("{}{CYLINDER}", pair(MM, EXACT)).replace(
+        "SHAPE_REPRESENTATION('',(#92,#494)",
+        &format!("SHAPE_REPRESENTATION('',(#92,#494{frame})"),
+    );
+    for &(id, solid) in marked {
+        data += &format!("#{solid}=MANIFOLD_SOLID_BREP('Envelope',#1036);");
+        if id != 491 {
+            data += &format!(
+                "#{}=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#92,#{solid}),#202);\
+                 #{id}=SHAPE_DEFINITION_REPRESENTATION(#404,#{});",
+                id + 100,
+                id + 100
+            );
+        }
+        data += &format!(
+            "#{}=NAME_ATTRIBUTE('alternative shape representation',#{id});",
+            id + 200
+        );
+    }
+    read(&data)
+}
+
+#[test]
+fn an_envelope_of_an_assembly_is_not_placed_beside_its_components() {
+    // One envelope and two, beside a frame of the assembly that has no mark, and with the
+    // frame itself as one of them, so that no shape of it is without the mark. The two stand
+    // before and after the frame's definition.
+    let (own, before, after) = ((491, 1_500), (71, 1_600), (571, 1_700));
+    for (frame, marked) in [
+        ("", vec![before]),
+        ("", vec![before, after]),
+        (",#1500", vec![own]),
+        (",#1500", vec![before, own]),
+        (",#1500", vec![own, after]),
+    ] {
+        let got = assembly(frame, &marked);
+        let tree = &got.read.products;
+        let bodies = |of: &[PlacedBody]| of.iter().map(|p| p.body).collect::<Vec<_>>();
+        assert_eq!(bodies(&tree.placed), [1_000, 1_000], "{marked:?}");
+        for v in volumes(&got, &tree.placed) {
+            near(v, 3_000.0 * PI, 1e-5);
+        }
+        let want: Vec<u64> = marked.iter().map(|&(_, solid)| solid).collect();
+        assert_eq!(bodies(&tree.alternatives), want, "{marked:?}");
+        let apart = tree.alternatives.iter().map(|p| {
+            let part = &tree.parts[tree.instances[p.instance].part];
+            (&*part.name, tree.shapes[p.shape].alternative)
+        });
+        assert!(apart.into_iter().all(|of| of == ("Pair", true)));
+        assert_eq!(said(&got), [marked.len()], "{marked:?}");
+    }
+}
+
+#[test]
+fn a_part_of_one_marked_shape_is_that_shape() {
+    let got = peg("#82=NAME_ATTRIBUTE('alternative shape representation',#91);");
+    let tree = &got.read.products;
+    assert_eq!((tree.placed.len(), tree.alternatives.len()), (2, 0));
+    assert_eq!(shapes(&got), [(90, "Peg", false)]);
+    assert_eq!(said(&got), []);
+}
