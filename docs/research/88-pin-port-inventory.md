@@ -161573,8 +161573,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   drafted net, broken at the ellipse's axes wherever the arc starts (PF8349). By the angle it looked for the wall of the test's lens beside where it is built. The wall's run
   (`EllipseRun`: its sense and ends) is chosen once from the segment as given; a descending wall is drafted over it reversed, and the clearance is given it in the cut.
   Each quarter's controls are enclosures about the ellipse's centre, which only the point adds: rounded with it, they missed the tangent at an axis by 7.2e-14 1 m out.
-- Left undecided, though it can be built: the quarter of an ellipse of semi-axes 5 and 3 between its two axes, leaning in 0.1 over 2 (at 0.01 it builds; a circle's quarter and a cubic do at both). By
-  hand: a line at a corner of two lines is held only to a distance of twice the farthest travel, 0.566, and the arc is 0.54 from it where the corner's cell, found by halving, ends.
+- The quarter of an ellipse of semi-axes 5 and 3 between its two axes, leaning in 0.1 over 2, was left undecided here; cured by PF8650, below.
 - Volumes, A alone leaning in: scx 4323.8634803, solidcore 4323.8635120, the constant lean by an integral of the offset ellipses 4323.9114323. The 0.048 mm3 is the ruled walls'.
 - The test in closed form: the lens of two ellipses of semi-axes 5 and 3, from either corner, up and down, both rules, its walls measured up to 1.66e-3 mm off the lean and its
   volume within that over the walls; leaning out, the parted corners' tangent planes against the mitred offset integral.
@@ -161585,3 +161584,31 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Case lab: `tapered` takes the corner rule as a fifth argument, `two_ovals` has it as the option `corner`; a tapered body's own debts are now in the report. No count of G2 seams is
   asked under the tangent rule: beside a ruled wall or a tangent plane the walls share the tangent plane, not the curvature. SolidCraft hides only G2 seams, so it would draw these.
 - sampled: `RuledCorner` (154, pending), the existing site. retries: none. splits: none. pin-shape: the ruled walls and the straight seam; the alternative is PS40.
+
+## PF8650 as built (2026-12-25, area-lab-sector-cut-1): a line between a corner with a line and a corner with a curve
+
+- The case: the sector of two lines and a quarter of an ellipse of semi-axes 5 and 3, 2 high, under the tangent or the round rule, was refused `Undecided` at slope 0.1 and built at 0.01.
+  Leaning in it was refused at every slope tried from 0.1 to 0.5, leaning out at 0.3 and 0.5; so was a cubic's sector leaning in from 0.2. A circle's built at all of them.
+- **Two causes, both in the clearance (`walls_apart_cut`), not in the walls.**
+  - A line at a corner of two lines had no box for its wall, since its moved end runs past its normal to the meet. It was held by its distance from the other segment alone, more than twice the
+    farthest travel. Its wall's box is now taken from its two moved ends (`meet_travel`): the section at any height lies between the piece and the like part of the straight run between them.
+  - A cut corner's two walls were proved to meet only on their seam within a cell about the joint, both sides halved together, about one direction, the joint's bisector. A curve was followed only as far as
+    it kept within a quarter turn of that direction, and no way at all where the cut leaves only the part of its moved curve past there. The cell is gone. Each pair of pieces at a cut corner is now asked whether the
+    path between them through the joint keeps within some open half turn (`cut_corner_ahead`), which is the test pairs on one smooth run have had all along (`chained`).
+  - Tried one at a time: the box alone built 0.1 and not 0.2; the box and a cell whose sides grow apart, 0.2 and not 0.3.
+- **Cost.** Pairs of pieces asked, in the ten other tests of scx-taper's `general` file that were counted: never more than before, and fewer wherever a corner is cut (594 to 234 on the lens of two ellipse arcs). A pair costs a
+  line's box more, and at a cut corner the tangents' cone instead of a comparison; that was not measured in instructions. A profile of lines and arcs alone never comes here.
+- **What is built** is the ruled wall of PF1473, with its debt (`RuledCorner`), and the steeper the slope the farther it stands from the constant lean: 2.8e-5 mm at 0.01, 3.3e-3 at 0.1, 0.016 at 0.2, 0.19 at 0.5, measured on the
+  arc's wall. solidcore (d917cbe37f) builds all of them, and the same body:
+
+  | slope | scx | solidcore | ruled body, integral | constant lean, integral |
+  |---|---|---|---|---|
+  | 0.1 | 20.7815673 | 20.7815682 | 20.7815683 | 20.7870273 |
+  | 0.3 | 15.7925652 | 15.7925661 | 15.7925661 | 15.8574279 |
+  | 0.5 | 11.5599384 | 11.5599393 | 11.5599393 | 11.7991344 |
+  | -0.5 | 40.4672934 | 40.4672921 | - | 40.4672934 |
+
+  A circle's sector is ruled the same way and built at 0.5 before, at solidcore's volume. The cubic's now builds at 0.2 to 0.5 too; its volumes there were not compared with anything.
+- Tests: scx-taper `a_line_between_a_line_and_an_ellipse_arc_tapers_at_every_slope` (0.01 to 0.5, from each segment, up and down, both rules, against both integrals) and `..._leans_out_at_every_slope`
+  (against Steiner's closed form).
+- sampled: `RuledCorner` (154, pending), the existing site. retries: none. splits: none. pin-shape: none new.
