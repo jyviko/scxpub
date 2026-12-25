@@ -581,8 +581,7 @@ fn several_values_and_a_shared_one() {
 }
 
 /// What has a place of its own is listed as read there, not returned a second time: a PMI note, a
-/// validation property and a part's material. On an occurrence no reader takes a material, so
-/// it stays an attribute.
+/// validation property and a part's material. That of one occurrence stays an attribute too.
 #[test]
 fn what_is_read_elsewhere_is_not_an_attribute() {
     let entities = attribute(100, "semantic text", 13, &text("Deburr"))

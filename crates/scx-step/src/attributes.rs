@@ -514,6 +514,8 @@ impl<'a> Reader<'a> {
 
     /// Whether [`crate::material::read`] gives every value of property `#property`. One of which it
     /// gives less is an attribute: what is left of it would be lost there.
+    /// The material of one occurrence, which [`crate::material::occurrences`] gives, is an attribute
+    /// here as well.
     fn is_material(&mut self, property: u64) -> bool {
         let ex = self.ex;
         let named = self

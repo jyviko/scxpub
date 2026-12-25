@@ -363,6 +363,13 @@ pub enum WriteError {
         /// The part with the bad child.
         part: usize,
     },
+    /// The material of one occurrence has a density that is not a finite number above 0.
+    ChildDensity {
+        /// The part the occurrence is in.
+        part: usize,
+        /// Its place among the part's children.
+        child: usize,
+    },
     /// A part that contains itself, or a tree deeper than [`MAX_LEVELS`](crate::write::MAX_LEVELS).
     Recursive,
     /// A body that does not write.
@@ -446,6 +453,7 @@ impl WriteError {
         match self {
             Self::Nothing
             | Self::BadReference { .. }
+            | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Attribute { .. }
@@ -461,6 +469,7 @@ impl WriteError {
         match self {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
+            Self::ChildDensity { .. } => "step_write_child_density",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
             Self::Body { cause, .. } => cause.name(),
@@ -529,6 +538,10 @@ impl fmt::Display for WriteError {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
+            Self::ChildDensity { part, child } => write!(
+                f,
+                "the material of child {child} of part {part}: its density is not a number above 0"
+            ),
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
             Self::FileName { part } => {
                 match part {
@@ -648,6 +661,7 @@ impl scx_brep::Located for WriteError {
             Self::Pmi { cause, .. } => cause.loci(),
             Self::Nothing
             | Self::BadReference { .. }
+            | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Exchange(..) => Vec::new(),

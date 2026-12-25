@@ -6,7 +6,7 @@
 
 use scx_p21::exchange::Exchange;
 
-use super::{Stated, Target, read};
+use super::{OnOccurrence, Stated, Target, occurrences, products, read};
 
 /// A file of one part (`PRODUCT_DEFINITION` #12, its shape #13) with two solids (#20 and #22),
 /// lengths in millimetres, a kilogram (#2) and a metre (#3), and `entities` after them.
@@ -309,6 +309,306 @@ fn a_material_stated_twice_is_the_lowest_ids_in_one_section_or_two() {
             }],
             "{between}"
         );
+    }
+}
+
+/// An assembly (#70) that uses the part twice (#73, #74), with the shape of the first use (#75).
+const ASSEMBLY: &str = "#76=PRODUCT('a','assembly','',());\n\
+     #71=PRODUCT_DEFINITION_FORMATION('','',#76);\n#70=PRODUCT_DEFINITION('design','',#71,$);\n\
+     #73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','plate:1','',#70,#12,$);\n\
+     #74=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','plate:2','',#70,#12,$);\n\
+     #75=PRODUCT_DEFINITION_SHAPE('','',#73);\n";
+
+fn stated(target: Target, name: Option<&str>, density: Option<f64>) -> Stated {
+    Stated {
+        target,
+        name: name.map(str::to_owned),
+        density,
+    }
+}
+
+/// A material on one occurrence, or on its shape, is that occurrence's alone: the part keeps its
+/// own and the other occurrence has none. A second property adds what the first left out.
+#[test]
+fn a_material_on_one_occurrence_is_that_ones() {
+    for of in ["#73", "#75"] {
+        let ex = part(
+            &(material(100, "#12", "", "Steel", "7850.", "#60")
+                + &material(200, of, "", "Brass", "8500.", "#60")
+                + ASSEMBLY
+                + KG_PER_M3),
+        );
+        let steel = stated(Target::Definition(12), Some("Steel"), Some(7.85));
+        assert_eq!(read(&ex), vec![steel], "{of}");
+        let brass = OnOccurrence {
+            occurrence: 73,
+            name: Some("Brass".into()),
+            density: Some(8.5),
+        };
+        assert_eq!(occurrences(&ex), vec![brass], "{of}");
+    }
+}
+
+/// A product (#84) that is a material: its `name`, and the category `category` it is in.
+fn stock(name: &str, category: &str) -> String {
+    format!(
+        "#82=PRODUCT('EN AW-6060','{name}','',());\n\
+         #83=PRODUCT_DEFINITION_FORMATION('','',#82);\n#84=PRODUCT_DEFINITION('design','',#83,$);\n\
+         #85=PRODUCT_RELATED_PRODUCT_CATEGORY('{category}','',(#82));\n"
+    )
+}
+
+/// The part made from `from`, preferred by `ranking`.
+fn made_from(id: u64, from: u64, ranking: i64) -> String {
+    format!(
+        "#{id}=MAKE_FROM_USAGE_OPTION('{id}','','',#12,#{from},{ranking},'',#99);\n\
+         #99=MEASURE_WITH_UNIT(COUNT_MEASURE(1.),#98);\n#98=NAMED_UNIT(#97);\n\
+         #97=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n"
+    )
+}
+
+/// A part made from a product in a material's category has that material: the product's name (its
+/// id where it has none) and the density a property states of it.
+#[test]
+fn a_part_made_from_a_material_product_has_that_material() {
+    for (name, category, read_as) in [
+        ("Aluminium", "raw material", "Aluminium"),
+        ("Aluminium", "Isotropic_Material", "Aluminium"),
+        (" ", "stock_core", "EN AW-6060"),
+    ] {
+        let ex = part(&(stock(name, category) + &made_from(90, 84, 1)));
+        assert_eq!(
+            read(&ex),
+            vec![stated(Target::Definition(12), Some(read_as), None)]
+        );
+        assert_eq!(products(&ex), [84]);
+    }
+    let with_density = stock("Aluminium", "raw material")
+        + &made_from(90, 84, 1)
+        + &material(100, "#84", "", "EN AW-6060 T66", "2700.", "#60")
+        + KG_PER_M3;
+    let known = |of| stated(Target::Definition(of), Some("EN AW-6060 T66"), Some(2.7));
+    assert_eq!(read(&part(&with_density)), vec![known(84), known(12)]);
+}
+
+/// A product without a category is a material where a part is made from it, it states a material
+/// property and it has no shape; one with a shape is a part, such as a casting.
+#[test]
+fn a_product_with_a_material_property_and_no_shape_is_a_material() {
+    let entities = stock("Aluminium", "detail")
+        + &made_from(90, 84, 1)
+        + &material(100, "#84", "", "Aluminium", "2700.", "#60")
+        + KG_PER_M3;
+    let known = |of| stated(Target::Definition(of), Some("Aluminium"), Some(2.7));
+    let ex = part(&entities);
+    assert_eq!(read(&ex), vec![known(84), known(12)]);
+    assert_eq!(products(&ex), [84]);
+
+    // Its shape may be a plain property of it, as the product reader takes that for a shape too.
+    for property in ["PRODUCT_DEFINITION_SHAPE", "PROPERTY_DEFINITION"] {
+        let shape =
+            format!("#87={property}('','',#84);\n#88=SHAPE_DEFINITION_REPRESENTATION(#87,#30);\n");
+        let ex = part(&(entities.clone() + &shape));
+        assert_eq!(read(&ex), vec![known(84)], "{property}");
+        assert_eq!(products(&ex), [], "{property}");
+        let shapes = |ex: &Exchange| {
+            let structure = scx_p21::product::read(ex).unwrap();
+            let part = structure.definitions.iter().find(|d| d.entity == 84);
+            part.unwrap().shapes.len()
+        };
+        assert_eq!(shapes(&ex), 1, "{property}");
+        // In a material's category it is one with its shape too.
+        let ex = part(&(stock("Aluminium", "raw material") + &shape));
+        assert_eq!((products(&ex), shapes(&ex)), (vec![84], 1), "{property}");
+    }
+    // Nor is a product in no such category that says nothing of a material.
+    let ex = part(&(stock("Blank", "detail") + &made_from(90, 84, 1)));
+    assert_eq!((read(&ex), products(&ex)), (vec![], vec![]));
+}
+
+/// Of several materials a part can be made from the one of the lowest ranking counts, of equal
+/// ones the first; and what a property states of the part itself goes before a product, whose
+/// density is taken only for the same material.
+#[test]
+fn a_parts_own_material_and_the_lowest_ranking_go_first() {
+    let second = "#92=PRODUCT('','Brass','',());\n#93=PRODUCT_DEFINITION_FORMATION('','',#92);\n\
+                  #94=PRODUCT_DEFINITION('design','',#93,$);\n\
+                  #95=PRODUCT_RELATED_PRODUCT_CATEGORY('raw material','',(#92));\n";
+    let first = stock("Aluminium", "raw material")
+        + second
+        + &material(100, "#84", "", "Aluminium", "2700.", "#60")
+        + KG_PER_M3;
+    let of_part = |ex: &Exchange| {
+        let all = read(ex);
+        all.into_iter()
+            .find(|s| s.target == Target::Definition(12))
+            .unwrap()
+    };
+    let aluminium = stated(Target::Definition(12), Some("Aluminium"), Some(2.7));
+    let brass = stated(Target::Definition(12), Some("Brass"), None);
+    let second_usage =
+        |ranking| format!("#91=MAKE_FROM_USAGE_OPTION('91','','',#12,#94,{ranking},'',#99);\n");
+    for (rankings, expected) in [([1, 2], &aluminium), ([2, 1], &brass), ([1, 1], &aluminium)] {
+        let ex =
+            part(&(first.clone() + &made_from(90, 84, rankings[0]) + &second_usage(rankings[1])));
+        assert_eq!(&of_part(&ex), expected, "{rankings:?}");
+        assert_eq!(products(&ex), [84, 94]);
+    }
+    let own = |name: &str| {
+        format!(
+            "#200=PROPERTY_DEFINITION('material property','',#12);\n\
+             #201=DESCRIPTIVE_REPRESENTATION_ITEM('','{name}');\n#202=REPRESENTATION('',(#201),#5);\n\
+             #203=PROPERTY_DEFINITION_REPRESENTATION(#200,#202);\n"
+        )
+    };
+    let base = first + &made_from(90, 84, 1);
+    assert_eq!(
+        of_part(&part(&(base.clone() + &own("Aluminium")))),
+        aluminium
+    );
+    let steel = stated(Target::Definition(12), Some("Steel"), None);
+    assert_eq!(of_part(&part(&(base + &own("Steel")))), steel);
+}
+
+/// Usages that name themselves, one another or nothing end.
+#[test]
+fn usages_in_a_loop_or_of_nothing_are_no_material() {
+    for usages in [
+        "#90=MAKE_FROM_USAGE_OPTION('','','',#12,#12,1,'',$);\n",
+        "#90=MAKE_FROM_USAGE_OPTION('','','',#12,#999,1,'',$);\n",
+        "#90=MAKE_FROM_USAGE_OPTION('','','',$,$,$,$,$);\n",
+        "#90=MAKE_FROM_USAGE_OPTION();\n",
+        "#90=MAKE_FROM_USAGE_OPTION('','','',#20,#84,1,'',$);\n",
+        "#90=MAKE_FROM_USAGE_OPTION('','','',#84,#84,1,'',$);\n",
+    ] {
+        let ex = part(&(stock("Aluminium", "raw material") + usages));
+        assert_eq!(read(&ex), vec![], "{usages}");
+        assert_eq!(products(&ex), [84], "{usages}");
+    }
+}
+
+/// A complex instance has what a type inherits in the record of its supertype: a product, a
+/// category, a usage and the shape of an occurrence read as the simple ones.
+#[test]
+fn complex_products_usages_and_shapes_read_as_the_simple_ones() {
+    let of_product = material(100, "#84", "", "Aluminium", "2700.", "#60");
+    let entities = "#82=( CHARACTERIZED_OBJECT('','') PRODUCT('EN AW-6060','Aluminium','',()) );\n\
+         #83=( PRODUCT_DEFINITION_FORMATION('','',#82) \
+         PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE(.BOUGHT.) );\n\
+         #84=( CHARACTERIZED_OBJECT('','') PRODUCT_DEFINITION('design','',#83,$) );\n\
+         #90=( MAKE_FROM_USAGE_OPTION(1,'',#99) \
+         PRODUCT_DEFINITION_RELATIONSHIP('90','','',#12,#84) PRODUCT_DEFINITION_USAGE() );\n\
+         #75=( PRODUCT_DEFINITION_SHAPE() PROPERTY_DEFINITION('','',#73) );\n"
+        .to_owned()
+        + &of_product
+        + &material(200, "#75", "", "Brass", "8500.", "#60")
+        + &ASSEMBLY[..ASSEMBLY.find("#75=").unwrap()]
+        + KG_PER_M3;
+    let category = "#85=( PRODUCT_CATEGORY('raw material','') \
+                    PRODUCT_RELATED_PRODUCT_CATEGORY((#82)) );\n";
+    let known = |of| stated(Target::Definition(of), Some("Aluminium"), Some(2.7));
+    let brass = OnOccurrence {
+        occurrence: 73,
+        name: Some("Brass".into()),
+        density: Some(8.5),
+    };
+    // Without the category it is a material for its property alone.
+    for ex in [part(&entities), part(&(entities.clone() + category))] {
+        assert_eq!(read(&ex), vec![known(84), known(12)]);
+        assert_eq!(products(&ex), [84]);
+        assert_eq!(occurrences(&ex), std::slice::from_ref(&brass));
+    }
+    // The category alone, and the name of the product.
+    let by_category = entities.replace(&of_product, "") + category;
+    let named = stated(Target::Definition(12), Some("Aluminium"), None);
+    assert_eq!(read(&part(&by_category)), vec![named]);
+    // With a shape it is a part.
+    let shape = "#87=PRODUCT_DEFINITION_SHAPE('','',#84);\n\
+         #88=( PROPERTY_DEFINITION_REPRESENTATION(#87,#30) SHAPE_DEFINITION_REPRESENTATION() );\n";
+    assert_eq!(products(&part(&(entities + shape))), []);
+}
+
+/// The name of a material product that many parts are made from, each from a definition of its
+/// own, is looked through once, a mebibyte of spaces before it.
+#[test]
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
+fn a_shared_name_of_a_material_product_is_looked_through_once() {
+    let name = " ".repeat(1 << 20) + "Steel";
+    let mut entities = stock(&name, "raw material");
+    let ids = (1000..).step_by(3).take(20_000);
+    entities.extend(ids.clone().map(|id: u64| {
+        format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#11,$);\n\
+             #{}=PRODUCT_DEFINITION('design','',#83,$);\n\
+             #{}=MAKE_FROM_USAGE_OPTION('','','',#{id},#{},1,'',$);\n",
+            id + 1,
+            id + 2,
+            id + 1
+        )
+    }));
+    let ex = part(&entities);
+    let start = std::time::Instant::now();
+    let read = read(&ex);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let made = ids.map(|id| stated(Target::Definition(id), Some("Steel"), None));
+    assert_eq!(read, made.collect::<Vec<_>>());
+}
+
+/// So is the name that one representation gives of many occurrences or parts.
+#[test]
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
+fn a_shared_name_of_a_material_is_looked_through_once() {
+    let ids = || (1000..).step_by(3).take(20_000);
+    let of = |entity: &str| {
+        let mut entities = format!(
+            "#90=DESCRIPTIVE_REPRESENTATION_ITEM('','{}Steel');\n#91=REPRESENTATION('',(#90),#5);\n",
+            " ".repeat(1 << 20)
+        );
+        entities.extend(ids().map(|id: u64| {
+            format!(
+                "#{id}={entity};\n#{}=PROPERTY_DEFINITION('material property','',#{id});\n\
+                 #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#91);\n",
+                id + 1,
+                id + 2,
+                id + 1
+            )
+        }));
+        part(&entities)
+    };
+    let used = of("NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#12,#12,$)");
+    let made = of("PRODUCT_DEFINITION('design','',#11,$)");
+    let start = std::time::Instant::now();
+    let (on_occurrences, on_parts) = (occurrences(&used), read(&made));
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let steel = |occurrence| OnOccurrence {
+        occurrence,
+        name: Some("Steel".into()),
+        density: None,
+    };
+    assert_eq!(on_occurrences, ids().map(steel).collect::<Vec<_>>());
+    let steel = |id| stated(Target::Definition(id), Some("Steel"), None);
+    assert_eq!(on_parts, ids().map(steel).collect::<Vec<_>>());
+}
+
+/// A name past the limit is none, of a property as of a product: each part that shares it would
+/// keep it once more.
+#[test]
+fn a_name_past_the_limit_is_no_materials_name() {
+    for (bytes, given) in [(4096, true), (4097, false)] {
+        let name = "x".repeat(bytes);
+        let by_property = material(100, "#12", "", &name, "2700.", "#60") + KG_PER_M3;
+        let by_product = stock(&name, "raw material") + &made_from(90, 84, 1);
+        let expected = |density| {
+            let target = Target::Definition(12);
+            stated(target, given.then_some(&*name), density)
+        };
+        assert_eq!(read(&part(&by_property)), vec![expected(Some(2.7))]);
+        let of_product = read(&part(&by_product));
+        // The product's id is left then.
+        let name = of_product[0].name.as_deref();
+        assert_eq!(name == Some("EN AW-6060"), !given, "{bytes}");
     }
 }
 

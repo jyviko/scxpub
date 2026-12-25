@@ -256,7 +256,9 @@ pub struct Body<'a> {
 /// centimetre). Both are properties of the part's `PRODUCT_DEFINITION` when every body of the
 /// part that is written has the same material; otherwise each body with a material has them on a
 /// `SHAPE_ASPECT` of the part's shape that its solids and surface model represent. A body with no
-/// material writes none of this. [`crate::material::read`] reads them back.
+/// material writes none of this. An occurrence's own ([`Child::material`]) is a property of its
+/// `NEXT_ASSEMBLY_USAGE_OCCURRENCE`. [`crate::material::read`] and
+/// [`crate::material::occurrences`] read them back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// The material's name, written as both the id and the name of its
@@ -298,11 +300,14 @@ pub struct Child<'a> {
     pub reference_designator: &'a str,
     /// The user attributes of this occurrence alone.
     pub attributes: Vec<Attribute<'a>>,
+    /// The material of this occurrence, where it is not that of the part's bodies. A density that
+    /// is not a finite number above 0 is refused ([`WriteError::ChildDensity`]).
+    pub material: Option<&'a Material>,
 }
 
 impl Child<'_> {
-    /// The part `part` placed at `placement`, with the default name, no reference designator and
-    /// no attributes.
+    /// The part `part` placed at `placement`, with the default name, no reference designator, no
+    /// attributes and no material of its own.
     #[must_use]
     pub const fn new(part: usize, placement: Frame) -> Self {
         Self {
@@ -311,6 +316,7 @@ impl Child<'_> {
             name: "",
             reference_designator: "",
             attributes: Vec::new(),
+            material: None,
         }
     }
 }
@@ -638,7 +644,7 @@ fn units(w: &mut Writer) -> Result<[u64; 3], P21Error> {
     Ok([mm, rad, sr])
 }
 
-/// The material `m` as the properties of `of` (a part's `PRODUCT_DEFINITION` or a
+/// The material `m` as the properties of `of` (a part's `PRODUCT_DEFINITION`, an occurrence or a
 /// `SHAPE_ASPECT`): its name and its density in grams per cubic centimetre, the unit written once
 /// into `unit` (the pin's `material_property`). Their representations are in the context `ctx`.
 fn material_property(
@@ -847,16 +853,22 @@ fn instances(
     }
     // A material's density is refused before anything is written (the pin's
     // `ExportError::Material`).
+    let no_density = |m: &Material| !(m.density.is_finite() && m.density > 0.0);
     for &pi in &order {
+        let children = parts.get(pi).map_or(&[][..], |p| p.children.as_slice());
+        if let Some(child) = children
+            .iter()
+            .position(|c| c.material.is_some_and(no_density))
+        {
+            return Err(WriteError::ChildDensity { part: pi, child });
+        }
         for (bi, b) in parts
             .get(pi)
             .map_or(&[][..], |p| p.bodies.as_slice())
             .iter()
             .enumerate()
         {
-            if b.material
-                .is_some_and(|m| !(m.density.is_finite() && m.density > 0.0))
-            {
+            if b.material.is_some_and(no_density) {
                 return Err(WriteError::Body {
                     part: pi,
                     body: bi,
@@ -1346,6 +1358,9 @@ fn instances(
                 ],
             ))?;
             attributes.on(&mut w, pi, Bearer::Occurrence(nauo), &c.attributes)?;
+            if let Some(m) = c.material {
+                material_property(&mut w, &mut density_unit, nauo, m, ctx)?;
+            }
             let pds = w.add_distinct(Instance::simple(
                 "PRODUCT_DEFINITION_SHAPE",
                 vec![s(""), s(""), r(nauo)],

@@ -1157,3 +1157,68 @@ fn what_an_assembly_says_comes_back_in_every_edition() {
         );
     }
 }
+
+/// An assembly that has the pin `body` twice, the part of `own` and the second pin of `other`.
+fn two_pins<'a>(body: &'a Brep, own: &'a Material, other: &'a Material) -> [Part<'a>; 2] {
+    [
+        Part {
+            children: vec![
+                Child::new(1, at([0.0; 3])),
+                Child {
+                    material: Some(other),
+                    ..Child::new(1, at([5.0, 0.0, 0.0]))
+                },
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "Pin",
+            bodies: vec![Body {
+                material: Some(own),
+                ..Body::new("Pin", body)
+            }],
+            ..Part::default()
+        },
+    ]
+}
+
+/// A material on one occurrence is written on that occurrence and read back there; the part keeps
+/// its own, and a density that is none refuses the file.
+#[test]
+fn an_occurrence_keeps_its_own_material() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let of = |name: &str, density| Material {
+        name: name.to_owned(),
+        density,
+    };
+    let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
+    let (_, ex) = file(&two_pins(&b, &steel, &brass), 0);
+    let links = ids(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+    let of_parts = material::read(&ex);
+    let [own] = &of_parts[..] else {
+        panic!("{of_parts:?}")
+    };
+    assert!(matches!(own.target, Target::Definition(_)));
+    assert_eq!(
+        (own.name.as_deref(), own.density),
+        (Some("Steel"), Some(7.85))
+    );
+    let on_second = material::OnOccurrence {
+        occurrence: links[1],
+        name: Some("Brass".into()),
+        density: Some(8.5),
+    };
+    assert_eq!(material::occurrences(&ex), [on_second]);
+    assert_eq!(attributes_of(&ex), []);
+
+    for density in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let bad = of("Brass", density);
+        let parts = two_pins(&b, &steel, &bad);
+        let e = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap_err();
+        assert_eq!(e, WriteError::ChildDensity { part: 0, child: 1 });
+        assert_eq!(
+            (e.kind(), e.name()),
+            (ErrorKind::Refused, "step_write_child_density")
+        );
+    }
+}
