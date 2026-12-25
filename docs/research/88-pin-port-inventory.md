@@ -161557,3 +161557,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8667 as built (2026-12-25): a bore open at a plate's side, every face a net
+- **Was:** plate 40 x 30 x 10, bore 5, 4 from the side, every face a net. The rim chamfered 2 or 0.8, and the upright edge where the bore meets the side chamfered 2 or 0.8, were refused `blend_flatten` (`Pcurves(Fit { Jumps })`). The pin builds the rim's: 53.443088 and 8.205270.
+- **Cause:** the plane faces were put on their planes for a run-out, and the replacement continues the wall's net past its sides (`replace::Work::widen`). The wall is 286 degrees of a cylinder and its net has no period, so nothing stopped the continuation: grown at the speed of the chord across the face, short on such a wall, it lay over itself. Points there have two places on the net, and a pcurve begun on the wrong one ran off the net's end.
+- **Now:** `scx_surface::extend_short_of_itself`: a net proved a cylinder, cone or torus is continued round its axis by at most half of the turn the face leaves open past each side. The pin's `analytic_extended_sides` stops at a quarter; half is what `grown_by_sides` gives a net with a period, and leaves no part of the surface out of reach. A sphere has no one axis and is as before.
+- **And** `carry_on::carry_on` asks whether every edge is straight before it puts any face on its plane: no run-out has a curved edge (`wedge`), so for a rim that work served nothing.
+- **Result on nets:** rim chamfers off by 5e-5 and 2e-5 mm3 at 4 from the side, within the zone over the chamfer's area (the traced sheet, as on any net wall); the upright edge at its closed form. The side itself moves too (`move_faces`).
+- **Not covered:** the offset's meets (`scx_offset::meets`) continue a recognized net by `extend_by_side_margins`, without the stop.
+- **slow-downs:** 64 points a direction and 64 a grown side per continued net of these kinds; 30 times the latter where a side is stopped. **retries:** none. **sampled:** none (the turn only sizes the box). **splits:** none.

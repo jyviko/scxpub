@@ -1980,15 +1980,19 @@ pub(crate) fn carry_on(
     route: Route,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let Some((kind, _)) = asked(asks, opts) else {
+    let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
+    // no run-out has an edge that is not straight ([`wedge`]): asked before any face is put on
+    // its plane, which such a blend needs nothing of (row PF8667, a bore's rim open at the side)
+    let tol = cx.doc.resolution().approx().mm();
+    if each.iter().any(|&(e, _)| straight(body, e, tol).is_none()) {
+        return Ok(None);
+    }
     if route == Route::NarrowEnd && (kind != Kind::Chamfer || !beside_a_curve(body, asks)) {
         return Ok(None);
     }
-    if route == Route::Swallowed
-        && !crate::swallowed::may(body, asks, cx.doc.resolution().approx().mm())
-    {
+    if route == Route::Swallowed && !crate::swallowed::may(body, asks, tol) {
         return Ok(None);
     }
     // row PF1926: the pin reads each face of the edges, and each at their ends, as a plane
@@ -2012,7 +2016,6 @@ pub(crate) fn carry_on(
     else {
         return Ok(None);
     };
-    let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
         Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again

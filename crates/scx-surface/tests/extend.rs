@@ -34,8 +34,8 @@ use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
     Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
-    extend_sides_over_by, grown_to_hold,
+    extend_by_side_margins, extend_offset_by_distance, extend_short_of_itself, extend_sides,
+    extend_sides_over, extend_sides_over_by, grown_to_hold,
 };
 
 fn frame() -> Frame {
@@ -2943,4 +2943,42 @@ fn a_box_grown_to_hold_reaches_past_every_side_or_is_none() {
     let cone = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
     let apex = -r / fmath::tan(half);
     assert!(grown_to_hold(&cone, boxed(0.1, apex, 0.3, 1.0), margin).is_none());
+}
+
+/// Row PF8667: a net of 286 degrees of a cylinder (a bore open at a plate's side), asked for a
+/// margin of 5 past each side, is continued by half of the 74 degrees it leaves open past each,
+/// and along its axis by the margin; the pin stops at a quarter. A net of 90 degrees asked for a
+/// little is continued as [`extend_by_margin`] does it.
+#[test]
+fn a_cylinder_s_net_is_not_continued_round_over_itself() {
+    use core::f64::consts::TAU;
+    let cylinder = Cylinder::new(frame(), mm(5.0), Sense::Forward).unwrap();
+    let known = Surface::Cylinder(cylinder);
+    let net = |degrees: f64| {
+        // `u` runs as a length
+        let n = cylinder.to_nurbs(&boxed(0.0, 0.0, 5.0 * TAU * degrees / 360.0, 10.0));
+        let n = Arc::new(n.unwrap());
+        (n.domain(), Surface::Nurbs(n))
+    };
+    let (fb, s) = net(286.0);
+    let (u, v) = (fb.x_interval(), fb.y_interval());
+    let (grown, to) = extend_short_of_itself(&s, fb, 5.0, &known);
+    let angle = |u: f64| cylinder.to_step(Point2::new(u, 0.0)).x;
+    let half = 0.5 * (TAU - (angle(u.max()) - angle(u.min())));
+    assert!(half > 0.5 && half < 0.7, "{half}");
+    for (side, out) in [
+        (u.min(), to.x_interval().min()),
+        (u.max(), to.x_interval().max()),
+    ] {
+        let at = |u: f64| cylinder.frame().to_local(grown.point(Point2::new(u, 5.0)));
+        let (p, q) = (at(side), at(out));
+        // under half a turn, the shorter way round
+        let past = fmath::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y).abs();
+        assert!((past - half).abs() < 1e-6, "{past} for {half}");
+    }
+    assert!(to.y_interval().min() <= v.min() - 5.0 && to.y_interval().max() >= v.max() + 5.0);
+
+    let (fb, s) = net(90.0);
+    let (_, to) = extend_short_of_itself(&s, fb, 0.5, &known);
+    assert_eq!(to, extend_by_margin(&s, fb, 0.5).1);
 }
