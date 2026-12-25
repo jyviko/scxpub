@@ -3515,9 +3515,9 @@ impl Across {
     }
 }
 
-/// Operations, at the most, in a coordinate of a line's point or of a control point of a conic
-/// written as a spline, and in a unit direction's length ([`gamma`]). A spline's own points are
-/// enclosed instead ([`hull_points`]).
+/// Operations, at the most, in a coordinate of a line's point and in a unit direction's length
+/// ([`gamma`]). A spline's points and a spoke's conic are enclosed instead ([`hull_points`],
+/// [`conic_chord`]).
 const POINT_ROUNDING: usize = 512;
 
 /// Points whose hull holds the curve of edge `g` over its interval but for the distance returned
@@ -3547,7 +3547,7 @@ fn spline_hull(n: &NurbsCurve<3>, over: Extent1d) -> Option<(Vec<Point3>, f64)> 
     let (mut points, mut err) = (Vec::new(), 0.0_f64);
     for piece in spans(Some(n), over) {
         for c in hull_points(n, &held, o, piece)? {
-            let q = Point3::new(c[0].mid(), c[1].mid(), c[2].mid());
+            let q = middle(c);
             err = err.max(off_segment(c, [q, q]));
             points.push(q);
         }
@@ -3589,49 +3589,80 @@ const CHORDS: usize = 4096;
 impl Bow {
     /// `curve` over `over` by chords it is proved to stray from by at most half of `tol`: a
     /// piece of a spline of positive weights lies in the hull of its Bernstein points, so no
-    /// farther from a chord than the farthest of them, each enclosed ([`hull_points`]). A curve that is
-    /// no spline is read as one, its points rounded ([`POINT_ROUNDING`]). `None` where it is not
-    /// proved so within [`CHORDS`] chords.
+    /// farther from a chord than the farthest of them, each enclosed ([`hull_points`]); a line or
+    /// a conic is read as it stands ([`conic_chord`]). `None` where it is not proved so within
+    /// [`CHORDS`] chords.
     fn along(curve: &Curve, over: Extent1d, tol: f64) -> Option<Self> {
-        let written;
-        let (n, over, rounded) = if let Curve::Nurbs(n) = curve {
-            (n.as_ref(), over, 0.0)
-        } else {
-            // the curve's own points, its parameter apart: only where they lie is read
-            written = curve.nurbs_over(over).ok()?;
-            (&written, written.domain(), gamma(POINT_ROUNDING))
+        let Curve::Nurbs(n) = curve else {
+            let whole = vec![[over.min(), over.max()]];
+            return Self::of_chords(whole, tol, |piece| conic_chord(curve, piece));
         };
         let o = n.points().first().map(|&[x, y, z]| Point3::new(x, y, z))?;
         let held = weighted_about(n, o);
-        let mut stack = spans(Some(n), over);
-        stack.reverse();
+        Self::of_chords(spans(Some(n.as_ref()), over), tol, |piece| {
+            let hull = hull_points(n, &held, o, piece)?;
+            let ends = [middle(*hull.first()?), middle(*hull.last()?)];
+            let off = hull.iter().map(|&c| off_segment(c, ends));
+            Some((ends, off.fold(0.0, f64::max)))
+        })
+    }
+
+    /// The chords of `pieces`, in order, each halved until `chord` reads its curve within half of
+    /// `tol` of the segment between the two points it gives. `None` where it reads none, or past
+    /// [`CHORDS`].
+    fn of_chords(
+        mut pieces: Vec<[f64; 2]>,
+        tol: f64,
+        chord: impl Fn([f64; 2]) -> Option<([Point3; 2], f64)>,
+    ) -> Option<Self> {
+        pieces.reverse();
         let (mut points, mut sag) = (Vec::new(), 0.0_f64);
-        while let Some([a, b]) = stack.pop() {
-            let piece = hull_points(n, &held, o, [a, b])?;
-            let ends = [*piece.first()?, *piece.last()?]
-                .map(|c| Point3::new(c[0].mid(), c[1].mid(), c[2].mid()));
-            let off = piece
-                .iter()
-                .map(|&c| {
-                    let far = c.map(|x| Ivl::from(x.mag()).square());
-                    let size = (far[0] + far[1] + far[2]).sqrt();
-                    (Ivl::from(off_segment(c, ends)) + Ivl::from(rounded) * size).hi
-                })
-                .fold(0.0, f64::max);
+        while let Some([a, b]) = pieces.pop() {
+            let (ends, off) = chord([a, b])?;
             if off <= 0.5 * tol {
                 sag = sag.max(off);
                 points.extend(ends);
                 continue;
             }
             let m = a.midpoint(b);
-            if !(a < m && m < b) || points.len() / 2 + stack.len() >= CHORDS {
+            if !(a < m && m < b) || points.len() / 2 + pieces.len() >= CHORDS {
                 return None;
             }
-            stack.push([m, b]);
-            stack.push([a, m]);
+            pieces.push([m, b]);
+            pieces.push([a, m]);
         }
         Some(Self { points, sag })
     }
+}
+
+/// The ends of a line's or a conic's piece over `[a, b]` and how far the piece can lie from the
+/// segment between them, at the most.
+///
+/// At the same share of the way the curve lies within `(b - a)^2 / 8` times its greatest second
+/// derivative of the chord of its own ends, and that chord within the ends' error of this one. All
+/// of it is enclosed from the curve itself: an end keeps the rounding of its separate terms however
+/// near they cancel (a circle of radius 2^40 beside the origin), which its form as a spline, rounded
+/// already, no longer shows (t2 1283Q).
+fn conic_chord(curve: &Curve, [a, b]: [f64; 2]) -> Option<([Point3; 2], f64)> {
+    let at = |t: f64| {
+        let p = curve.point_over(Ivl::from(t));
+        let held = [p.x, p.y, p.z];
+        let q = middle(held);
+        (q, off_segment(held, [q, q]))
+    };
+    let ((p, off_a), (q, off_b)) = (at(a), at(b));
+    let over = Ivl { lo: a, hi: b };
+    let bend = curve.jet_over::<Ivl, 2>(over, Approach::Above).d[1];
+    let bend = (bend.x.square() + bend.y.square() + bend.z.square()).sqrt();
+    let step = Ivl::from(b) - Ivl::from(a);
+    let sag = step.square() * bend / Ivl::from(8.0);
+    let off = (Ivl::from(off_a.max(off_b)) + sag).hi;
+    off.is_finite().then_some(([p, q], off))
+}
+
+/// The middle of a box.
+fn middle([x, y, z]: [Ivl; 3]) -> Point3 {
+    Point3::new(x.mid(), y.mid(), z.mid())
 }
 
 /// How far any point of the box `q` can lie from the segment between `ends`, at the most: from the
@@ -3639,9 +3670,8 @@ impl Bow {
 fn off_segment(q: [Ivl; 3], [a, b]: [Point3; 2]) -> f64 {
     let d = b - a;
     let len2 = d.dot(d);
-    let middle = Point3::new(q[0].mid(), q[1].mid(), q[2].mid());
     let k = if len2 > 0.0 {
-        ((middle - a).dot(d) / len2).clamp(0.0, 1.0)
+        ((middle(q) - a).dot(d) / len2).clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -6982,6 +7012,40 @@ mod tests {
         let bow = Bow::along(&curve, last, 1.0).unwrap();
         assert!(bow.points[0].distance(start) < 1e-12, "{bow:?}");
         assert!(bow.sag > 0.1 && bow.sag <= 0.5, "{bow:?}");
+    }
+
+    /// Row `PF8272` (t2 1283Q): an arc of radius 2^40 beside the origin is read by chords only to a
+    /// tolerance its terms can hold. Its end, 8192 along, lies 3.05e-5 inside the tangent at its
+    /// start; the difference of two numbers near 2^40 loses that, and the arc was read as straight.
+    #[test]
+    fn a_great_circle_s_chords_carry_the_rounding_of_its_terms() {
+        let radius = fmath::powi(2.0, 40);
+        let turn = fmath::powi(2.0, -27);
+        let centre = scx_num::frame::Frame::new(
+            Point3::new(-radius, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let radius_mm = scx_num::units::Length::from_mm(radius);
+        let arc = Curve::Circle(scx_curve::Circle::new(centre, radius_mm, Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, turn).unwrap();
+        assert!(Bow::along(&arc, over, 5e-6).is_none());
+        // the true points, no term of them near the radius
+        let on = |t: f64| {
+            let half = fmath::sin(0.5 * t);
+            Point3::new(-2.0 * radius * half * half, radius * fmath::sin(t), 0.0)
+        };
+        let bow = Bow::along(&arc, over, 1.0).expect("chords");
+        assert!(bow.sag > 3e-5, "{bow:?}");
+        for i in 0..=64 {
+            let p = on(turn * f64::from(i) / 64.0);
+            let near = bow
+                .points
+                .chunks(2)
+                .any(|c| off_segment(p.to_array().map(Ivl::from), [c[0], c[1]]) <= bow.sag + 1e-9);
+            assert!(near, "{p:?} {bow:?}");
+        }
     }
 
     /// Row `PF7662`: an arc of radius 20 in a plane that leans to all three axes is read on it in one
