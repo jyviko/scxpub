@@ -161586,6 +161586,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - The surface read serves the proof alone, with geometry promotion on or off: nothing of the result is written on it. A pair not proved goes to the intersector as two nets.
 - It is asked last, where the closed forms have no answer and the pair would be traced next.
 - Volumes, promotion off: those of the analytic bodies within the tests' 2e-3 mm3, all bodies as nets or the tool's wall alone, both operand orders, turned and 2.3 m off; both modes, the lying rod under Sample only (PF8745).
-- The joined wall keeps the short boss's rim as an edge (one face more than the analytic body), as solidcore's does: PF4787.
+- Not joined: as nets, walls that run on keep the short boss's rim as an edge (PF4787). A whole boss has one face more than its analytic body, as solidcore's wall has; half a boss has two, its flat side parted too, which solidcore joins. The lab point `boss_drawn_longer_nurbs` stays `known` for it, 12 faces for 10.
 - pin-shape: other than the pin. `tangent_curves::find_tangent_curves` finds the contact line by marching from sampled seeds (kept where the surfaces are within the tolerance; one contact within `node_reach`, the larger of 100 tolerances and
   1e-4 of the model size). scx has that pass (`general::tangent`); under Sample too this pair was refused before the row, at which step was not traced. sampled: none new. retries: none new.

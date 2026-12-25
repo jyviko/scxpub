@@ -8170,5 +8170,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: both walls are one cone, so the short boss's top bounds nothing: 9 faces.
 - solidcore (d917cbe37f, run): 9 faces, 21 edges, 14 vertices on the cones; 10, 24 and 16 on the NURBS images, with an edge across the wall and the two ends of it at the height of the short boss's top. Volumes 22707.648885 and 22707.648876.
 - What a user sees: a line around the boss that nothing in the drawing explains.
-- scx: 9 faces on the cones. On the NURBS images it builds the same solid since PF8611, 22707.6488, with the same line around the boss (PF4787): two nets are not read as one cone with geometry promotion off.
+- scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
 - Row: PF4787, for scx's own line. Evidence: the two points' pin lines.
