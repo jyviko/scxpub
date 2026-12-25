@@ -36,7 +36,10 @@
 //! below), either straight between two faces each a plane or a cylinder about a line along it, or a closed
 //! circle on a plane square to its axis whose other face turns about that axis (a rim); on
 //! each of its faces, a loop holding no asked edge whose rim edges are all concave (a boss) or
-//! all convex (a cut), its faces cut off from the rest of the body by the rim; the footprint
+//! all convex (a cut), its faces cut off from the rest of the body by the rim, or a cut that runs
+//! on through the body to other mouths, each told a hole in its face (row `PF8643`: its void goes
+//! from mouth to mouth, and each is run out); a support that is a net proved a plane or a cylinder
+//! is read as that (row `PF8157`); the footprint
 //! lies strictly inside the band ([`crate::trace::contact`] at the edge gives the contact).
 //! The band is read on its closed form, as slabs measured exactly from the footprint's curves
 //! (lines, circles, ellipses, NURBS of positive weights by their control polygons): on a

@@ -160749,3 +160749,22 @@ the face's chart where the pcurve is the curve's chart image, which is right onl
 - Tests: scx-boolean `an_edge_given_another_wall_states_how_far_it_stands_off_it` (both orders, two depths, two ends, read from the rod's axis and radius, the length and the certificate each) and
   `a_certificate_is_not_kept_for_another_wall` (each kind of record); scx-brep
   `a_record_of_another_wall_is_not_the_chart_images_gap`.
+### PF8643, PF8157 and PF8644 as built (12-25)
+
+**A hole through the part in the strip a round takes (PF8643).** `keep_features.rs` kept a cut in a convex round's band only where its rim cut its faces off from the rest of the body, so a blind hole
+was opened into the round and a hole through the part was refused `Consumed`: a 40 x 20 x 10 block, a hole r 3 through it at (20, 14.5), the top edge at y = 20 rounded 8.6 to 10. The pin sections the
+round's sheet by the cut's walls and asks nothing of their far end (`keep_features_in_bands`). Now a cut that runs through goes with all its faces from mouth to mouth (`to_other_mouths`, which PF7986
+wrote for concave rounds), and its void, each mouth run out of the material, is taken from the round, as a blind one's is. A cut whose other mouths are not told, or that has an asked edge, still takes
+the blend as it is, and its refusal is unchanged; a concave round still goes by such a cut's walls alone.
+
+**On nets (PF8157).** The supports of the picked edge are read once as the plane or cylinder their net is proved to be (`flat::read_as`, a thousandth of the zone), where a face of the edge has a loop.
+Rims are not read so: the edge itself must be a circle, and a net's is a spline.
+
+**Rounds wider than a small chamfer at their corner (PF8644).** A 20 mm box, one upright edge chamfered 0.2, the five edges at its top corner rounded 0.21 to 0.34: refused `Unrolled`. The front
+round's rail, read on past its end, passes the chamfer and leaves the top across the right edge. The ball at the corner ends the round on its section through the ball's centre, short of there, and the
+pin builds that corner (`ConvexNByN`, `classify_ball`) without reading an overflow. `swept_short` drops such leaves for swept turns and mitres; it now does so for a ball corner of equal rounds along
+lines between planes (`corner::past_ball`: the leave lies past the plane through the ball's centre square to the edge, by its bound and the approximation tolerance).
+
+- Truth: PF8643 by an integral over the hole's disc, 7017.32467 at r 9.2 (the pin 7017.324665); PF8644 by an integral over the height, 7998.754775696602 at r 0.3 (the pin 7998.754775696601).
+- sampled: none. retries: none. slow-downs: a net support beside a loop is recognized once for each picked edge; not measured.
+- Tests: scx-blend `consumed::a_hole_through_the_block_in_the_strip_a_round_takes_opens`, `keep_features::a_feature_in_the_band_is_kept_on_the_nets_of_the_block`, `cut_corner_rounds`.

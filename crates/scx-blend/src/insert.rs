@@ -10557,8 +10557,8 @@ fn flattened(
     }
 }
 
-/// Rows `PF2594` and `PF3422`: `plan` without the leaves read on a run's reach past a join
-/// whose turn ends the rails short of them. The plan reads each run past its joins (as far as
+/// Rows `PF2594`, `PF3422` and `PF8644`: `plan` without the leaves read on a run's reach past a
+/// join whose corner ends the rails short of them. The plan reads each run past its joins (as far as
 /// a mitre reaches, or on to where the rail leaves its face), and a rail's crossing out of
 /// its face there is no crossing of the turn's. The pin finds its overflows on the rails its
 /// corners trimmed, so it never reads such a leave.
@@ -10572,6 +10572,9 @@ fn flattened(
 ///   solved from the edges' ends at the vertex, as the mitre's own crossing is found from the
 ///   vertex): a leave of that rail wholly past the crossing, and past the far end of the
 ///   other round's edge too, is dropped ([`past_mitre`]).
+/// - A ball corner (row `PF8644`) ends each round on its section through the ball's centre: a
+///   leave past that section is dropped ([`corner::past_ball`]). A box's front round wider than
+///   the small chamfer at its corner runs on, past the chamfer, off the top across the right edge.
 ///
 /// A leave at or before the vertex section ([`past_the_section`]), or one the turn may reach,
 /// stays, and the corner is planned with it as before. The route is read only where a leave
@@ -10619,6 +10622,10 @@ fn swept_short(
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
                 past_mitre(body, &plan, c, r, &leave, budget)?
+            }
+            CornerRoute::Built(CornerEvent::Ball) => {
+                let at = (r.sole(), &leave);
+                corner::past_ball(body, &plan, asks, c, at, budget, stop)?
             }
             _ => false,
         };
