@@ -161572,6 +161572,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **The clearance** (`walls_apart_cut`) reads a cut arc's wall by the parameter it is ruled in: a circle's arc by its rational pieces, an ellipse arc by the quarter-arc parameter of its
   drafted net, broken at the ellipse's axes wherever the arc starts (PF8349). By the angle it looked for the wall of the test's lens beside where it is built. The wall's run
   (`EllipseRun`: its sense and ends) is chosen once from the segment as given; a descending wall is drafted over it reversed, and the clearance is given it in the cut.
+  Each quarter's controls are enclosures about the ellipse's centre, which only the point adds: rounded with it, they missed the tangent at an axis by 7.2e-14 1 m out.
 - Left undecided, though it can be built: the quarter of an ellipse of semi-axes 5 and 3 between its two axes, leaning in 0.1 over 2 (at 0.01 it builds; a circle's quarter and a cubic do at both). By
   hand: a line at a corner of two lines is held only to a distance of twice the farthest travel, 0.566, and the arc is 0.54 from it where the corner's cell, found by halving, ends.
 - Volumes, A alone leaning in: scx 4323.8634803, solidcore 4323.8635120, the constant lean by an integral of the offset ellipses 4323.9114323. The 0.048 mm3 is the ruled walls'.

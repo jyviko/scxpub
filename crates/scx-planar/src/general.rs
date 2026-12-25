@@ -85,11 +85,19 @@ pub(crate) enum Param {
     /// the ellipse's quarters between its axes, wherever the arc starts and ends: rational
     /// quadratics, `C1` where they join.
     Quarters {
-        c: Point2,
-        ax: Vec2,
-        bx: Vec2,
+        c: IP,
+        ax: IP,
+        bx: IP,
         from: Iv,
         len: Iv,
+    },
+    /// One quarter of [`Self::Quarters`], from the ellipse's axis end `c + a` to `c + b`: the
+    /// rational quadratic of controls `a`, `a + b`, `b` and weights `1, cos(pi/4), 1`, all taken
+    /// about the centre, which only the point adds.
+    Quarter {
+        c: IP,
+        a: IP,
+        b: IP,
     },
 }
 
@@ -112,6 +120,45 @@ fn bernstein_terms(
         );
     }
     out
+}
+
+/// [`bernstein_terms`] of a [`Param::Quarter`]: its controls from the first of them, `a`.
+fn quarter_terms(a: IP, b: IP) -> [(IP, Iv); MAX_BEZIER_CTRL] {
+    let (zero, one) = (Iv::exact(0.0), Iv::exact(1.0));
+    let mut out = [(IP { x: zero, y: zero }, one); MAX_BEZIER_CTRL];
+    out[1] = (b, Iv::exact(0.5).sqrt());
+    out[2] = (b.sub(a), one);
+    out
+}
+
+/// `dP/ds` at `s` of the rational Bézier of degree `n` with these weighted controls.
+fn rational_deriv(n: usize, s: Iv, terms: &[(IP, Iv); MAX_BEZIER_CTRL]) -> IP {
+    // P = N / D: P' = (N' - P D') / D, with N' and D' the degree n - 1 forms of
+    // the differences of `w_i p_i` and of `w_i`, times n
+    let (num, den) = bernstein(n, s, terms);
+    let one = Iv::exact(1.0);
+    let zero = Iv::exact(0.0);
+    let point = num.scale(one.div(den));
+    let mut diffs = [(point, one); MAX_BEZIER_CTRL];
+    let mut wd = [(point, one); MAX_BEZIER_CTRL];
+    for (k, pair) in terms.windows(2).enumerate().take(n) {
+        if let ([(a, wa), (b, wb)], Some(d), Some(e)) = (pair, diffs.get_mut(k), wd.get_mut(k)) {
+            *d = (b.scale(*wb).sub(a.scale(*wa)), one);
+            *e = (
+                IP {
+                    x: *wb - *wa,
+                    y: zero,
+                },
+                one,
+            );
+        }
+    }
+    let m = n.saturating_sub(1);
+    let (dn, _) = bernstein(m, s, &diffs);
+    let (dd, _) = bernstein(m, s, &wd);
+    #[allow(clippy::cast_precision_loss)]
+    let k = Iv::exact(n as f64);
+    dn.sub(point.scale(dd.x)).scale(k.div(den))
 }
 
 /// `sum c_i B^n_i(s)` for the Bernstein basis of degree `n` at the enclosure `s`, `c` scalar
@@ -390,11 +437,15 @@ impl Param {
         if !(len.0.lo > 0.0 && len.0.hi < 5.0) {
             return None;
         }
-        let g = run.sense.sign() * ratio;
+        let axis = |x: f64, y: f64| IP {
+            x: Iv::exact(x),
+            y: Iv::exact(y),
+        };
+        let ax = axis(major.x, major.y);
         Some(Self::Quarters {
-            c: centre,
-            ax: major,
-            bx: Vec2::new(-g * major.y, g * major.x),
+            c: IP::exact(centre),
+            ax,
+            bx: ax.perp().scale(Iv::exact(run.sense.sign() * ratio)),
             from,
             len,
         })
@@ -420,7 +471,7 @@ impl Param {
     }
 
     /// For [`Self::Quarters`], [`Self::pieces_over`]: quarter `k` over `[k, k + 1]` of
-    /// `from + s len`, its controls the ellipse's two points on the axes and their tangents' meet.
+    /// `from + s len`, as a [`Self::Quarter`].
     fn quarters_over(&self, s: Iv) -> Vec<(Self, Iv)> {
         let Self::Quarters {
             c,
@@ -437,24 +488,16 @@ impl Param {
         let on_axis = |k: i64| match k.rem_euclid(4) {
             0 => ax,
             1 => bx,
-            2 => -ax,
-            _ => -bx,
+            2 => ax.neg(),
+            _ => bx.neg(),
         };
         let (mut k, mut out) = (along.0.lo.floor(), Vec::with_capacity(2));
         while k <= along.0.hi {
             #[allow(clippy::cast_possible_truncation, reason = "within a few turns of 0")]
             let (a, b) = (on_axis(k as i64), on_axis(k as i64 + 1));
-            let mut p = [c + a; MAX_BEZIER_CTRL];
-            for (slot, q) in p.iter_mut().zip([c + a, c + a + b, c + b]) {
-                *slot = q;
-            }
             let local = along - Iv::exact(k);
             out.push((
-                Self::Bernstein {
-                    n: 2,
-                    p,
-                    mid: core::f64::consts::FRAC_1_SQRT_2,
-                },
+                Self::Quarter { c, a, b },
                 Iv(Ivl::new(
                     local.0.lo.max(zero.0.lo),
                     local.0.hi.min(one.0.hi),
@@ -466,8 +509,8 @@ impl Param {
     }
 
     /// For [`Self::Pieces`] and [`Self::Quarters`], each piece `s` meets, as a
-    /// [`Self::Bernstein`], with the enclosure of its own parameter there (`n s - k` for the
-    /// first; met with `[0, 1]`); empty otherwise.
+    /// [`Self::Bernstein`] or a [`Self::Quarter`], with the enclosure of its own parameter there
+    /// (`n s - k` for the first; met with `[0, 1]`); empty otherwise.
     fn pieces_over(&self, s: Iv) -> Vec<(Self, Iv)> {
         if matches!(self, Self::Quarters { .. }) {
             return self.quarters_over(s);
@@ -550,6 +593,10 @@ impl Param {
                 let (num, den) = bernstein(n, s, &terms);
                 IP::exact(p[0]).add(num.scale(Iv::exact(1.0).div(den)))
             }
+            Self::Quarter { c, a, b } => {
+                let (num, den) = bernstein(2, s, &quarter_terms(a, b));
+                c.add(a.add(num.scale(Iv::exact(1.0).div(den))))
+            }
         }
     }
 
@@ -577,37 +624,8 @@ impl Param {
                     .add(d[2].scale(s * s))
                     .scale(Iv::exact(3.0))
             }
-            Self::Bernstein { n, p, mid } => {
-                // P = N / D: P' = (N' - P D') / D, with N' and D' the degree n - 1 forms of
-                // the differences of `w_i p_i` and of `w_i`, times n
-                let terms = bernstein_terms(n, &p, mid);
-                let (num, den) = bernstein(n, s, &terms);
-                let one = Iv::exact(1.0);
-                let zero = Iv::exact(0.0);
-                let point = num.scale(one.div(den));
-                let mut diffs = [(point, one); MAX_BEZIER_CTRL];
-                let mut wd = [(point, one); MAX_BEZIER_CTRL];
-                for (k, pair) in terms.windows(2).enumerate().take(n) {
-                    if let ([(a, wa), (b, wb)], Some(d), Some(e)) =
-                        (pair, diffs.get_mut(k), wd.get_mut(k))
-                    {
-                        *d = (b.scale(*wb).sub(a.scale(*wa)), one);
-                        *e = (
-                            IP {
-                                x: *wb - *wa,
-                                y: zero,
-                            },
-                            one,
-                        );
-                    }
-                }
-                let m = n.saturating_sub(1);
-                let (dn, _) = bernstein(m, s, &diffs);
-                let (dd, _) = bernstein(m, s, &wd);
-                #[allow(clippy::cast_precision_loss)]
-                let k = Iv::exact(n as f64);
-                dn.sub(point.scale(dd.x)).scale(k.div(den))
-            }
+            Self::Bernstein { n, p, mid } => rational_deriv(n, s, &bernstein_terms(n, &p, mid)),
+            Self::Quarter { a, b, .. } => rational_deriv(2, s, &quarter_terms(a, b)),
         }
     }
 
@@ -660,6 +678,7 @@ impl Param {
                 let terms = bernstein_terms(n, &p, mid);
                 out = rational_derivs(n, s, &terms);
             }
+            Self::Quarter { a, b, .. } => out = rational_derivs(2, s, &quarter_terms(a, b)),
         }
         out
     }
@@ -2344,7 +2363,7 @@ fn tangent_cone(par: &Param, s0: f64, s1: f64, out: &mut Vec<(f64, f64)>) {
                 tangent_cone(&piece, local.0.lo, local.0.hi, out);
             }
         }
-        Param::Bernstein { n: 2, .. } => {
+        Param::Bernstein { n: 2, .. } | Param::Quarter { .. } => {
             // a conic arc in its triangle turns one way, less than a half turn: the cone of
             // its end tangents holds every tangent between
             out.push(mid(par.deriv(Iv::exact(s0))));
@@ -2588,6 +2607,69 @@ mod tests {
                         assert!(iv.0.hi - iv.0.lo <= 1e-11, "{ends:?} {s} {g}: wide");
                     }
                 }
+            }
+        }
+    }
+
+    /// Where a run crosses the ellipse's axes its tangent is `sqrt(2)` times the next semi-axis
+    /// for each quarter of the parameter: the enclosure there holds it, with no slack, wherever
+    /// the ellipse stands and whichever way the run goes, and is as narrow far out as at the
+    /// origin. With the centre added into rounded controls the first case missed by 7.2e-14.
+    #[test]
+    fn an_ellipse_runs_tangent_on_its_axes_is_enclosed_wherever_it_stands() {
+        for (semi, ratio, quarters) in [(0.05, 0.62, 1.0), (5.0, 0.6, 1.0), (0.05, 0.62, 3.0)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let run = EllipseRun {
+                    sense,
+                    ends: [0.0, quarters * FRAC_PI_2],
+                };
+                let mut widths = Vec::new();
+                for centre in [
+                    Point2::ORIGIN,
+                    Point2::new(0.0, 1025.0),
+                    Point2::new(-1025.0, 0.3),
+                    Point2::new(1e5 + 0.1, -3e4),
+                ] {
+                    let g = sense.sign();
+                    let at = |t: f64| {
+                        centre + Vec2::new(semi * fmath::cos(t), g * semi * ratio * fmath::sin(t))
+                    };
+                    let major = Vec2::new(semi, 0.0);
+                    let seg = Segment::ellipse(centre, major, ratio, run.ends.map(at), sense);
+                    let par = Param::quarters_of(&seg, &run).unwrap();
+                    // the semi-axes the run meets in turn, enclosed: the product `ratio semi`
+                    // is not a double, nor is the root of two
+                    let minor = Iv::exact(g * ratio) * Iv::exact(semi);
+                    let (o, a) = (Iv::exact(0.0), Iv::exact(semi));
+                    let rate = Iv::exact(2.0).sqrt() * Iv::exact(quarters);
+                    let next = [(o, minor), (-a, o), (o, -minor), (a, o)];
+                    let mut k = 0.0;
+                    for (x, y) in next {
+                        if k > quarters {
+                            break;
+                        }
+                        // the run's part at the axis, a double beside it where a third is not one
+                        let s = k / quarters;
+                        let got =
+                            par.deriv(Iv(Ivl::new(s.next_down().max(0.0), s.next_up().min(1.0))));
+                        for (iv, want) in [(got.x, x * rate), (got.y, y * rate)] {
+                            assert!(
+                                iv.0.lo <= want.0.lo && want.0.hi <= iv.0.hi,
+                                "{centre:?} {sense:?} {k}: {iv:?} {want:?}"
+                            );
+                            widths.push((centre == Point2::ORIGIN, iv.0.hi - iv.0.lo));
+                        }
+                        k += 1.0;
+                    }
+                }
+                let widest = |origin: bool| {
+                    (widths.iter().filter(|w| w.0 == origin)).fold(0.0, |m: f64, w| m.max(w.1))
+                };
+                assert_eq!(widest(true), widest(false));
+                assert!(
+                    widest(true) <= 1e-13 * semi * quarters * quarters,
+                    "{widths:?}"
+                );
             }
         }
     }
