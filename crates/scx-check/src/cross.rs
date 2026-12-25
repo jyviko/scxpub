@@ -2585,14 +2585,23 @@ fn near_over(surface: &Surface, uv: Extent2d, p: Point3, reach: f64, zone: f64) 
     }
 }
 
-/// `uv` cut to one period in each direction of `surface` that has one: over more of it the surface
-/// only takes the same points again. A face whose trims wind on, a cylinder's under a coil joined to
-/// it, has a box of two turns and more (row `PF8806`). [`near_over`] measures a cell by two chords
-/// through its middle. Over one turn both its ends are one point and the middle is the one across from
-/// it, so the chords are two diameters. Over two turns the middle is that point too: no width is read,
-/// and the cell was cut thinner along the axis without end. A cell of one turn or less, and every part
-/// of it, has its middle off its ends. The end is rounded up, so the period is held whole.
+/// `uv` cut to one period in each direction of a cylinder, a cone, a sphere or a torus that has one:
+/// over more of it the surface only takes the same points again. A face whose trims wind on, a
+/// cylinder's under a coil joined to it, has a box of two turns and more (row `PF8806`). [`near_over`]
+/// measures a cell by two chords through its middle. Over one turn of a circle both its ends are one
+/// point and the middle is the one across from it, so the chords are two diameters. Over two turns the
+/// middle is that point too: no width is read, and the cell was cut thinner along the axis without end.
+/// A cell of one turn or less, and every part of it, has its middle off its ends. That holds for
+/// circular sections only: another closed section may pass its start again within its period.
+///
+/// Any other surface keeps its whole box: that it states a period does not alone say that each of its
+/// evaluators wraps by it. A net given one does; the spline profile of a procedural `DraftWall` runs
+/// its last span on past the knots, to points that are not those a period back (row `PF8949`).
 fn one_period(surface: &Surface, uv: Extent2d) -> Option<Extent2d> {
+    match surface {
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {}
+        _ => return Some(uv),
+    }
     let end = |d: ParamDomain, lo: f64, hi: f64| {
         d.period().map_or(hi, |p| {
             let slack = 4.0 * f64::EPSILON * (lo.abs() + p);

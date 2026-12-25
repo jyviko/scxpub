@@ -161587,9 +161587,11 @@ length read by two chords through the cell's middle. Over two turns the ends and
 so it read no length round the axis and cut the cell thinner along the axis without end; the box of a whole
 turn, on axes turned from the world's, held the vertex 3 mm off the wall, so no cell was told apart.
 
-The search now reads at most one period in each direction that has one: the surface takes the same points
-over the rest. Over one turn both ends are one point and the middle is the one across from it, so the chords
-read two diameters, and no part of a turn has its middle on its ends.
+On a cylinder, a cone, a sphere and a torus the search now reads at most one period in each direction that
+has one: the surface takes the same points over the rest. Over one turn of a circle both ends are one point
+and the middle is the one across from it, so the chords read two diameters, and no part of a turn has its
+middle on its ends. Nets and procedural surfaces are searched as before: a closed spline `DraftWall` states
+a period, but its points past the knots run on along the last span and are not those a period back (PF8949).
 
 `tube`'s `cell_halves` and `parted`'s cells are measured by the same chords. Both stop at 2048 and 4096
 pairs of cells, so a box of two turns costs them their proof there, not their end, and the pair is asked as
