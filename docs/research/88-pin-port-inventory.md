@@ -164578,6 +164578,11 @@ A post cut across by a cylinder, both cut edges chamfered (the case lab's `post_
 - **The pin** builds 4055.154258 at 3 (seam 213) and 4033.831971 at 2.76 with slots (seam 68.87), 25.6 and 21.0 under the truth
   (docs/12 `equal-chamfer-distance-held-at-one-station`). solidcore 0.68 refuses the slotted wall
   (seam 220.87) from 2.
+- **With PF7705 step 2** (found when the two were joined) the slotted wall's chamfer at 2.76, seam 68.87, is still two faces at the
+  seam under Sample, 19 faces on the analytic post and on its NURBS twin. Neither body lost a face, both are right (4054.805133 for
+  4054.805118), and the seam parted this chamfer before the two were joined as well. What changed is that the analytic post's two pieces
+  share one net, so the lab counts them as one patch (18, the twin 19); Prove joins them, 18 faces. Row PF9123: Sample's net turns by a few
+  1e-5 rad at the seam where the true chamfer is smooth, and on the twin the trace joined over the seam is not made.
 ## PF7913 as built (12-24): the end wall straight across a curved side, rounded beside the side's round
 
 - The case: a plate whose cubic side starts at the end wall's own corner, the side's top edge rounded by 2, then the end's top edge
