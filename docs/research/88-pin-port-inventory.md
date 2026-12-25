@@ -161606,3 +161606,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Refused by its shape.** The bar on a leg with the face in the plane of its underside: the bar's ends and the face share an
   edge and no more, four faces at one edge.
 - **Open.** Offset Face refuses the pin beside a round (PF8810).
+
+## PF8500, first slice as built (12-25): the direct move's raise past a round top is refused
+
+- **What was wrong.** `direct::move_faces` raised a plate past a round boss with the boss's gap still in
+  the swept footprint: a pit was left over the boss, 71434.5133 for 72000, clean and unsaid. So for bored,
+  cross-bored and stepped bosses, for two bosses, and for a flat boss beside a sloping one: 11 of the 90
+  moves asked by hand. Offset Face and `scx_local::move_faces` gave no wrong body on those 90.
+- **Now.** `shoulder.rs`, `advance_over`: where a side of the tool round a boss still stands in the
+  result, the move is refused, `PassesEnd`, as the cut already was. A side on the wall of a hole that goes
+  down from the face is no pit: the hole deepens. The two are told apart by the walls' surfaces, and a
+  side that is on neither, or on both, is refused. Where the boss's walls stand all
+  round up to the new plane or over it, nothing is passed, whatever its top is (flat, sloping, chamfered,
+  pointed): a slot the plate stops in or over stays a void. That is read from a closed
+  chain of edges that one face shares with the walls, in one plane that is not upright.
+- **Open.** The cure: round tops and floors go along as planar ones do, and a pin on a passed floor
+  stays standing.

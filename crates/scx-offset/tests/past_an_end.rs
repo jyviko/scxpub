@@ -522,3 +522,201 @@ pub(crate) fn direct_only(b: &Brep, z: f64, by: f64, volume: f64) {
         });
     }
 }
+
+fn frame(at: [f64; 3], z: Vec3, x: Vec3) -> Frame {
+    Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap()
+}
+
+/// An upright rod with its foot's centre at `at`.
+fn rod(at: [f64; 3], r: f64, h: f64) -> Brep {
+    let at = frame(at, Vec3::Z, Vec3::X);
+    run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&at, mm(r), mm(h), cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// The direct move of the plate's top up by `by`, in both modes: the volume, or refused as passing an end.
+fn raised(b: &Brep, by: f64, volume: Option<f64>) {
+    let f = top(b, 20.);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        run(proofs, |cx| {
+            let made = direct::move_faces(b, &[f], Motion::Offset(mm(by)), cx);
+            let what = format!("{by} {proofs:?}");
+            if let Some(volume) = volume {
+                return holds(&made.unwrap().body, volume, &what, cx);
+            }
+            let made = made.map(|m| m.body.faces().len());
+            let Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                MoveRefusal::PassesEnd { faces },
+            )))) = &made
+            else {
+                panic!("{what}: {made:?}")
+            };
+            assert_eq!(faces, &[f], "{what}");
+        });
+    }
+}
+
+/// A plate raised past a round boss by the direct move left a pit over the boss and said nothing
+/// (row PF8500). Until the boss's top goes along, it is refused by name. Short of the top the plate rises.
+#[test]
+fn a_plate_raised_past_a_round_boss_is_refused_not_pitted() {
+    let col = 25. * PI;
+    let boss = rod([20., 20., 20.], 5., 20.);
+    let one = with(&plate(), core::slice::from_ref(&boss));
+    raised(&one, 15., Some(56000. + 5. * col));
+    raised(&one, 20., Some(64000.));
+    raised(&one, 25., None);
+
+    // The one boss lower than the other, whole and bored from their tops down to 30.
+    let pair = [rod([10., 20., 20.], 4., 20.), rod([30., 20., 20.], 4., 30.)];
+    let bores = [rod([10., 20., 30.], 1., 40.), rod([30., 20., 30.], 1., 40.)];
+    let two = with(&plate(), &pair);
+    raised(&two, 15., Some(56000. + 320. * PI));
+    for b in [&two, &less(&two, &bores)] {
+        raised(b, 25., None);
+        raised(b, 35., None);
+    }
+    let bored = less(&one, &[rod([20., 20., 30.], 1., 40.)]);
+    raised(&bored, 15., Some(56000. + 5. * col - 10. * PI));
+    raised(&bored, 25., None);
+
+    // Bored across at 30.
+    let across = frame([20., -5., 30.], Vec3::Y, Vec3::X);
+    let bar = run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&across, mm(1.5), mm(60.), cx)
+    });
+    raised(&less(&one, &[bar.unwrap().body]), 25., None);
+
+    // A slot through it at 25 to 30: the plate stops in the slot, stops over it, and passes the top.
+    let slot = block([10., 18., 25.], [30., 22., 30.]);
+    let half = 2. * 21_f64.sqrt() + 25. * scx_num::fmath::asin(0.4);
+    let slotted = less(&one, &[slot]);
+    raised(&slotted, 7., Some(1600. * 27. + 13. * col - 10. * half));
+    raised(&slotted, 15., Some(1600. * 35. + 5. * col - 10. * half));
+    raised(&slotted, 25., None);
+
+    // A thin top on a thick foot, past the foot alone and past both.
+    let steps = [rod([20., 20., 20.], 5., 10.), rod([20., 20., 30.], 2., 10.)];
+    let stepped = with(&plate(), &steps);
+    raised(&stepped, 15., None);
+    raised(&stepped, 25., None);
+}
+
+/// A boss cut to a slope beside a flat one: the plate passes the flat top alone, then both.
+#[test]
+fn a_plate_raised_past_a_flat_boss_beside_a_sloping_one_is_refused() {
+    let up = Vec3::new(-0.8, 0., 1.) / 1.64_f64.sqrt();
+    let on = Frame::new(Point3::new(28., 20., 30.), up, Vec3::Y).unwrap();
+    let corner = on.origin() - on.x().as_vec() * 20. - on.y().as_vec() * 20.;
+    let at = Frame::new(corner, up, Vec3::Y).unwrap();
+    let off = run(Proofs::Prove, |cx| scx_make::block(&at, [mm(40.); 3], cx));
+    let slope = less(&rod([28., 20., 20.], 5., 30.), &[off.unwrap().body]);
+    let b = with(&plate(), &[slope, rod([10., 20., 20.], 5., 10.)]);
+    raised(&b, 3., Some(36800. + 14. * 25. * PI));
+    raised(&b, 12., None);
+    raised(&b, 25., None);
+}
+
+/// A plate that stops below the top of a round boss with a window in its wall passes nothing, whatever
+/// the top is: the window stays open, with the plate in it or over it. Past the walls' lowest top it is
+/// refused. A plate on past a shelf keeps its own footprint, 40 x 40 less the shelf's 8 x 40.
+#[test]
+fn a_plate_stops_in_or_over_a_window_in_a_round_boss() {
+    let col = 25. * PI;
+    // The disc of radius `r` within 2 of its middle line.
+    let strip = |r: f64| 4. * (r * r - 4.).sqrt() + 2. * r * r * scx_num::fmath::asin(2. / r);
+    let slot = |x: f64, lo: f64, hi: f64| block([x - 10., 18., lo], [x + 10., 22., hi]);
+    let cone = |z: f64, r: [f64; 2], h: f64| {
+        let at = frame([20., 20., z], Vec3::Z, Vec3::X);
+        run(Proofs::Prove, |cx| {
+            scx_make::cone(&at, r.map(mm), mm(h), cx)
+        })
+        .unwrap()
+        .body
+    };
+    let shelf = block([32., 0., 20.], [40., 40., 26.]);
+    let on = |z: f64| 1280. * z + 320. * 26.;
+
+    let tip = 98. * PI / 3.;
+    let bosses = [rod([20., 20., 20.], 5., 16.), cone(36., [5., 3.], 2.)];
+    let chamfered = less(&with(&plate(), &bosses), &[slot(20., 25., 30.)]);
+    let open = 5. * strip(5.);
+    raised(&chamfered, 7., Some(1600. * 27. + 9. * col + tip - open));
+    raised(&chamfered, 15., Some(1600. * 35. + col + tip - open));
+    raised(&chamfered, 25., None);
+
+    // The top is 26 at its lowest and 30 in the middle.
+    let up = Vec3::new(-0.8, 0., 1.) / 1.64_f64.sqrt();
+    let mid = Frame::new(Point3::new(28., 20., 30.), up, Vec3::Y).unwrap();
+    let corner = mid.origin() - mid.x().as_vec() * 20. - mid.y().as_vec() * 20.;
+    let at = Frame::new(corner, up, Vec3::Y).unwrap();
+    let off = run(Proofs::Prove, |cx| scx_make::block(&at, [mm(40.); 3], cx));
+    let slope = less(&rod([28., 20., 20.], 5., 30.), &[off.unwrap().body]);
+    let sloping = less(&with(&plate(), &[slope]), &[slot(28., 21., 24.)]);
+    let open = 3. * strip(5.);
+    raised(&sloping, 2., Some(1600. * 22. + 8. * col - open));
+    raised(&sloping, 5., Some(1600. * 25. + 5. * col - open));
+    raised(&sloping, 8., None);
+
+    // A bore of 1.5 across: the integral of its strip's chords over the bore's height.
+    let across = frame([20., -5., 30.], Vec3::Y, Vec3::X);
+    let bar = run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&across, mm(1.5), mm(60.), cx)
+    });
+    let bar = bar.unwrap().body;
+    let open = 69.881_410_959;
+    let bored = less(
+        &with(&plate(), &[rod([20., 20., 20.], 5., 20.), shelf.clone()]),
+        &[bar],
+    );
+    raised(&bored, 8., Some(on(28.) + 12. * col - open));
+    raised(&bored, 15., Some(on(35.) + 5. * col - open));
+    raised(&bored, 25., None);
+
+    let bosses = [
+        rod([20., 20., 20.], 4., 10.),
+        cone(30., [4., 0.], 4.),
+        shelf,
+    ];
+    let pointed = with(&plate(), &bosses);
+    let over = 64. * PI / 3.;
+    raised(&pointed, 8., Some(on(28.) + 32. * PI + over));
+    let slotted = less(&pointed, &[slot(20., 22., 25.)]);
+    let open = 3. * strip(4.);
+    // At 24 the shelf still stands 2 over the plate.
+    raised(
+        &slotted,
+        4.,
+        Some(1600. * 24. + 320. * 2. + 96. * PI + over - open),
+    );
+    raised(&slotted, 8., Some(on(28.) + 32. * PI + over - open));
+
+    let steps = [rod([20., 20., 20.], 5., 10.), rod([20., 20., 30.], 2., 10.)];
+    let stepped = less(&with(&plate(), &steps), &[slot(20., 23., 26.)]);
+    let open = 3. * strip(5.);
+    raised(&stepped, 5., Some(1600. * 25. + 5. * col + 40. * PI - open));
+    raised(&stepped, 8., Some(1600. * 28. + 2. * col + 40. * PI - open));
+    raised(&stepped, 15., None);
+}
+
+/// The refusal is of a boss's pit alone: a round hole in the plate deepens as the plate is raised past
+/// a shelf at its side.
+#[test]
+fn a_round_hole_deepens_as_its_plate_passes_a_shelf() {
+    let shelf = block([30., 0., 20.], [40., 40., 30.]);
+    let hole = rod([15., 20., 10.], 3., 60.);
+    let b = less(&with(&plate(), &[shelf]), &[hole]);
+    raised(
+        &b,
+        5.,
+        Some(30. * 40. * 25. + 10. * 40. * 30. - 9. * PI * 15.),
+    );
+    raised(
+        &b,
+        15.,
+        Some(30. * 40. * 35. + 10. * 40. * 30. - 9. * PI * 25.),
+    );
+}

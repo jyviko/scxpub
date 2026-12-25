@@ -19,7 +19,8 @@ use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::{budget::Budget, extent3d::Extent3d, units::Length, vector3d::Point3};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_num::{budget::Budget, extent3d::Extent3d, units::Length};
 use scx_planar::{CurveRegion, Region};
 
 pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
@@ -430,8 +431,152 @@ pub(super) fn passes_end(id: FaceId) -> OffsetError {
     OffsetError::Local(scx_local::LocalRefusal::Move(refused).into())
 }
 
+/// How far along `out` from `p` the edge at `u` lies at least and at most; `None` for a curve not read.
+/// A conic is taken all round, so an arc's range can be wider than it is.
+fn heights(u: Use<'_>, p: Point3, out: Vec3) -> Option<[f64; 2]> {
+    let at = |q: Point3| (q - p).dot(out);
+    let round = |f: &Frame, x: Length, y: Length| {
+        let (x, y) = (
+            x.mm() * f.x().as_vec().dot(out),
+            y.mm() * f.y().as_vec().dot(out),
+        );
+        let (mid, reach) = (at(f.origin()), (x * x + y * y).sqrt());
+        [mid - reach, mid + reach]
+    };
+    match u.edge().shape() {
+        EdgeShape::Curve { curve, .. } => match curve {
+            Curve::Line(_) => {
+                let (a, b) = (at(u.start().point()), at(u.end().point()));
+                Some([a.min(b), a.max(b)])
+            }
+            Curve::Circle(c) => Some(round(c.frame(), c.radius(), c.radius())),
+            Curve::Ellipse(c) => Some(round(c.frame(), c.semi_x(), c.semi_y())),
+            _ => None,
+        },
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// `uses` in the chains they join up to at their vertices, each chain that closes and crosses itself
+/// nowhere.
+fn rings(uses: Vec<Use<'_>>) -> Vec<Vec<Use<'_>>> {
+    let ends = |u: &Use<'_>| [u.start().id(), u.end().id()];
+    let mut chains: Vec<Vec<Use<'_>>> = Vec::new();
+    for u in uses {
+        let meets = |c: &Vec<Use<'_>>| {
+            c.iter()
+                .any(|v| ends(v).iter().any(|e| ends(&u).contains(e)))
+        };
+        let (joined, apart): (Vec<_>, Vec<_>) = chains.into_iter().partition(meets);
+        chains = apart;
+        chains.push(joined.into_iter().flatten().chain([u]).collect());
+    }
+    chains.retain(|c| {
+        let all: Vec<_> = c.iter().flat_map(ends).collect();
+        all.iter()
+            .all(|e| all.iter().filter(|o| *o == e).count() == 2)
+    });
+    chains
+}
+
+/// Whether the inner loop `gap` of an end is the foot of a boss the end does not pass by going `rise`
+/// along `out`: another face shares with the walls that stand on `gap` a closed chain of edges
+/// ([`rings`]), at that height or over it, in one plane that is not upright. The walls are square to the
+/// end, so such a chain is over every point of `gap` once, and the walls reach up to it all round,
+/// whatever is on top. What is open in them below it is a window, and stays so where the end comes to
+/// it (D129).
+fn over_all(gap: Loop<'_>, b: &Brep, out: Vec3, rise: f64) -> bool {
+    let end = gap.face().id();
+    let walls: BTreeSet<FaceId> = gap
+        .uses()
+        .flat_map(|u| u.edge().fins())
+        .map(|f| f.face)
+        .filter(|&f| f != end)
+        .collect();
+    let Some(p) = gap.uses().next().map(|u| u.start().point()) else {
+        return false;
+    };
+    let zone = b.resolution().zone().mm();
+    let round = |ring: &[Use<'_>], leans: bool| {
+        let spans: Option<Vec<_>> = ring.iter().map(|&u| heights(u, p, out)).collect();
+        spans.is_some_and(|spans| {
+            let low = spans.iter().map(|s| s[0]).fold(f64::INFINITY, f64::min);
+            let high = spans.iter().map(|s| s[1]).fold(f64::NEG_INFINITY, f64::max);
+            low + zone >= rise && (leans || high - low <= zone)
+        })
+    };
+    walls
+        .iter()
+        .filter_map(|&w| b.face(w))
+        .flat_map(neighbours)
+        .filter(|f| *f != end && !walls.contains(f))
+        .filter_map(|f| b.face(f))
+        .any(|f| {
+            let leans =
+                outward_plane(f).is_some_and(|(_, n)| n.dot(out).abs() > 64. * f64::EPSILON);
+            let on_walls = f
+                .uses()
+                .filter(|u| u.edge().fins().any(|f| walls.contains(&f.face)));
+            rings(on_walls.collect()).iter().any(|r| round(r, leans))
+        })
+}
+
+/// The sides of `tool`, swept by `rise` out from the end `end`, that are neither on the wall of a hole
+/// in the body nor round a boss that is as high all over ([`over_all`]). Where one is left, the tool
+/// may have passed the top of a boss and stand around a pit over it. A side in the surface of both a
+/// boss's wall and a hole's counts as the boss's.
+fn pit_sides(b: &Brep, end: Face<'_>, (out, rise): (Vec3, f64), tool: &Prism) -> Vec<FaceId> {
+    let (zone, bounds) = (b.resolution().zone().mm(), b.bounding_box());
+    let (mut passed, mut clear) = (Vec::new(), Vec::new());
+    for l in end.loops() {
+        let whole = over_all(l, b, out, rise);
+        for u in l.uses() {
+            let p = u.start().point();
+            for wall in u.edge().fins().filter_map(|f| b.face(f.face)) {
+                if wall.id() == end.id() {
+                    continue;
+                }
+                let rises = wall.uses().any(|w| (w.start().point() - p).dot(out) > zone);
+                if rises && !whole {
+                    &mut passed
+                } else {
+                    &mut clear
+                }
+                .push(wall.surface());
+            }
+        }
+    }
+    let on = |walls: &[&Surface], side: FaceId| {
+        let side = tool.body.face(side).map(Face::surface);
+        side.zip(bounds.as_ref()).is_some_and(|(s, over)| {
+            walls
+                .iter()
+                .any(|w| scx_surface::same_surface(w, s, over, b.resolution()))
+        })
+    };
+    tool.gaps
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&f| on(&passed, f) || !on(&clear, f))
+        .collect()
+}
+
+/// Whether a face of `made` came from one of `sides` of the tool.
+fn stands(made: &Done<Moved>, sides: &BTreeSet<FaceId>) -> bool {
+    let of = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if sides.contains(f));
+    let faces = &made.changes.faces;
+    faces.created.iter().any(|c| c.1.iter().any(of))
+        || faces.merged.iter().any(|m| m.taken.iter().any(of))
+}
+
 /// [`advance`] over `outline`, in the support's plane, for the support's
 /// own.
+///
+/// # Errors
+///
+/// The Booleans, and [`scx_local::MoveRefusal::PassesEnd`] where the sweep would leave a post under a
+/// hole of the end or a pit over a boss on it.
 pub(super) fn advance_over(
     b: &Brep,
     (id, own): (FaceId, &BTreeSet<FaceId>),
@@ -458,7 +603,7 @@ pub(super) fn advance_over(
     // The cap the end becomes, by its place in the span.
     let [start, stop] = tool.caps;
     let ahead = if rise > 0. { stop } else { start };
-    let (mut made, caps) = if distance > 0. {
+    let (mut made, caps, left) = if distance > 0. {
         let made = super::stage(
             cx,
             budget,
@@ -468,29 +613,32 @@ pub(super) fn advance_over(
             },
             |d| Some(&d.report),
         )?;
-        (made.kind(), BTreeSet::from([ahead]))
+        let pits = pit_sides(b, face, (out, distance), &tool)
+            .into_iter()
+            .collect();
+        (made.kind(), BTreeSet::from([ahead]), pits)
     } else {
         let [open, under] = open_gaps(b, id, &tool);
         let marked: [&[FaceId]; 3] = [&[ahead], &open, &under];
         let (made, [caps, open, under]) = cut(b, (id, own), &tool, marked, cx, budget)?;
-        let faces = &made.changes.faces;
-        let bounds = |gaps: &BTreeSet<FaceId>| {
-            let of =
-                |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if gaps.contains(f));
-            faces.created.iter().any(|c| c.1.iter().any(of))
-                || faces.merged.iter().any(|m| m.taken.iter().any(of))
-        };
-        // A side of the tool in a hole of the end bounds stock only past the hole's own end. What rises
-        // from the end keeps the stock under it, but may not come loose over a void there.
+        // What rises from the end keeps the stock under it, but may not come loose over a void there.
         let loose = || {
-            let left = own.iter().flat_map(|&f| faces.kept(f)).collect();
+            let left = own
+                .iter()
+                .flat_map(|&f| made.changes.faces.kept(f))
+                .collect();
             lumps(&made.body, &left).len() > lumps(b, own).len()
         };
-        if bounds(&open) || (bounds(&under) && loose()) {
+        if stands(&made, &under) && loose() {
             return Err(passes_end(id));
         }
-        (made, caps)
+        (made, caps, open)
     };
+    // A side of the tool in a hole of the end bounds stock only past the hole's own end, and one round
+    // a boss only past its top.
+    if stands(&made, &left) {
+        return Err(passes_end(id));
+    }
     // The end is what the cap left, by its lineage: another face of the
     // body may lie in the same plane.
     let of_cap = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if caps.contains(f));
