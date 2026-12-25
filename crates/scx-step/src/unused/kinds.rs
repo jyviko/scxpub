@@ -6,7 +6,8 @@
 //! is left empty goes. Every list is sorted, one name a line, and no name stands twice (the
 //! tests here). A kind in neither list is reported by its own name.
 
-/// The kinds no reader of this crate takes, under the name their group is reported by, in the
+/// The kinds no reader of this crate takes (and the tessellated kinds, of which the read says
+/// which it took), under the name their group is reported by, in the
 /// order they are reported.
 pub(super) const GROUPS: &[(&str, &[&str])] = &[
     (
@@ -657,6 +658,7 @@ pub(super) const KNOWN: &[&str] = &[
     "SYMBOL_TARGET",
     "SYMMETRY_TOLERANCE",
     "TESSELLATED_SHAPE_REPRESENTATION",
+    "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS",
     "TEXT_STYLE",
     "TEXT_STYLE_FOR_DEFINED_FONT",
     "TEXT_STYLE_WITH_BOX_CHARACTERISTICS",

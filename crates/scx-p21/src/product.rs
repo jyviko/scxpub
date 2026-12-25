@@ -501,8 +501,9 @@ fn colour_number(id: u64, p: &[Param], index: usize) -> Result<f64> {
         .ok_or_else(|| bad(id, index, "a number smaller than 1e9 in size"))
 }
 
-/// The name, items and context of a representation entity: a simple `…REPRESENTATION` or
-/// `DRAUGHTING_MODEL` (a representation subtype a relationship may name), or a complex
+/// The name, items and context of a representation entity: a simple `…REPRESENTATION`,
+/// `DRAUGHTING_MODEL` (a representation subtype a relationship may name) or
+/// `TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS`, or a complex
 /// instance's `REPRESENTATION` record, else its first record named `…REPRESENTATION` with three
 /// parameters.
 #[must_use]
@@ -514,7 +515,12 @@ pub fn representation_params(e: &Instance) -> Option<&[Param]> {
                 .find(|r| r.name.ends_with("REPRESENTATION") && r.params.len() >= 3)
                 .map(|r| r.params.as_slice())
         })
-    } else if e.name().ends_with("REPRESENTATION") || e.name() == "DRAUGHTING_MODEL" {
+    } else if e.name().ends_with("REPRESENTATION")
+        || matches!(
+            e.name(),
+            "DRAUGHTING_MODEL" | "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS"
+        )
+    {
         Some(e.params())
     } else {
         None

@@ -20,10 +20,12 @@
 //! kernel walk `node` and `rep_bodies`, `step_in/mod.rs`): an assembly use that cycles or nests
 //! too deep, instances past [`MAX_VISITS`], a chain of mapped items past
 //! [`MAX_ASSEMBLY_DEPTH`], a mapped item that cannot be read or whose placement is not finite,
-//! and bodies placed past [`MAX_PLACED`]. Each is an [`ImportWarning`]; the bodies the file
-//! lists are still read, placed or not.
+//! bodies placed past [`MAX_PLACED`], and meshes placed past
+//! [`MAX_PLACED_MESHES`](tessellated::MAX_PLACED_MESHES). Each is an [`ImportWarning`]; the
+//! bodies and meshes the file lists are still read, placed or not.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -31,19 +33,24 @@ use scx_p21::P21Error;
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{
-    BodyKind, Definition, Frame, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence, Operator,
-    ProductStructure, Transformation,
+    BodyKind, Definition, Frame, Item, ItemKind, MAX_ASSEMBLY_DEPTH, MAX_VISITS, Occurrence,
+    Operator, ProductStructure, Transformation,
 };
 use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
 use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
+use crate::tessellated::{self, Holders, PlacedMesh};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
 /// its kernel walk stops at, "more than 10000 bodies: the rest are left out"). Past it the
 /// rest are left out ([`ImportWarning::BodiesLeftOut`]).
 pub const MAX_PLACED: usize = 10_000;
+
+/// The most bodies, meshes and mapped items the walk looks at, over all the uses of all
+/// representations: a hundred for each of [`MAX_VISITS`]. Those past a limit are looked at too.
+const MAX_LOOKED_AT: usize = 100 * MAX_VISITS;
 
 /// A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +197,10 @@ pub struct ProductTree {
     pub instances: Vec<Instance>,
     /// Every body of every instance, with its placement. A body used `n` times is `n` entries.
     pub placed: Vec<PlacedBody>,
+    /// Every mesh of every instance, with its placement, in the order of
+    /// [`ProductTree::placed`]. A shape the file gives both exactly and as a mesh is in both. A
+    /// face is not placed where a solid or shell of the same shape that has it is.
+    pub meshes: Vec<PlacedMesh>,
 }
 
 impl ProductTree {
@@ -211,17 +222,29 @@ type Result<T> = core::result::Result<T, StepError>;
 /// representation walks; past it every root is read.
 const TEMPLATE_WORK: usize = 1 << 16;
 
-/// Length factors (millimetres per file unit) of the representations that list a body, or the
-/// fault of the context that has none.
-pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
+/// Length factors (millimetres per file unit) of representations, or the fault of the context
+/// that has none.
+pub(crate) type LengthOf = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
 
-/// Expand `ps`. `lengths` has the length factor of each representation that lists a body: a
-/// body is read in the units of the first representation (in id order) that lists it, so an
-/// instance placed through another representation with a different length unit is scaled by
-/// the ratio.
-pub(crate) fn tree(
-    ps: &ProductStructure,
+/// The length factors of the representations that list a body, and of those that list a mesh or a
+/// mapped item. A context whose angle unit is missing or wrong has none for a body, which has
+/// angles, and one for a mesh or a placement, which have none.
+#[derive(Debug, Default)]
+pub(crate) struct Lengths {
+    pub(crate) bodies: LengthOf,
+    pub(crate) meshes: LengthOf,
+}
+
+/// Expand `ps`. `lengths` has the length factor of each representation that lists a body, and
+/// of each that lists one of `meshes`: a body is read in the units of the first representation
+/// (in id order) that lists it, a mesh in those of the representation `meshes` gives it, so an
+/// instance placed through another representation with a different length unit is scaled by the
+/// ratio. `holders` tells which of the meshes are faces that a solid placed with them has.
+pub(crate) fn tree<'a>(
+    ps: &'a ProductStructure,
     lengths: &Lengths,
+    meshes: &BTreeMap<u64, u64>,
+    holders: &mut Holders,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -238,7 +261,19 @@ pub(crate) fn tree(
                     .map(|e| ImportWarning::AssemblyLeftOut(Box::new(e))),
             )
             .collect(),
-        ..Reach::default()
+        visits: 0,
+        looked_at: 0,
+        full: false,
+        no_bodies: false,
+        no_meshes: meshes.is_empty(),
+        left_out: BTreeMap::new(),
+        meshes: Vec::new(),
+        seen: BTreeMap::new(),
+        path: Vec::new(),
+        lengths: &lengths.meshes,
+        holders,
+        had: None,
+        known: BTreeMap::new(),
     };
     let plain = plain_links(ps);
     let mut read_in = BTreeMap::new();
@@ -249,11 +284,24 @@ pub(crate) fn tree(
             }
         }
     }
+    reach.no_bodies = read_in.is_empty();
+    let walked = |item: &&Item| match item.kind {
+        ItemKind::Body(_) | ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
+        _ => meshes.contains_key(&item.entity),
+    };
+    let items = |items: &'a [Item]| {
+        let mut seen = BTreeSet::new();
+        let walked = items.iter().filter(walked);
+        walked.filter(|item| seen.insert(item.entity)).collect()
+    };
+    let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let walk = Walk {
         ps,
         plain,
         lengths,
         read_in,
+        meshes,
+        items,
     };
     // A template product is the shape the others' mapped items copy, not a part of its own.
     // perf: a file of two or more roots and no assembly usage pays a walk of each root's
@@ -304,7 +352,9 @@ pub(crate) fn tree(
             .collect();
         reps.sort_unstable();
         reps.dedup();
-        let from = placed.len();
+        // One shape written in several representations lists its body in each: one placement.
+        reach.seen.clear();
+        reach.had = reach.had_among(ps, (false, node.definition), &reps);
         for rep in reps {
             walk.rep(
                 rep,
@@ -316,14 +366,6 @@ pub(crate) fn tree(
                 &mut reach,
             );
         }
-        // One shape written in several representations lists its body in each: one placement.
-        let mut seen = BTreeSet::new();
-        let mut at = 0;
-        placed.retain(|p| {
-            let keep = at < from || seen.insert((p.body, p.mapped_by.clone()));
-            at += 1;
-            keep
-        });
         instances.push(Instance {
             part: node.definition,
             by: used.map(|o| Use {
@@ -341,9 +383,43 @@ pub(crate) fn tree(
             parts,
             instances,
             placed,
+            meshes: reach.meshes,
         },
         reach.warnings,
     ))
+}
+
+/// The length factor of a representation that lists meshes or mapped items, as the bits of the
+/// `f64`: the factors are all above zero, where the bits are in the order of the numbers. `None`
+/// where it has none that reads.
+type Unit = Option<u64>;
+/// Meshes of a shape that others of it have, each with the unit it is listed in: beside one of
+/// another unit it is a mesh of another size.
+type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
+
+/// The greatest ratio of two length factors that are the same unit: 1 part in 10^12 over one,
+/// which on its own moves the farthest point a mesh can have in its file by 0.001 mm, and 4
+/// roundings of an `f64` for the conversions that gave the two (a foot of 304.8 mm and one of 12
+/// inches differ in the last bit).
+const SAME_UNIT: f64 = 1.0 + (1e-12 + 4.0 * f64::EPSILON);
+
+/// Whether two length factors are one unit. Only the two decide it, no other unit of the file,
+/// and one that is the same unit as each of two others does not make those one. The ratio is
+/// compared, not a product, which rounds up by more than this where the factors are so small that
+/// they have fewer digits; the ratio is one or more, and rounds by 1 part in 2^53 at most.
+///
+/// A mesh left out for another ([`Reach::place_mesh`]) is so within this ratio of the one that is
+/// placed, for each of their length factors. A face left out for its solid ([`Reach::had_among`])
+/// is within it of a listing of the solid, and as that can be left out for another, within its
+/// square of the one that is placed. Of the transforms they are mapped by it says nothing.
+fn same_unit(a: Unit, b: Unit) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let (least, greatest) = (f64::from_bits(a.min(b)), f64::from_bits(a.max(b)));
+            greatest / least <= SAME_UNIT
+        }
+        _ => a == b,
+    }
 }
 
 /// Representations related to each by a relationship without a transformation: the same shape
@@ -370,17 +446,136 @@ pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
-#[derive(Default)]
-struct Reach {
+struct Reach<'a> {
     /// Representations walked, across the whole tree (the pin's `visits`).
     visits: usize,
-    /// Whether [`MAX_VISITS`] or [`MAX_PLACED`] has been met: nothing more is walked.
+    /// Their bodies, meshes and mapped items looked at.
+    looked_at: usize,
+    /// Whether [`MAX_VISITS`] or [`MAX_LOOKED_AT`] has been met, or no body and no mesh can be
+    /// placed any more: nothing more is walked.
     full: bool,
+    /// Whether no more bodies can be placed: the file has none, or [`MAX_PLACED`] are.
+    no_bodies: bool,
+    /// The same of its meshes ([`tessellated::MAX_PLACED_MESHES`]).
+    no_meshes: bool,
     /// What was left out, in the order met, each said once.
     warnings: Vec<ImportWarning>,
+    /// The mapped items left out: by which representations, and the faults said of each.
+    left_out: BTreeMap<u64, (BTreeSet<usize>, Vec<MappedFault>)>,
+    /// The meshes placed.
+    meshes: Vec<PlacedMesh>,
+    /// The mapped items of each body or mesh placed in the instance being walked, and itself
+    /// after them, with the units each mesh is placed in by them: for each of the items that of
+    /// the representation that lists it, as the file writes the target of a mapped item in it as
+    /// it does a mesh. The instance, these items and these units are all that its placement is
+    /// made of, as an item names one map, and that has its origin and one representation.
+    seen: BTreeMap<Vec<u64>, Vec<Vec<Unit>>>,
+    /// The mapped items being walked, with their units.
+    path: Vec<(u64, Unit)>,
+    /// The length factor of each representation that lists a mesh or a mapped item.
+    lengths: &'a LengthOf,
+    holders: &'a mut Holders,
+    /// The faces listed by the representations being walked that a solid or shell of theirs
+    /// has.
+    had: Had,
+    /// The same of the shapes walked: by definition, and by mapped representation (`true`).
+    known: BTreeMap<(bool, usize), Had>,
 }
 
-impl Reach {
+impl Reach<'_> {
+    /// The faces that a solid or shell listed with them has in `reps`, the representations of
+    /// the shape `key`: one listed in the same unit as the face, by the units of the two alone.
+    fn had_among(&mut self, ps: &ProductStructure, key: (bool, usize), reps: &[usize]) -> Had {
+        if self.holders.is_empty() {
+            return None;
+        }
+        if let Some(known) = self.known.get(&key) {
+            return known.clone();
+        }
+        let reps = || reps.iter().filter_map(|&r| ps.representations.get(r));
+        if !self.holders.take(reps().map(|r| r.items.len()).sum()) {
+            return None;
+        }
+        let mut listed: BTreeMap<Unit, BTreeSet<u64>> = BTreeMap::new();
+        for r in reps() {
+            let of = listed.entry(self.unit(r.entity)).or_default();
+            of.extend(r.items.iter().map(|i| i.entity));
+        }
+        let mut had = BTreeSet::new();
+        // In the order of the units, so those that are one with each stand around it.
+        let listed: Vec<_> = listed.into_iter().collect();
+        for (at, (unit, items)) in listed.iter().enumerate() {
+            let one = |(other, _): &&(Unit, BTreeSet<u64>)| same_unit(*unit, *other);
+            let (before, after) = listed.split_at(at);
+            let after = after.iter().skip(1).take_while(one);
+            let mut near = before.iter().rev().take_while(one).chain(after).peekable();
+            let found = if near.peek().is_none() {
+                self.holders.had(items)
+            } else {
+                let mut beside = items.clone();
+                // Where the look-ups do not suffice for all, the faces of the rest are kept.
+                for (_, others) in near {
+                    if !self.holders.take(others.len()) {
+                        break;
+                    }
+                    beside.extend(others);
+                }
+                self.holders.had(&beside)
+            };
+            let own = found.into_iter().filter(|i| items.contains(i));
+            had.extend(own.map(|i| (*unit, i)));
+        }
+        let had = (!had.is_empty()).then(|| Rc::new(had));
+        self.known.insert(key, had.clone());
+        had
+    }
+
+    /// The length factor of representation `rep` (entity id).
+    fn unit(&self, rep: u64) -> Unit {
+        let mm = self.lengths.get(&rep)?.as_ref().ok()?;
+        Some(mm.to_bits())
+    }
+
+    /// Places `mesh`, once in an instance by the same items in the same units: a shape written in
+    /// several representations can list it in each. It is compared with those placed, so that
+    /// each one left out is as large as one that is there.
+    fn place_mesh(&mut self, mesh: PlacedMesh) {
+        let limit = tessellated::MAX_PLACED_MESHES;
+        let last = (mesh.mesh, self.unit(mesh.representation));
+        let (key, units): (Vec<u64>, Vec<Unit>) = self.path.iter().copied().chain([last]).unzip();
+        let placed = self.seen.get(&key).map_or(&[][..], Vec::as_slice);
+        let is = |of: &Vec<Unit>| of.iter().zip(&units).all(|(a, b)| same_unit(*a, *b));
+        let found = placed.iter().position(is);
+        // A mesh placed in many units is looked at once for each, so the walk stays bounded.
+        self.looked_at += found.unwrap_or(placed.len());
+        if found.is_some() {
+            return;
+        }
+        if self.meshes.len() < limit {
+            self.seen.entry(key).or_default().push(units);
+            self.meshes.push(mesh);
+        } else {
+            self.say(ImportWarning::MeshesLeftOut { limit });
+            self.no_meshes = true;
+            self.full |= self.no_bodies;
+        }
+    }
+
+    /// Says that mapped item `item` of representation `rep` is left out: once, wherever it is
+    /// met again, but where another representation's units give it another fault.
+    fn leave_out(&mut self, rep: usize, item: u64, why: impl FnOnce() -> MappedFault) {
+        let (reps, said) = self.left_out.entry(item).or_default();
+        if !reps.insert(rep) {
+            return;
+        }
+        let why = why();
+        if !said.contains(&why) {
+            said.push(why.clone());
+            self.warnings
+                .push(ImportWarning::MappedItemLeftOut { item, why });
+        }
+    }
+
     fn say(&mut self, w: ImportWarning) {
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
@@ -536,6 +731,10 @@ struct Walk<'a> {
     lengths: &'a Lengths,
     /// The representation each body is read in (the first, in id order, that lists it).
     read_in: BTreeMap<u64, u64>,
+    /// The representation each mesh of the file is read in.
+    meshes: &'a BTreeMap<u64, u64>,
+    /// The bodies, meshes and mapped items of each representation, each once.
+    items: Vec<Vec<&'a Item>>,
 }
 
 impl Walk<'_> {
@@ -749,8 +948,9 @@ impl Walk<'_> {
     /// Lists the bodies of representation `rep`, placed by `world`, and those of the
     /// representations its mapped items place. What cannot be walked is left out and said in
     /// `reach` (the pin's `rep_bodies`): a chain of mapped items past [`MAX_ASSEMBLY_DEPTH`],
-    /// walks past [`MAX_VISITS`], bodies past [`MAX_PLACED`], a mapped item that cannot be read
-    /// or whose placement is not finite.
+    /// walks past [`MAX_VISITS`], items past [`MAX_LOOKED_AT`], bodies past [`MAX_PLACED`],
+    /// meshes past [`tessellated::MAX_PLACED_MESHES`], a mapped item that cannot be read or
+    /// whose placement is not finite.
     #[allow(clippy::too_many_arguments)]
     fn rep(
         &self,
@@ -760,7 +960,7 @@ impl Walk<'_> {
         depth: usize,
         instance: usize,
         out: &mut Vec<PlacedBody>,
-        reach: &mut Reach,
+        reach: &mut Reach<'_>,
     ) {
         let Some(r) = self.ps.representations.get(rep) else {
             return;
@@ -788,21 +988,48 @@ impl Walk<'_> {
             ))));
             return;
         }
-        for item in &r.items {
+        let unit = reach.unit(r.entity);
+        for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
+            reach.looked_at += 1;
+            if reach.looked_at > MAX_LOOKED_AT {
+                reach.full = true;
+                reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
+                    Limit::TooManyInstances {
+                        id: r.entity,
+                        limit: MAX_LOOKED_AT,
+                    },
+                ))));
+            }
+            if reach.full {
+                return;
+            }
             match &item.kind {
+                ItemKind::Body(_) if reach.no_bodies => {}
                 ItemKind::Body(kind) => {
-                    if out.len() >= MAX_PLACED {
-                        reach.full = true;
-                        reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
-                        return;
+                    let key: Vec<u64> = via.iter().copied().chain([item.entity]).collect();
+                    if reach.seen.contains_key(&key) {
+                        continue;
                     }
+                    if out.len() >= MAX_PLACED {
+                        reach.say(ImportWarning::BodiesLeftOut { limit: MAX_PLACED });
+                        reach.no_bodies = true;
+                        // The meshes have a limit of their own.
+                        reach.full |= reach.no_meshes;
+                        continue;
+                    }
+                    reach.seen.insert(key, Vec::new());
                     out.push(PlacedBody {
                         body: item.entity,
                         kind: *kind,
                         representation: r.entity,
                         instance,
                         mapped_by: via.clone(),
-                        world: self.sized(item.entity, r.entity, world),
+                        world: sized(
+                            &self.lengths.bodies,
+                            self.read_in.get(&item.entity),
+                            r.entity,
+                            world,
+                        ),
                     });
                 }
                 ItemKind::Mapped { map, target } => {
@@ -819,10 +1046,7 @@ impl Walk<'_> {
                                 .and_then(|(target, origin)| Some(target * origin.inverse()?))
                                 .filter(|local| (*w * *local).is_finite());
                             let Some(local) = local else {
-                                reach.say(ImportWarning::MappedItemLeftOut {
-                                    item: item.entity,
-                                    why: MappedFault::NotFinite,
-                                });
+                                reach.leave_out(rep, item.entity, || MappedFault::NotFinite);
                                 continue;
                             };
                             composed(w, &local, item.entity)
@@ -830,46 +1054,69 @@ impl Walk<'_> {
                         unplaced @ World::Unplaced(_) => *unplaced,
                     };
                     via.push(item.entity);
-                    for next in self.closure(m.representation) {
+                    reach.path.push((item.entity, unit));
+                    let shape = self.closure(m.representation);
+                    let had = reach.had_among(self.ps, (true, m.representation), &shape);
+                    let above = core::mem::replace(&mut reach.had, had);
+                    for next in shape {
                         self.rep(next, &placed, via, depth + 1, instance, out, reach);
                     }
+                    reach.had = above;
+                    reach.path.pop();
                     via.pop();
                 }
-                ItemKind::Unread(why) => reach.say(ImportWarning::MappedItemLeftOut {
-                    item: item.entity,
-                    why: MappedFault::Unread(why.clone()),
-                }),
-                // Other items (placements, curve sets, ...) hold no body.
-                _ => {}
+                ItemKind::Unread(why) => {
+                    reach.leave_out(rep, item.entity, || MappedFault::Unread(why.clone()));
+                }
+                // A mesh: `items` has no other item that holds no body.
+                _ => {
+                    let had = reach.had.as_ref();
+                    if !reach.no_meshes
+                        && !had.is_some_and(|had| had.contains(&(unit, item.entity)))
+                    {
+                        reach.place_mesh(PlacedMesh {
+                            mesh: item.entity,
+                            representation: r.entity,
+                            instance,
+                            mapped_by: via.clone(),
+                            world: sized(
+                                &self.lengths.meshes,
+                                self.meshes.get(&item.entity),
+                                r.entity,
+                                world,
+                            ),
+                        });
+                    }
+                }
             }
         }
     }
+}
 
-    /// `world` for a body listed by `rep`, scaled when the body was read in a representation
-    /// with another length unit.
-    fn sized(&self, body: u64, rep: u64, world: &World) -> World {
-        let World::Placed(w) = world else {
-            return *world;
-        };
-        let Some(&first) = self.read_in.get(&body) else {
-            return *world;
-        };
-        if first == rep {
-            return *world;
-        }
-        match (self.lengths.get(&rep), self.lengths.get(&first)) {
-            (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
-                representation: rep,
-                fault: *fault,
-            }),
-            (Some(Ok(here)), Some(Ok(there))) if here != there => {
-                match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
-                    Ok(s) => composed(w, &s, rep),
-                    Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
-                }
+/// `world` for a body or mesh listed by `rep`, scaled when it was read in a
+/// representation (`read_in`) with another length unit by `lengths`.
+fn sized(lengths: &LengthOf, read_in: Option<&u64>, rep: u64, world: &World) -> World {
+    let World::Placed(w) = world else {
+        return *world;
+    };
+    let Some(&first) = read_in else {
+        return *world;
+    };
+    if first == rep {
+        return *world;
+    }
+    match (lengths.get(&rep), lengths.get(&first)) {
+        (Some(Err(fault)), _) => World::Unplaced(Unplaced::Units {
+            representation: rep,
+            fault: *fault,
+        }),
+        (Some(Ok(here)), Some(Ok(there))) if here != there => {
+            match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
+                Ok(s) => composed(w, &s, rep),
+                Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
             }
-            _ => *world,
         }
+        _ => *world,
     }
 }
 
@@ -945,4 +1192,37 @@ pub(crate) fn operator(o: &Operator) -> Option<Affine> {
     }
     let origin = Point3::new(o.origin[0], o.origin[1], o.origin[2]);
     Some(Affine::from_axes(x * sx, y * sy, z * sz, origin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_unit_is_a_ratio_whatever_the_size_of_the_factors() {
+        let unit = |mm: f64| Some(mm.to_bits());
+        let one = |a, b| {
+            let one = same_unit(a, b);
+            assert_eq!(one, same_unit(b, a), "{a:?} and {b:?}");
+            one
+        };
+        for mm in [1.0, 25.4, 1e40, 1e-46, f64::MIN_POSITIVE, f64::MAX] {
+            assert!(one(unit(mm), unit(mm)), "{mm:e}");
+            assert!(one(unit(mm), unit(mm.next_down())), "{mm:e}");
+        }
+        assert!(one(unit(1.0), unit(1.000_000_000_001)));
+        assert!(!one(unit(1.0), unit(1.000_000_000_001_01)));
+        // Three neighbours where a number has so few digits that they are 1.8 parts in 10^12
+        // apart: times the ratio allowed, each rounds to the next.
+        let a = f64::from_bits(1 << 39);
+        let (b, c) = (a.next_up(), a.next_up().next_up());
+        assert!(a * SAME_UNIT >= b && b * SAME_UNIT >= c);
+        assert!(!one(unit(a), unit(b)) && !one(unit(b), unit(c)) && !one(unit(a), unit(c)));
+        let least = f64::from_bits(1);
+        assert!(!one(unit(least), unit(least.next_up())));
+        assert!(!one(unit(least), unit(f64::MAX)));
+        // A unit that is not known is that of no other.
+        assert!(one(None, None));
+        assert!(!one(None, unit(1.0)));
+    }
 }
