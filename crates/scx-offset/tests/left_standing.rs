@@ -482,3 +482,47 @@ fn a_tapered_boss_leaves_the_plate_round_its_foot() {
         }
     }
 }
+
+/// A pin on the floor of a square hole the face is cut down past stays, and its top is said to stand
+/// (row PF8769), alone and with a rib to the hole's wall. While the face ends over the hole's floor
+/// a pin alone stands clear of it in the open hole, and nothing is said, past the pin's top too.
+#[test]
+fn a_pin_in_a_passed_hole_is_said() {
+    let b = less(
+        &block([0.; 3], [40., 40., 60.]),
+        &[block([12., 12., 40.], [16., 16., 25.])],
+    );
+    let b = plus(&b, &[block([17., 17., 40.], [6., 6., 10.])]);
+    let pin = on_box([17., 23.], [17., 23.]);
+    moved(&b, 60., -5., 84520., &[], NONE);
+    moved(&b, 60., -15., 71080., &[], NONE);
+    moved(&b, 60., -21., 62796., &[[50., 11.]], &pin);
+    moved(&b, 60., -30., 48720., &[[50., 20.]], &pin);
+
+    let b = plus(&b, &[block([23., 19., 40.], [5., 2., 10.])]);
+    let rib = on_box([22., 28.], [19., 21.]);
+    let foot = |x: f64, y: f64| pin(x, y) || (x > 23. && rib(x, y));
+    moved(&b, 60., -21., 62906., &[[50., 11.]], &foot);
+}
+
+/// A boss 20 high on a plate 20 thick with a hole in its top. The plate raised past the boss leaves
+/// the hole open, and its floor is said to lie below where it was passed: at 25, over
+/// where the plate's top was, and not at 10, under it.
+#[test]
+fn a_hole_in_a_passed_boss_is_said() {
+    let boss = plus(
+        &block([0.; 3], [40., 40., 20.]),
+        &[block([12., 12., 20.], [16., 16., 20.])],
+    );
+    let holed = |z: f64| less(&boss, &[block([17., 17., z], [6., 6., 45. - z])]);
+    let sides = on_box([17., 23.], [17., 23.]);
+    moved(
+        &holed(25.),
+        20.,
+        30.,
+        80000. - 36. * 25.,
+        &[[25., -25.]],
+        &sides,
+    );
+    moved(&holed(10.), 20., 30., 80000. - 36. * 40., &[], NONE);
+}
