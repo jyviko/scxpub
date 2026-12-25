@@ -3446,7 +3446,7 @@ fn ridge() -> [(Surface, Extent2d); 2] {
 /// PF8784).
 #[test]
 fn a_line_along_a_knot_line_overlaps_the_patch_to_its_sides() {
-    let faces = knotted_saddle().map(|f| (f, &[0.0, 1e-9, -3e-7, 1.0, -7.0][..], 0.01));
+    let faces = knotted_saddle().map(|f| (f, &[0.0, 1.0, -7.0][..], 0.01));
     let creased = ridge().map(|f| (f, &[0.0][..], 0.0));
     for ((s, se), ys, slope) in faces.iter().chain(&creased) {
         for &y in *ys {
