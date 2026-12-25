@@ -13553,6 +13553,18 @@ fn passes(
                 }
             }
             Err(e) => {
+                // row PF8693: a chain off its face, its rim going on across the opening another
+                // chain passes over: refused as that chain is, whose route blends the whole rim
+                // perf: on such a refusal only, one walk of an outline per chain end and, where
+                // it comes back to the rim, the rail's crossing with the wall
+                if let InsertError::Unrolled { overflow, .. } = &e
+                    && let Overflow::Off { chain: off, .. } = &**overflow
+                    && let Some((chain, cause)) =
+                        crate::geom::passes_over_beside(body, plan, *off, budget, cx.stop)
+                            .map_err(|cause| InsertError::Geom { chain: *off, cause })?
+                {
+                    return Err(InsertError::Geom { chain, cause });
+                }
                 // row BL63d: the same round with other chains apart from it: they are blended
                 // first, then the round is trimmed on that body
                 if let Some(off) = off_among(body, plan, asks, &e) {

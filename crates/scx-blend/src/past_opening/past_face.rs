@@ -942,7 +942,7 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         // on a wall continued, inside the column's sides and top
         beyond: p.top.0,
         tolerance: near,
-        wall: p.face,
+        walls: vec![p.face],
         both: true,
     })
 }

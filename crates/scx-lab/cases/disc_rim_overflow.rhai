@@ -42,6 +42,10 @@ let body = if two {
 } else { body };
 expect(body, #{ check: "clean" });
 show(body);
+// How far apart the bites stand, and how deep the sliver between them is where their circles cross.
+let between = 2.0 * R * sin_deg(turn2 / 2.0);
+let apart = between >= 2.0 * b;
+let deep = if two && !apart { R - R * cos_deg(turn2 / 2.0) - sqrt(b * b - between * between / 4.0) } else { 0.0 };
 
 if blend != "none" {
     let out = if blend == "round" {
@@ -56,8 +60,13 @@ if blend != "none" {
     // With two bites (row PF7105) the wall and the bottom rim are in two; so is the blend, by
     // each bite, unless its top rail passes inside both (r > b): then it is one face.
     if b > 0.0 && r < h && !two { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
-    if two && r < h && r > b { expect(out, #{ faces: 7, edges: 15, vertices: 10 }); }
-    if two && r < b { expect(out, #{ faces: 8, edges: 18, vertices: 12 }); }
+    if two && apart && r < h && r > b { expect(out, #{ faces: 7, edges: 15, vertices: 10 }); }
+    // Bites that overlap (row PF8692) are one opening: the wall, the bottom rim and a blend wider
+    // than they are deep are whole again. A sliver left between them (row PF8693) is a body of its
+    // own, its top gone under such a blend: a bottom, a wall, the blend and a face of each bite.
+    if two && !apart && deep < 0.0 && r < h && r > b { expect(out, #{ faces: 6 }); }
+    if deep > 0.0 && r < h && r > b { expect(out, #{ faces: 11 }); }
+    if two && apart && r < b { expect(out, #{ faces: 8, edges: 18, vertices: 12 }); }
     show(out);
 }
 

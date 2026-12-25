@@ -161557,3 +161557,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8692 and PF8693 as built (12-25): a blend over two bites that run into each other
+
+Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are wide, the rim blended wider than they are deep.
+
+- **What was wrong.** Not a lid of `past_opening`, as the row read it: that route was never asked. The ordinary insert built the
+  body. The round's rail on the top passes each bite's wall and comes nearest it at the bite's deepest point; the crest end there
+  (`Missed::Crest`, row NG4, the pin's `cap_end_whose_rail_misses_side_edge`) caps the round square. With one bite the two caps
+  meet and the End is refused, so the over route runs. With two walls they stand apart, and the ridge between walls and rail stayed:
+  143025.345764 for 142999.855109 at 22.9 degrees, r 12. The same with a slot, a cone or a smaller bite beside the first.
+- **The rule** (`past_opening::runs_on_across`), read at the crest before anything is built: the outline of the rail's face, followed
+  from the end over edges not picked, comes back to a picked edge between the same two surfaces, over two walls or more, each end
+  ahead of the other. The rim is then parted by the opening alone and the End is refused `PassesOverEndFace`, whose route is
+  `round_over_opening`. Where the outline does not come back so (the rim past the end is not picked) the crest cap stands.
+- **The route.** A face on another planned opening's wall is no lid: past it is that opening, filled as well. The walls of one
+  cylinder that a second bite cut in two are planned as one opening, under the lids of both.
+- **The sliver** (PF8693, turn 22.957 to 23.074): its rim's ball is off its top, so the crease refused before the main rim's End was
+  read. `geom::passes_over_beside` reads that End: where the rail never meets the wall the whole rim goes by the route, both bodies.
+- **Volumes** (the turned section less twice half the bites' union, polar about a bite's centre, tanh-sinh; scx within 1e-5, Sample
+  and Prove, Full clean): r 12 at 10, 22.9, 23 and 40 degrees 144164.517026, 142999.855109, 142997.729258, 142996.877789; chamfer 12 at
+  22.9 and 23: 132612.031288, 132610.506334; r 14 at 20 and 23: 140286.216119, 140146.318950.
+- **Still refused by name** (`geom_passes_over_end_face`): a cone beside the bite (a wrong body before), a slot no deeper than the
+  blend is wide, and three bites in a row, where the middle one ends no picked edge.
+- Tests: `round_over_opening::a_blend_over_two_bites_is_the_blended_disc_less_both`; lab points `overlapping_bites_passed_over`,
+  `sliver_passed_over`.
+- slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
+  one crossing search. Not measured. sampled: none new. retries: none. No pin function was ported.

@@ -255,8 +255,9 @@ struct PastOpening {
     beyond: Point3,
     /// The part's tolerance for finding the edges again.
     tolerance: f64,
-    /// The end face, the opening's wall the end lies on.
-    wall: FaceId,
+    /// The end face, the opening's wall the end lies on, and the same opening's walls at the
+    /// chain's other ends.
+    walls: Vec<FaceId>,
     /// Whether the fill is the column within both faces' material (a convex round, whose part
     /// is what lies behind both faces); else within either face's (a concave round's).
     both: bool,
@@ -838,7 +839,7 @@ fn plan_at(
             lids,
             beyond,
             tolerance: near,
-            wall,
+            walls: vec![wall],
             both: false,
         };
         if found.is_some() {
@@ -937,24 +938,116 @@ pub(crate) fn passes_over(e: &InsertError) -> Option<(EdgeId, FaceId)> {
     }
 }
 
-/// The plan at the chain's end vertex `v` on its edge `e` where the end face is the wall of
-/// an opening cut through the part (row PF6211): one face, exactly a cylinder, the part
-/// lying outside it there. The column is the cylinder's whole disc along its axis, past the
-/// part's box by the margin; the supports, the round's two faces' material carried on; the
-/// lids, the material of every other face across the wall's edges, where the opening comes
-/// out of the part. With `both` (a convex round) the fill is the column within both
-/// supports. `None` where it does not apply.
-#[allow(clippy::too_many_arguments)]
-fn plan_over_at(
+/// Whether the edges `picked` run on past the end `v` of `e` across an opening of several walls
+/// (row PF8692): the outline of `e`'s face `on`, followed from `v` away from `e` over edges not
+/// picked, comes back to a picked edge between the same two surfaces, each of the two ends
+/// lying ahead of the other. The rim is then parted by the opening alone, and a blend whose
+/// rail passes over the walls runs on to the other side ([`round_over_opening`]): a cap at
+/// either end would leave the material between the walls and the rail unblended. Where the
+/// outline does not come back so, the rim past `v` is not asked and the cap is the end.
+///
+/// An opening of one wall is not read here: its two ends face each other on one side edge, and
+/// their caps meet or leave room as the pin's do ([`crate::insert`]'s `facing_crests`).
+pub(crate) fn runs_on_across(
     body: &Brep,
-    e: EdgeId,
-    v: VertexId,
+    picked: impl Fn(EdgeId) -> bool,
+    (e, v): (EdgeId, VertexId),
+    on: FaceId,
+) -> bool {
+    across(body, picked, (e, v), on).unwrap_or(false)
+}
+
+/// [`runs_on_across`]; `None` where a record is not read.
+fn across(
+    body: &Brep,
+    picked: impl Fn(EdgeId) -> bool,
+    (e, v): (EdgeId, VertexId),
+    on: FaceId,
+) -> Option<bool> {
+    let ext = body.bounding_box()?;
+    let size = ext.min().distance(ext.max());
+    let one = |f: FaceId, g: FaceId| {
+        f == g
+            || Quadric::of(body, f)
+                .zip(Quadric::of(body, g))
+                .is_some_and(|(a, b)| a.same(&b, size * FIND, size))
+    };
+    let beside = |x: EdgeId| faces_of(body, x).into_iter().find(|&f| f != on);
+    let wall = beside(e)?;
+    let face = body.face(on)?;
+    let outline: Vec<EdgeId> = face
+        .loops()
+        .map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .find(|l| l.contains(&e))?;
+    let n = outline.len();
+    let from = outline.iter().position(|&x| x == e)?;
+    let ends = |x: EdgeId| body.edge(x).map(scx_brep::Edge::ends);
+    let forward = ends(*outline.get((from + 1) % n)?)?.contains(&v);
+    let (mut at, mut walls) = (v, Vec::<FaceId>::new());
+    for i in 1..=n {
+        let x = *outline.get(if forward { from + i } else { from + n - i } % n)?;
+        let side = beside(x)?;
+        if picked(x) {
+            if walls.len() < 2 || !one(side, wall) {
+                return Some(false);
+            }
+            let (p, out, _) = end_onward(body, e, v)?;
+            let (q, back, _) = end_onward(body, x, at)?;
+            return Some((q - p).dot(out) > 0.0 && (p - q).dot(back) > 0.0);
+        }
+        // the rim goes on, not asked
+        if one(side, wall) {
+            return Some(false);
+        }
+        if !walls.iter().any(|&w| one(w, side)) {
+            walls.push(side);
+        }
+        let [a, b] = ends(x)?;
+        at = if a == at { b } else { a };
+    }
+    Some(false)
+}
+
+/// A free end of the picked run on the wall of an opening cut through the part: one end face,
+/// exactly a cylinder, the part lying outside it there.
+struct Opened {
+    /// The run's edge ending there.
+    edge: EdgeId,
+    /// The round's two faces.
+    sides: [FaceId; 2],
+    /// The end face.
+    wall: FaceId,
+    /// Its surface.
+    quadric: Quadric,
+    /// The point of its axis level with the end.
+    base: Point3,
+    /// Its unit axis.
+    axis: Vec3,
+    /// Its radius.
     radius: f64,
-    near: f64,
-    size: f64,
-    both: bool,
-    cx: &mut Cx<'_>,
-) -> Option<PastOpening> {
+    /// Where the edge ends, the way it runs on there, and a point of it near the end.
+    end: (Point3, Vec3, Point3),
+}
+
+impl Opened {
+    /// Whether `self` and `o` are ends on one opening: walls on one cylinder, between round
+    /// faces on the same two surfaces.
+    fn one_with(&self, o: &Self, body: &Brep, near: f64, size: f64) -> bool {
+        let same = |f: FaceId, g: FaceId| {
+            f == g
+                || Quadric::of(body, f)
+                    .zip(Quadric::of(body, g))
+                    .is_some_and(|(a, b)| a.same(&b, near, size))
+        };
+        let ([a, b], [c, d]) = (self.sides, o.sides);
+        self.quadric.same(&o.quadric, near, size)
+            && ((same(a, c) && same(b, d)) || (same(a, d) && same(b, c)))
+    }
+}
+
+/// The opening the chain's end vertex `v` on its edge `e` lies on ([`Opened`]); `None` where
+/// the end face is no such wall.
+fn opened_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Opened> {
     let [s0, s1] = faces_of(body, e)[..] else {
         return None;
     };
@@ -965,26 +1058,67 @@ fn plan_over_at(
     let [wall] = others[..] else {
         return None;
     };
-    let Some(Quadric::Cone {
+    let quadric = Quadric::of(body, wall)?;
+    let Quadric::Cone {
         origin,
         axis,
-        radius: rw,
+        radius,
         tan,
-    }) = Quadric::of(body, wall)
+    } = quadric
     else {
         return None;
     };
-    if tan != 0.0 || !(rw > 0.0 && rw.is_finite()) {
+    if tan != 0.0 || !(radius > 0.0 && radius.is_finite()) {
         return None;
     }
     let (end, onward, p_end) = end_onward(body, e, v)?;
     // the part lies outside the cylinder: the wall faces in toward its axis
     let n = crate::cliff::outward_at(body, wall, end)?;
-    let q = end - origin;
-    let base = origin + axis * q.dot(axis);
+    let base = origin + axis * (end - origin).dot(axis);
     if (end - base).dot(n) >= 0.0 {
         return None;
     }
+    Some(Opened {
+        edge: e,
+        sides: [s0, s1],
+        wall,
+        quadric,
+        base,
+        axis,
+        radius,
+        end: (end, onward, p_end),
+    })
+}
+
+/// The plan at the end `at` of the chain on the wall of an opening cut through the part (row
+/// PF6211). The column is the wall's whole cylinder along its axis, past the part's box by the
+/// margin; the supports, the round's two faces' material carried on; the lids, the material of
+/// every other face across the wall's edges, where the opening comes out of the part. A face
+/// on the wall of one of the chain's `openings`, this one or another it runs into (row
+/// PF8692), is no lid: what lies past it is that opening, filled as well. An opening another
+/// one cuts in two has a wall face on each piece of the part: they are one opening's `walls`,
+/// under the lids of all (row PF8693). With `both` (a convex round) the fill is the column
+/// within both supports. `None` where it does not apply.
+#[allow(clippy::too_many_arguments)]
+fn plan_over_at(
+    body: &Brep,
+    at: &Opened,
+    walls: &[FaceId],
+    openings: &[Opened],
+    radius: f64,
+    near: f64,
+    size: f64,
+    both: bool,
+    cx: &mut Cx<'_>,
+) -> Option<PastOpening> {
+    let Opened {
+        sides: [s0, s1],
+        base,
+        axis,
+        radius: rw,
+        end: (end, onward, p_end),
+        ..
+    } = *at;
     let frame = frame_square_to(base, axis)?;
     let ext = body.bounding_box()?;
     // the part's extent along the axis
@@ -1032,20 +1166,22 @@ fn plan_over_at(
     };
     // the faces across the wall's edges other than the round's two: where the opening comes
     // out of the part
-    let own: Vec<Quadric> = [s0, s1]
+    let not_lids: Vec<Quadric> = [s0, s1]
         .into_iter()
         .filter_map(|f| Quadric::of(body, f))
+        .chain(openings.iter().map(|o| o.quadric))
         .collect();
-    let wf = body.face(wall)?;
     let mut lid_faces: Vec<FaceId> = Vec::new();
     let mut lids = Vec::new();
-    for u in wf.loops().flat_map(scx_brep::Loop::uses) {
+    let around = walls.iter().filter_map(|&w| body.face(w));
+    for u in around.flat_map(|w| w.loops().flat_map(scx_brep::Loop::uses)) {
         let we = u.edge();
         for h in faces_of(body, we.id()) {
-            if h == wall || h == s0 || h == s1 || lid_faces.contains(&h) {
+            if walls.contains(&h) || h == s0 || h == s1 || lid_faces.contains(&h) {
                 continue;
             }
-            if Quadric::of(body, h).is_some_and(|i| own.iter().any(|o| o.same(&i, near, size))) {
+            if Quadric::of(body, h).is_some_and(|i| not_lids.iter().any(|o| o.same(&i, near, size)))
+            {
                 continue;
             }
             let mid = edge_middle(body, we.id())?;
@@ -1064,7 +1200,7 @@ fn plan_over_at(
         // a step past the end along the edge, inside the opening
         beyond: end + onward * (0.25 * radius),
         tolerance: near,
-        wall,
+        walls: walls.to_vec(),
         both,
     })
 }
@@ -1134,17 +1270,34 @@ fn plan_over(
         .note_charged(meter.budget.used().saturating_sub(before));
     let both = bend == Some(Bend::Convex);
     let run = run_of(body, edges, failed.0);
+    let openings: Vec<Opened> = seen_at
+        .into_iter()
+        .filter(|&(_, n, _)| n == 1)
+        .filter_map(|(v, _, e)| opened_at(body, e, v))
+        .collect();
+    let near = size * FIND;
     let mut plans: Vec<PastOpening> = Vec::new();
     let mut witnessed = false;
-    for (v, n, e) in seen_at {
-        if n != 1 {
+    for at in &openings {
+        // an opening's walls are planned together, once
+        if plans.iter().any(|p| p.walls.contains(&at.wall)) {
             continue;
         }
-        if let Some(p) = plan_over_at(body, e, v, radius, size * FIND, size, both, cx) {
-            witnessed |= p.wall == failed.1 && run.contains(&e);
-            if !plans.iter().any(|q| q.wall == p.wall) {
-                plans.push(p);
+        let of_one: Vec<&Opened> = openings
+            .iter()
+            .filter(|o| o.wall == at.wall || o.one_with(at, body, near, size))
+            .collect();
+        let mut walls: Vec<FaceId> = Vec::new();
+        for o in &of_one {
+            if !walls.contains(&o.wall) {
+                walls.push(o.wall);
             }
+        }
+        if let Some(p) = plan_over_at(body, at, &walls, &openings, radius, near, size, both, cx) {
+            witnessed |= of_one
+                .iter()
+                .any(|o| o.wall == failed.1 && run.contains(&o.edge));
+            plans.push(p);
         }
     }
     Ok(witnessed.then_some(plans))
@@ -2629,7 +2782,7 @@ mod tests {
                     let bite = plan_over(&body, &picks, 26.0, (traced, wall), &mut mt, cx)
                         .unwrap()
                         .unwrap();
-                    assert!(bite.iter().all(|p| p.wall == wall), "{picks:?}");
+                    assert!(bite.iter().all(|p| p.walls == [wall]), "{picks:?}");
                 }
             }
         });

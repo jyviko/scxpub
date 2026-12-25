@@ -27,6 +27,7 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_surface::Surface;
 
 use scx_blend::BlendAsk;
 use scx_brep::EdgeId;
@@ -157,5 +158,81 @@ fn a_chamfer_passing_over_a_bite_is_the_chamfered_disc_less_the_bite() {
             "{proofs:?}: {v} vs {expected}"
         );
         assert_eq!(done.faces().len(), 5, "{proofs:?}");
+    }
+}
+
+/// The top-rim edges of `body`: those between a level face at `h` and the disc's wall.
+fn rim_edges(body: &Brep, big: f64, h: f64) -> Vec<EdgeId> {
+    let on = |f: scx_brep::FaceId| body.face(f).unwrap().surface().clone();
+    body.edges()
+        .filter(|e| {
+            let faces: Vec<Surface> = e.fins().map(|f| on(f.face)).collect();
+            faces
+                .iter()
+                .any(|s| matches!(s, Surface::Plane(p) if (p.frame().origin().z - h).abs() < 1e-6))
+                && faces.iter().any(
+                    |s| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - big).abs() < 1e-6),
+                )
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Two bites of radius 10 in the lab's disc (R 50, h 20), `turn` degrees apart, every edge of
+/// the top rim blended wider than the bites are deep: the blended disc less both bites, whether
+/// the bites overlap out past the rim (row PF8692: each one's wall was read as a lid over the
+/// other, and the round of 12 at 22.9 degrees took 25.49 too little), cross inside it with a
+/// sliver of the disc left between them, a body of its own (23 degrees, row PF8693), or stand
+/// apart. The pin refuses all three (`TooLarge`).
+///
+/// Expected volumes by hand: the blended disc (its section turned) less twice the half of the
+/// bites' union on one side of the plane between them, the height under the blend integrated
+/// in polar coordinates about that bite's centre, split where the outline or the blend's rail
+/// turns, by tanh-sinh quadrature.
+#[test]
+fn a_blend_over_two_bites_is_the_blended_disc_less_both() {
+    let (big, h, b) = (50.0, 20.0, 10.0);
+    // the faces: top, bottom, wall, the two bites and the blend; the sliver's bottom, wall,
+    // bites and blend; with the bites apart, the wall in two
+    let cases = [
+        (10.0, "round", 12.0, 144_164.517_026, 6),
+        (20.0, "round", 14.0, 140_286.216_119, 6),
+        (22.9, "round", 10.5, 144_861.105_865, 6),
+        (22.9, "round", 12.0, 142_999.855_109, 6),
+        (22.9, "chamfer", 12.0, 132_612.031_288, 6),
+        (23.0, "round", 12.0, 142_997.729_258, 11),
+        (23.0, "round", 14.0, 140_146.318_950, 11),
+        (23.0, "chamfer", 12.0, 132_610.506_334, 11),
+        (40.0, "round", 12.0, 142_996.877_789, 7),
+    ];
+    for (turn, kind, size, expected, faces) in cases {
+        let body = cut(
+            &cut(&disc(big, h), &bite(big, h, b, -85.0)),
+            &bite(big, h, b, -85.0 + turn),
+        );
+        let ask = if kind == "round" {
+            round_ask
+        } else {
+            chamfer_ask
+        };
+        let rims = rim_edges(&body, big, h);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{turn} {kind} {size} {proofs:?}");
+            let done = with_proofs(proofs, |cx| {
+                scx_blend::blend_with(
+                    &body,
+                    &[ask(rims.clone(), size)],
+                    &BlendOptions::default(),
+                    cx,
+                )
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+            sound(&what, &done);
+            let v = vol(&done);
+            assert!((v - expected).abs() < 1e-5, "{what}: {v} vs {expected}");
+            assert_eq!(done.faces().len(), faces, "{what}");
+        }
     }
 }
