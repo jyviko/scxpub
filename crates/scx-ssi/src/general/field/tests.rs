@@ -1446,3 +1446,112 @@ fn an_answer_owes_a_corner_pass_beside_its_other_debts() {
         }
     }
 }
+
+/// A horn torus of radius 1 over `v` from `lo` to `hi`, all of its turns in `u`: its pole, the
+/// origin, is at `v = 1/2` and every whole period from there.
+fn horn(lo: f64, hi: f64) -> (Surface, Extent2d) {
+    let t = Torus::horn(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    (
+        Surface::Torus(t),
+        Extent2d::from_bounds(0.0, lo, 1.0, hi).unwrap(),
+    )
+}
+
+/// The vertex on the torus at `q`, its foot there.
+fn on_horn(fs: &Surface, q: Point2) -> Placed {
+    let p = fs.point(q);
+    Placed {
+        // On the plane y = 0, whose `u` is x and `v` is -z.
+        uv: Point2::new(p.x, -p.z),
+        p,
+        q,
+        inside: true,
+        past: 0,
+        err: 1e-9,
+        residual: 0.0,
+        apart: 0.0,
+    }
+}
+
+/// A chain's end on a pole keeps the pole's `v` in the extent, a period from the one the
+/// surface names, and takes its neighbour's `u` (row PF8326); where the extent holds no copy of
+/// the pole the end is left as it was. Its residual covers the foot either way.
+#[test]
+fn an_end_on_a_pole_stays_at_the_poles_own_copy_in_the_extent() {
+    for (lo, hi, at) in [(1.49, 1.51, 1.5), (-0.51, -0.49, -0.5), (0.4, 0.6, 0.5)] {
+        let (fs, fe) = horn(lo, hi);
+        let mut end = on_horn(&fs, Point2::new(0.3, at));
+        end.q.x = 0.31;
+        let next = on_horn(&fs, Point2::new(0.3, at + 0.005));
+        for first in [true, false] {
+            let mut vs = if first { [end, next] } else { [next, end] };
+            super::ends_at_poles(&fs, &fe, 1e-6, &mut vs);
+            let v = vs[usize::from(!first)];
+            assert_eq!((v.q.x, v.q.y), (0.3, at), "{lo}: {v:?}");
+            assert!(v.residual < 1e-12, "{lo}: {v:?}");
+            assert!((fs.point(v.q) - v.p).length() <= v.residual, "{lo}: {v:?}");
+        }
+    }
+    let (fs, fe) = horn(1.501, 1.51);
+    let mut end = on_horn(&fs, Point2::new(0.31, 1.5));
+    (end.q.y, end.residual) = (1.501, 7e-3);
+    let mut vs = [end, on_horn(&fs, Point2::new(0.3, 1.505))];
+    super::ends_at_poles(&fs, &fe, 1e-6, &mut vs);
+    assert_eq!((vs[0].q, vs[0].residual), (end.q, end.residual));
+}
+
+/// A chord through a pole is cut there at the pole's copy in the extent on both sides, and
+/// where the extent holds none the residual says how far the feet given are off.
+#[test]
+fn a_cut_through_a_pole_covers_the_feet_it_gives() {
+    let down = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let ns = Surface::Plane(Plane::new(down));
+    let ne = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    for (lo, hi, want) in [(1.49, 1.51, 1.5), (1.501, 1.51, 1.501)] {
+        let (fs, fe) = horn(lo, hi);
+        let a = on_horn(&fs, Point2::new(0.0, 1.505));
+        let b = on_horn(&fs, Point2::new(0.5, 1.495));
+        assert!((ns.point(a.uv) - a.p).length() < 1e-15);
+        let o = out(&ns, &ne, &fs, &fe);
+        let (end, start, kind) = super::seam_cut(&o, &a, &b, [Some(1.0), Some(1.0)], 1e-2).unwrap();
+        assert_eq!(kind, super::NodeKind::Pole);
+        assert_eq!((end.q.y, start.q.y), (want, want));
+        assert_eq!((end.q.x, start.q.x), (0.0, 0.5));
+        for v in [end, start] {
+            let off = (fs.point(v.q) - v.p).length();
+            assert!(off <= v.residual && v.residual < off + 1e-3, "{v:?}: {off}");
+        }
+    }
+}
+
+/// A rim's corner is read as zero only where every square with an end of that side there reads it
+/// so: one beside it, or past the seam of a net that closes (row PF8326).
+#[test]
+fn a_corner_is_zero_only_where_every_square_there_reads_it_so() {
+    // A whole turn in `u`, which closes.
+    let (ns, ne) = horn(0.0, 1.0);
+    // Four squares about the turn, and a fifth above the first, off the side `v = 0`.
+    let quarter = |k: f64| Extent2d::from_bounds(0.25 * k, 0.0, 0.25 * (k + 1.0), 0.5).unwrap();
+    let above = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
+    let uvs = [
+        quarter(0.0),
+        quarter(1.0),
+        quarter(2.0),
+        quarter(3.0),
+        above,
+    ];
+    let agreed = |id: usize, e: usize, signs: Option<(usize, bool)>| {
+        let mut asked = Vec::new();
+        let p = super::side_ends(&uvs[id], 2)[e];
+        let yes = super::corner_agreed(&ns, &ne, &uvs, (id, 2, e, p), 1e-6, &mut |j, k, last| {
+            assert_eq!(k, 2);
+            asked.push((j, last));
+            signs != Some((j, last))
+        });
+        (yes, asked)
+    };
+    assert_eq!(agreed(1, 1, None), (true, vec![(2, false)]));
+    assert_eq!(agreed(1, 1, Some((2, false))), (false, vec![(2, false)]));
+    assert_eq!(agreed(0, 0, None), (true, vec![(3, true)]));
+    assert_eq!(agreed(3, 1, Some((0, false))), (false, vec![(0, false)]));
+}

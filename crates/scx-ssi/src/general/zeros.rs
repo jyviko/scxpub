@@ -868,13 +868,45 @@ fn in_square(h: Bounded, k: usize) -> Option<Bounded> {
 /// one curve leaves it, crossing it once at a simple zero of the quotient (a ruling of a wall
 /// through its straight rim on a plane). The quotient's zeros are that curve; the edge itself
 /// is the other branch, answered as a rim run. `None` otherwise: `g` is read as it is.
-pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
-    let (first, h) = quotient(g, k)?;
+///
+/// One end may be zero to its rounding (row PF8326): the curve then leaves the edge at the
+/// square's corner, into this square or the one beside it (the wall of an oblique tube and the
+/// ball about its end circle's centre: the wall touches the ball at two points of the circle,
+/// both on knot lines of the net, and the circle's mirror image leaves it there). The value is
+/// made zero at such a corner and what that moves added to the bound, and the flags say at which
+/// ends, from the edge's start. Two things are then the caller's:
+///
+/// - the squares that meet there must all read the corner so ([`zero_off_rim`]): each has its own
+///   scale and rounding, and one may sign a value that another cannot;
+/// - the bound is the quotient's, and says nothing of the row divided out. The surfaces touch at
+///   the corner, and a gap of the field's own rounding there can part the curves, or leave the
+///   square none: what is read from the quotient is where they would meet, not that they do.
+pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<(Bounded, [bool; 2])> {
+    let (first, mut h) = quotient(g, k)?;
     if first.iter().any(|x| x.abs() > g.err) {
         return None;
     }
+    let (n, m) = h.f.degrees();
+    let mut rows: Vec<f64> = (0..=n).flat_map(|i| row(&h.f, i)).collect();
+    let mut moved = 0.0_f64;
+    let mut at_end = [false; 2];
+    for (at, zero) in [0, m].into_iter().zip(&mut at_end) {
+        if let Some(x) = rows.get_mut(at)
+            && x.abs() <= h.err
+        {
+            moved = moved.max(x.abs());
+            *x = 0.0;
+            *zero = true;
+        }
+    }
+    if moved > 0.0 {
+        h = Bounded {
+            f: Bernstein2::new(n, m, rows).ok()?,
+            err: up(h.err + moved),
+        };
+    }
     let edge = Bounded {
-        f: Bernstein2::new(0, h.f.degrees().1, row(&h.f, 0)).ok()?,
+        f: Bernstein2::new(0, m, row(&h.f, 0)).ok()?,
         err: h.err,
     };
     let c = edge.f.coefficients();
@@ -884,11 +916,21 @@ pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
             err: h.err,
         })
     });
-    let apart = matches!(ends, [Some(a), Some(b)] if a != b);
-    if !apart || strict_sign(&edge.deriv_v()).is_none() {
+    if ends[0] == ends[1] || strict_sign(&edge.deriv_v()).is_none() {
         return None;
     }
-    in_square(h, k)
+    Some((in_square(h, k)?, at_end))
+}
+
+/// Whether `g` is zero along its edge `k` to its rounding and its quotient off it is zero, to its
+/// own, at the edge's start or at its end (`last`): what a square beside one whose corner
+/// [`off_rim`] made zero must read there too.
+pub(super) fn zero_off_rim(g: &Bounded, k: usize, last: bool) -> bool {
+    quotient(g, k).is_some_and(|(first, h)| {
+        let edge = row(&h.f, 0);
+        let end = if last { edge.last() } else { edge.first() };
+        first.iter().all(|x| x.abs() <= g.err) && end.is_some_and(|x| x.abs() <= h.err)
+    })
 }
 
 /// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its

@@ -455,6 +455,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
 - [`rings-with-tight-corners-refused`](#rings-with-tight-corners-refused): a tube between two rounded rectangles is refused once their corners are tight.
+- [`oblique-tube-and-end-ball-refused-by-order`](#oblique-tube-and-end-ball-refused-by-order): a tube with leaning ends joined to the ball at its end is refused when the ball comes first, and either way round when the lean is 2 degrees or less.
 
 **Looked at and not bugs** (application API gap, no kernel comparison)
 
@@ -7950,6 +7951,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin c72e97cac7, all fixes on, run): refused, `NotFitted`, its best fit 1.91e-4 and 2.07e-4 off a ring against the 1e-4 it asks. Corners of 5 build.
 - scx (row PF7807): builds each from the outlines' own arcs and lines, to the closed form, Full clean.
 - Row: none (scx right). Evidence: crates/scx-surfacing/tests/sc_closed_rings.rs `rounded_rectangles_are_their_prisms_wall`.
+
+### `oblique-tube-and-end-ball-refused-by-order`
+
+**A tube with leaning ends joined to the ball at its end is refused when the ball comes first, and either way round when the lean is small.**
+
+- Input: a tube lofted between two circles of radius 1, 20 apart, both leaning by an angle a, united with the ball of radius 1 at its end's centre, the ball's poles on the two points where the wall touches it.
+- Truth: the tube and the ball less what they share, 64.687743835 at 5 degrees and 63.976388282 at 10, in either order.
+- solidcore (pin d917cbe37f, all fixes on, run at 1, 1.5, 2, 3, 5 and 10 degrees): tube first it is right at 5 and 10. Ball first it is refused there (`Status(1001)`). At 3 it gives the right volume in both orders, but the body fails its own check. At 1, 1.5 and 2 it is refused in both orders (`Status(1001)` or `UnionLostMaterial`). With the ball's poles along the tube both orders build at 3, 5 and 10, and pass.
+- scx (row PF8326): the closed form at 1.5, 2, 3, 5 and 10 degrees, in both orders, with the ball's poles at the touches, along the tube and clear of both. At 5 degrees and less the Full check leaves some of these bodies undecided at a touch.
+- Row: none (scx right). Evidence: crates/scx-make/tests/tube_ball.rs.
 
 ### `pin-short-rational-leg-kink-rounded-away`
 

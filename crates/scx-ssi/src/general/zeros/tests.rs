@@ -1941,3 +1941,24 @@ fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
         Ok(t) => panic!("{:?} {:?}", t.chains, t.rims),
     }
 }
+
+/// Two squares side by side on a rim, one wider: the same small value where they meet is within
+/// the rounding of one's quotient and past the other's, which signs it (row PF8326). The first
+/// makes it zero and says so; the second does not read it as zero, and the caller compares them.
+#[test]
+fn a_rims_corner_may_be_zero_to_one_square_and_signed_to_the_next() {
+    // `s (t + c)` and `s (t - 1 + c)` over the unit square, the edge `s = 0`, of degree 2 in `s`.
+    let square = |a: f64, b: f64, err: f64| field([[0.0, 0.0], [0.5 * a, 0.5 * b], [a, b]], err);
+    let small = -1e-12;
+    let coarse = square(small, 1.0, 1e-12);
+    let fine = square(-1.0, small, 1e-14);
+    let (_, zero) = off_rim(&coarse, 0).unwrap();
+    assert_eq!(zero, [true, false]);
+    assert!(zero_off_rim(&coarse, 0, false));
+    assert!(!zero_off_rim(&fine, 0, true));
+    assert!(off_rim(&fine, 0).is_none());
+    // Where the finer square's own rounding holds it too, both read the corner as zero.
+    let fine = square(-1.0, small, 1e-12);
+    assert_eq!(off_rim(&fine, 0).unwrap().1, [false, true]);
+    assert!(zero_off_rim(&fine, 0, true));
+}

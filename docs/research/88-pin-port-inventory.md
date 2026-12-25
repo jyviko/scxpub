@@ -161400,3 +161400,43 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+
+
+## `PF8326` as built (2026-12-24): an oblique tube joined to the ball at its end
+
+- The case (solidcraft#36166): a tube of radius 1 lofted between two circles 20 apart, both leaning by an angle a, joined to the ball of
+  radius 1 at its end's centre. With `p` the unit vector to a point of the end circle and `x` the tube's direction, the wall is `p + t x`,
+  `t <= 0`, and it is on the ball where `t (t + 2 p . x) = 0`: the end circle, which is the wall's rim, and that circle's mirror image in the
+  plane square to `x`. The two cross at two points, where the wall is tangent to the ball. Both are corners of the net's Bézier pieces.
+- The pin: `find_boundary_start_points_under` finds start points on the wall's sides, the singular ones among them, and marches four arcs
+  from them. Not ported: scx's certified field path already divides a rim that lies on both surfaces out of the field (`zeros::off_rim`,
+  row `PF1859`) and answers the curve that leaves it, proved. It did so only where the curve leaves the rim inside a piece.
+- The changes:
+  - `off_rim` takes an edge whose quotient is zero at one corner, to its rounding, and strictly monotone. The value there is made zero and the
+    move added to the quotient's bound. Every square with an end of the rim at that corner, across the net's seam too, must read it as zero as
+    well (`corner_agreed`): each has its own scale, and where one signs the value the rim is not divided out.
+  - What that does not prove. The bound is the quotient's; the row divided out is dropped. The surfaces are tangent at the corner, and a gap
+    of the field's rounding there can part the curves, or leave the net none: the net `(1024 s, 1024 t, d + s (s + t))` over the unit square
+    misses `z = 0` for any `d > 0`, and at `d = 2^-51` its side was claimed within 2.5e-6 of an intersection. A run that comes into a
+    piece so read, at the corner or away from it, now keeps its crossing claim only where the march proves every span of it (its sampled arm is no proof): the row is missing from the
+    whole piece, and a face's extent may cut the corner off. Any other claims its distance from both surfaces alone, still reads as a
+    crossing, and owes `Owed::RimCornerLeave` (pending; the proof is row `PF8507`). All branches of the tube and the ball do.
+  - `field::ends_at_poles`: where a chain ends on a pole of the field side, its end takes the `u` of the nearest vertex off the pole. Its
+    foot's `u` is any, and a section ending on the ball's pole turned 0.015 of a period over its last chord, 3e-5 off the ball. The `v` is the
+    pole's copy in the extent nearest the old foot (a horn torus repeats its pole every period); where there is none the end is left. The
+    residual covers the foot given. `seam_cut` had the same fault and picks the copy the same way; with none in the extent it takes the
+    extent's nearest point and its residual says how far off that is. A chain that runs on through a pole, and an end whose foot is over an
+    eighth of a period off, which `seam_cut` cuts, are left as they were.
+  - `rim_join` (`scx-boolean`) does not join two arcs that meet at one uv, with no period moved, where any other open rim end lies within the
+    tolerance in space: a third arc's, whatever its contact or uv, or the far end of one of the two, so a short arc that returns to its start
+    stays apart too. Arcs that meet a period apart still join. The half circle joined to the rim passed its own end on the way, and a point
+    cuts a section once: the union proved with the tube first was refused.
+- Before, at 5 degrees: refused, but for one case seen under Sample (the poles clear of the wall, the tube first), which built a volume
+  5.9e-4 too small and passed the Full check.
+- Now, at 1.5, 2, 3, 5 and 10 degrees, three places of the poles, both orders and both modes: three faces and the closed-form volume to 1e-9
+  (60 unions, run once; the test keeps 36).
+- Open: the Full check. It finds no fault in any of them, but in 20 of the 60, all at 5 degrees or less, it leaves the wall and the ball undecided
+  (`SsiRefused`) at a point where they are tangent, mostly where the ball's pole is there. The test allows that, and only there.
+- Open: the ball as a net. Refused at 5 degrees, in both modes, as before this row; the pin builds most of these.
+- Volumes: `20 pi cos a + 4 pi / 3` less the part shared, one integral over the angle, in the test.
