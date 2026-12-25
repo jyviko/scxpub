@@ -25,7 +25,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chain, chamfer, cut, edge_at, frame, mm, refused, rel, round, sound, union, vol, with_cx,
+    block, chain, chamfer, cut, cylinder, edge_at, frame, mm, refused, rel, round, sound, union,
+    vol, with_cx,
 };
 
 /// The ball of radius `r` about `c`, its poles along z.
@@ -176,7 +177,8 @@ fn a_chamfer_of_a_ball_socket_open_at_a_plate_s_side_builds_between_sizes_that_d
 /// The NURBS twin is put on its ball and takes off the same. At radius 4, about the origin and x 2048,
 /// the products `w P` of the ball's pole are exact and the net's own side is proved. At radius 5 they
 /// round apart: the net is taken with its poles made points, which the result says
-/// (`PolesMadePoints`, row `PF7505`). With geometry promotion disabled every twin is refused.
+/// (`PolesMadePoints`, row `PF7505`). With geometry promotion disabled the chamfer rolls on the net
+/// itself, its sheet trimmed at the side (row `PF8635`), within 1e-6 of the volume it takes off.
 #[test]
 fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
     let formula = open_socket_chamfer(5.0, 6.0, 2.0);
@@ -195,11 +197,11 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
         );
         let plain = cut(&plate, &ball([x, 0.0, 0.0], r));
         let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
-        for (form, b, promoted, builds) in [
-            ("analytic", &plain, true, true),
-            ("analytic", &plain, false, true),
-            ("NURBS", &twin, true, true),
-            ("NURBS", &twin, false, false),
+        for (form, b, promoted, as_net) in [
+            ("analytic", &plain, true, false),
+            ("analytic", &plain, false, false),
+            ("NURBS", &twin, true, false),
+            ("NURBS", &twin, false, true),
         ] {
             let case = format!("{form} of {r} at x {x}, promotion {promoted}");
             let edges: Vec<EdgeId> = b
@@ -228,11 +230,6 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                 section: Section::Chord,
             };
             let done = blend(b, &[ask], cx).map(|b| b.done);
-            if !builds {
-                let e = refused(done.map(|d| d.body));
-                assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
-                continue;
-            }
             let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
             let made: Vec<f64> = (done.report.warnings.iter())
                 .filter_map(|w| match w.kind {
@@ -243,7 +240,7 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                     _ => None,
                 })
                 .collect();
-            let said = usize::from(rounded && form == "NURBS");
+            let said = usize::from(rounded && form == "NURBS" && !as_net);
             assert_eq!(made.len(), said, "{case}: {made:?}");
             assert!(
                 made.iter().all(|&by| by > 0.0 && by < 1e-12),
@@ -252,13 +249,99 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
             let after = done.body;
             sound(&case, &after);
             let taken = vol(b) - vol(&after);
-            assert!((taken - want).abs() < 1e-6, "{case}: {taken}");
+            // the net's own rim is one closed edge, its chamfer a sampled ring (row PF8635)
+            let within = if as_net { 1e-6 * want } else { 1e-6 };
+            assert!((taken - want).abs() < within, "{case}: {taken}, not {want}");
+            if as_net {
+                continue;
+            }
             // the pocket is the ball itself in both, put there on the twin
             let ball = after.faces().any(
                 |f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - r).abs() < 1e-6),
             );
             assert!(ball, "{case}: the pocket is no sphere");
         }
+    }
+}
+
+/// The chamfer 2 of the pocket's rim on the NURBS twin of `plain`, the net kept (geometry
+/// promotion off), its rim one closed edge on the circle `r` about `[x, y]` at height `z`, cut in
+/// two at a vertex with `split`.
+fn on_the_net(
+    plain: &Brep,
+    [x, y, z]: [f64; 3],
+    (r, d): (f64, f64),
+    split: bool,
+) -> (Brep, Result<Brep, InsertError>) {
+    let mut b = scx_bodyq::nurbs_twin(plain, &[]).unwrap().body;
+    let rim = |b: &Brep| -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                [0.0, 0.37, 0.8].into_iter().all(|k| {
+                    let q = curve.point(interval.min() + k * interval.length());
+                    (fmath::hypot(q.x - x, q.y - y) - r).abs() < 1e-7 && (q.z - z).abs() < 1e-7
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    assert_eq!(rim(&b).len(), 1, "the rim is one edge");
+    if split {
+        let e = rim(&b)[0];
+        let EdgeShape::Curve { interval, .. } = b.edge(e).unwrap().shape() else {
+            panic!("the rim has no curve");
+        };
+        let mut draft = b.edit();
+        draft.split_edge(e, interval.mid()).unwrap();
+        b = draft.finish(&scx_brep::Document::default()).unwrap().0;
+        assert_eq!(rim(&b).len(), 2, "the rim is two edges");
+    }
+    let doc = scx_brep::Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: rim(&b),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let done = blend(&b, &[ask], cx).map(|b| b.done.body);
+    (b, done)
+}
+
+/// Row `PF8635` (t2 1290U): the plate of [`a_ball_pocket_s_chamfer_runs_past_the_plate_s_side`]
+/// with the far edge of its top rounded 2, 13 from the pocket. The chamfer runs past the top's
+/// near side, a crease; the top's smooth end at the round is out of its reach and changes nothing.
+#[test]
+fn a_ball_pocket_s_chamfer_runs_past_a_side_of_a_top_rounded_far_off() {
+    let plate = block([-20.0, -24.0, -10.0], [40.0, 30.0, 10.0]);
+    let plate = round(&plate, &[edge_at(&plate, [-20.0, 0.0, 0.0])], 2.0).unwrap();
+    let plain = cut(&plate, &ball([0.0; 3], 5.0));
+    let (b, done) = on_the_net(&plain, [0.0; 3], (5.0, 2.0), false);
+    let after = done.unwrap();
+    sound("rounded far off", &after);
+    let taken = vol(&b) - vol(&after);
+    let want = 62.128_810_801_355;
+    assert!((taken - want).abs() < 1e-6 * want, "{taken}, not {want}");
+}
+
+/// Row `PF8635` (t2 1290U), the case lab's `hole_rim_over_round` at `hx` 20, chamfer 12: a hole in
+/// the flat of a plate whose edge is rounded 10, chamfered so far that its foot on the top rolls
+/// on down the round, a face the rim does not run along. The body is 19071.615069 (an integral
+/// apart from the kernel); the sheet of the flat run on past it gave 19197.036. Refused, whether
+/// the rim is one edge or two.
+#[test]
+fn a_hole_s_chamfer_that_rolls_on_onto_a_round_beside_its_top_is_refused() {
+    let plate = block([0.0; 3], [50.0, 50.0, 10.0]);
+    let plate = round(&plate, &[edge_at(&plate, [0.0, 25.0, 10.0])], 10.0).unwrap();
+    let hole = cylinder([20.0, 25.0, -1.0], [0.0, 0.0, 1.0], 5.0, 12.0);
+    let plain = cut(&plate, &hole);
+    for split in [false, true] {
+        let e = refused(on_the_net(&plain, [20.0, 25.0, 10.0], (5.0, 12.0), split).1);
+        assert_eq!(e.name(), "blend_unrolled", "split {split}: {e:?}");
     }
 }
 
@@ -418,7 +501,8 @@ impl Hole {
 /// whatever is a net: the plate's planes with the wall kept, the wall alone, or both. A ball leaning in
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
-/// plane, and the blend is refused.
+/// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
+/// volume they take off, and so does one round (row `PF8635`); the other rounds are refused.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -487,7 +571,8 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                         cx,
                     );
                     let done = done.map(|b| b.done.body);
-                    if !promoted {
+                    let one_round = (hole, gap, *nets) == (Hole::Bore, 5.5, "planes");
+                    if !promoted && round && !one_round {
                         let e = refused(done);
                         assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
                         continue;
@@ -495,7 +580,9 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                     let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     sound(&case, &after);
                     let taken = vol(b) - vol(&after);
-                    assert!((taken - want).abs() < 1e-7, "{case}: {taken} for {want}");
+                    // a chamfer or a round on a net is a sampled ring (row PF8635)
+                    let within = if promoted { 1e-7 } else { 1e-6 * want };
+                    assert!((taken - want).abs() < within, "{case}: {taken} for {want}");
                 }
             }
         }

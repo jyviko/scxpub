@@ -1091,6 +1091,51 @@ fn a_spline_lying_on_a_plane_face_cuts_it_in_two() {
     assert!((volume(&r.done.body) - 1.0).abs() <= 1e-9);
 }
 
+/// Row PF8635: an arc on a cap from one vertex of its rim to another, tangent to the rim at
+/// both and bending off it into the cap, as a base cuts the round of a wall's top edge that runs
+/// past it. The arc and each piece of the rim share both ends and leave them along one line: the
+/// piece round the back the opposite way, the one beside it the same way, told apart by their
+/// bends alone. Truth: the lune between them is the rim's segment less the cubic's, whose areas
+/// over their chord are `a - sin a cos a` and an integral of the cubic, with `a` half its angle.
+#[test]
+fn an_arc_tangent_to_a_rim_at_both_ends_cuts_a_lune_from_its_cap() {
+    let (can, top) = can();
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let a = 0.6_f64;
+    let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+    // `middle` 0 leaves the wall's seam between the ends, a vertex of the rim there
+    for (middle, back) in [(2.0, 0.7), (0.0, 0.7), (2.0, 0.95)] {
+        let rim = |t: f64, z: f64| [fmath::cos(middle + t), fmath::sin(middle + t), z];
+        let up = |t: f64| {
+            let [p, q] = [rim(t, 0.0), rim(t, 1.0)].map(|[x, y, z]| Point3::new(x, y, z));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            Cut::over(Curve::Line(Line::through(p, q).unwrap()), over)
+        };
+        let split = run(&can, wall, &[up(-a), up(a)]).unwrap().done.body;
+        // the cubic nearest the rim has handles 4/3 tan(a/2): shorter ones bend off it inside
+        let h = back * 4.0 / 3.0 * fmath::tan(0.5 * a);
+        let handle = |t: f64, way: f64| {
+            let p = rim(t, 1.0);
+            [p[0] - way * h * p[1], p[1] + way * h * p[0], 1.0]
+        };
+        let points = vec![rim(-a, 1.0), handle(-a, 1.0), handle(a, -1.0), rim(a, 1.0)];
+        let kv =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cut = Cut::whole(Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
+        )));
+        let r = run(&split, top, &[cut]).unwrap();
+        let cubic = 9.0 * h * sin * (h * cos / 10.0 + 4.0 * (sin - h * cos) / 30.0);
+        let lune = a - sin * cos - cubic;
+        assert_areas(&r, &[lune, PI - lune]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+    }
+}
+
 /// PF8341: a line along a net wall, inside it by the zone itself. A net's points are read more
 /// coarsely than the pcurve's fit asks, so whether the line is on the face is undecided, and the
 /// imprint says that, not that the line is off the face. A thousandth past the zone it is off the

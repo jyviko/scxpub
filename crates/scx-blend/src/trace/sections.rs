@@ -326,6 +326,7 @@ fn marched(
         for t in order {
             stop.check()?;
             budget.charge(1)?;
+            seed = r.start(t, (last, seed), budget, stop)?;
             let near = if proved {
                 None
             } else {
@@ -409,6 +410,61 @@ fn marched(
 pub(crate) const SETTLED: f64 = 1e-3;
 
 impl Rolling<'_> {
+    /// Where Newton starts for the section at `t`: at the feet `last` of the section at `from`,
+    /// or, for a chamfer held along its faces' sections ([`Blend::held_along`]) still on the
+    /// run's own supports, on the run's traced rails there. Its distances are read along the
+    /// faces from the edge, and from feet a sixteenth of a whole rim away its Newton does not
+    /// settle, or settles on the mirror root across the edge (row `PF8635`). A foot past its
+    /// rail's end is moved from the last section's as the edge itself moves on its support.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn start(
+        &self,
+        t: f64,
+        (from, last): (f64, [Point2; 2]),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[Point2; 2], TraceError> {
+        if self.faces != self.run.faces() || !self.blend.held_along() {
+            return Ok(last);
+        }
+        let mut out = last;
+        let supports = self.blend.supports();
+        for ((s, over), at) in supports.iter().zip(self.run.rails()).zip(&mut out) {
+            if over[0] <= t && t <= over[1] {
+                *at = s.rail().point(t);
+                continue;
+            }
+            let surface = s.surface();
+            let mut edge = [Point2::new(0.0, 0.0); 2];
+            let mut read = true;
+            for (e, x) in edge.iter_mut().zip([from, t]) {
+                budget.charge(1)?;
+                stop.check()?;
+                match surface.invert(self.blend.spine().point(x), None, None, budget, stop) {
+                    Ok(on) => *e = on.foot().at,
+                    Err(_) => read = false,
+                }
+            }
+            if !read {
+                continue;
+            }
+            // the shorter way round a period
+            let d = surface.domain();
+            let step = |by: f64, period: Option<f64>| match period {
+                Some(p) => by - p * (by / p).round(),
+                None => by,
+            };
+            *at = Point2::new(
+                at.x + step(edge[1].x - edge[0].x, d.u.period()),
+                at.y + step(edge[1].y - edge[0].y, d.v.period()),
+            );
+        }
+        Ok(out)
+    }
+
     /// The unproved section at `t`; `None` where it does not settle or a foot of it is off
     /// its face.
     fn near(

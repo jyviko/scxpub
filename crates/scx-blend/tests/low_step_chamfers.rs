@@ -23,7 +23,7 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
-use scx_brep::Brep;
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
@@ -198,6 +198,23 @@ fn a_low_boss_s_rim_and_the_disc_s_are_each_chamfered_as_alone() {
     // the boss's foot kept: the disc's takes `2 pi rho 2 (rho - 19.5)`
     let kept = 2.0 * ring(19.5, 19.5, 20.0) + ring(18.5, 18.5, 19.5);
     both_take("boss kept", &body, at, kept, |b, e| chamfer(b, e, 1.0));
+    // the same with either rim cut in two at a vertex
+    for p in at {
+        let rim = edge_at(&body, p);
+        let EdgeShape::Curve { interval, .. } = body.edge(rim).unwrap().shape() else {
+            panic!("the rim has no curve");
+        };
+        let mut draft = body.edit();
+        draft.split_edge(rim, interval.mid()).unwrap();
+        let split = draft.finish(&Document::default()).unwrap().0;
+        both_take("split", &split, at, takes, |b, e| {
+            let halves = [p[0], -p[0]].map(|y| edge_at(b, [0.0, y, p[2]]));
+            assert_ne!(halves[0], halves[1], "the rim is one edge");
+            let mut all = e.to_vec();
+            all.extend(halves.into_iter().filter(|h| !e.contains(h)));
+            chamfer_past(b, &all)
+        });
+    }
 }
 
 /// The step turned so that its long edges, and both ways across them, run aslant the axes: the
