@@ -407,11 +407,9 @@ point cyl_tip_1_2_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5714.75883820049,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25102.076770035754}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25082.417393
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
+  expect truth 25082.417393 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
+  twin scx PF6548 faces:7/10 right=analytic
+  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; each bevel is two faces, parted where it crosses the start of the rod's net, on the +y side; and the rod's side is two, parted under the rod by an edge of one wall's part that the union leaves (PF6548)
 
 point cyl_below_sstar
   note Rod, 5 degrees, zA 6.15, chamfer 1.41 just below s* 1.412942: option F truth (zzME, tests/data/chamfer_wrap) 25064.625573. The pin builds 25096.803669, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
@@ -442,11 +440,9 @@ point cyl_below_sstar_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.354611042208,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.80366891345}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25064.625573
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
+  expect truth 25064.625573 tol 0.001 bug pin-groove-rim-chamfer-short-of-option-f
+  twin scx PF6548 faces:7/9 right=analytic
+  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; each bevel is two faces, parted where it crosses the start of the rod's net, on the +y side (PF6548)
 
 point cyl_above_sstar
   note Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).
@@ -478,11 +474,7 @@ point cyl_above_sstar_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.303479017168,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.556005109207}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25063.66482
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
+  expect truth 25063.66482 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point cyl_wrap
   note Rod, 5 degrees, zA 6.15, chamfer 1.5 (option F, the rim chamfers run on round the rod and close on themselves): option F truth (zzME, tests/data/chamfer_wrap) 25055.554355. The pin builds 25094.602359, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
@@ -514,11 +506,7 @@ point cyl_wrap_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5712.951359347855,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.602359412926}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25055.554355
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
+  expect truth 25055.554355 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point cyl_wrap_prove
   note cyl_wrap under Prove: option F truth (zzME, tests/data/chamfer_wrap) 25055.554355. The pin builds 25094.602359, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
@@ -550,11 +538,7 @@ point cyl_wrap_prove_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5712.951359511787,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.60235941294}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25055.554355
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
+  expect truth 25055.554355 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point torus_tip_1_2
   note Torus, 5 degrees, zA 6.15, chamfer 1.2 below s* (1.412942): F truth (zzME, wrap_truth.py) 69036.95441 (1e-5); the pin builds 69056.385691. The pin builds 69056.385691, cutting less than F. scx: F (groove_tip::host); tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).
@@ -1025,11 +1009,7 @@ point cyl_wrap_za6_nurbs
   param tilt 0.0
   param zA 6.0
   pin {"area":5716.346517543915,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25092.310660186205}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25053.63473
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
-  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
+  expect truth 25053.63473 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point cyl_tilt_chamfer
   note PF6375 at the tilt it asked for: the rod's slit turned 20 degrees, both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (tests/data/chamfer_wrap/union_truth.py, docs/12 pin-groove-rim-chamfer-short-of-option-f). scx builds it as that union (PF7999); the pin refuses it (FaceClosesToPoint).
@@ -1048,7 +1028,7 @@ point cyl_tilt_chamfer
   expect truth 25053.643489 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
 
 point cyl_tilt_chamfer_nurbs
-  note NURBS twin of cyl_tilt_chamfer: both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (docs/12 pin-groove-rim-chamfer-short-of-option-f). scx refuses it (blend_corner_solve). The pin, which refuses the analytic faces, builds a valid body here, 25092.370720: 38.73 too little removed. Waits on PF1992 as the untilted rod does.
+  note NURBS twin of cyl_tilt_chamfer: both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (docs/12 pin-groove-rim-chamfer-short-of-option-f). scx builds it as on the analytic faces (PF6375). The pin, which refuses the analytic faces, builds a valid body here, 25092.370720: 38.73 too little removed.
   row PF6375
   mode sample
   param blend chamfer
@@ -1061,12 +1041,9 @@ point cyl_tilt_chamfer_nurbs
   param tilt 20.0
   param zA 6.0
   pin {"area":5721.756336284909,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":25092.37071979899}
-  pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25053.643489
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
-  twin scx PF6375 verdict right=analytic
+  expect truth 25053.643489 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
   twin pin PF6375 verdict right=undecided
-  equivalence required the grooved rod is one solid whichever form its faces have (cyl_tilt_groove and its twin), so its chamfer is one body, the truth in the note. The pin refuses it from the analytic faces and builds another solid from the NURBS ones, so neither of its answers is right; scx builds the analytic faces' at the truth and refuses the images
+  equivalence required the grooved rod is one solid whichever form its faces have (cyl_tilt_groove and its twin), so its chamfer is one body, the truth in the note. The pin refuses it from the analytic faces and builds another solid from the NURBS ones, so neither of its answers is right; scx builds both at the truth
 
 point torus_tilt20_chamfer
   note PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cut 11.68 too much until PF7095, one offset held round each rim. The pin refuses (BlendFailed).

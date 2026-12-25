@@ -166687,3 +166687,35 @@ one stretch of surface a side, with a bound round all their bands. A sliver cut 
 left to a weld's or a neck's record only where that is on the edge's faces and the faces crossed
 (or their stretch) and the whole curve from the crossing to the end is proved inside it
 (`loss.rs`); else both are recorded, which only widens the bound.
+- NURBS twins of the rod: PF6375, below.
+
+## PF6375 as built (2026-12-25): a slit rod's rims are chamfered on nets as on the rod
+
+- A V-groove across a rod whose faces are nets, both rims chamfered equally, was the blend's: right where its mitre is
+  traced, refused on narrow slits (`blend_overflow`) and most turned ones (`blend_mitre`). It is option F now.
+- **The net is not read as a rod.** `groove_tip::host::Straight` asks its control points: it closes exactly one way and not the
+  other, records no period, and each row across is the first moved along one line, within the zone and at the same weights.
+  Whatever its section, geometry promotion has no part in it.
+- **One construction, the union** (`Slit::united`, PF7095, PF7393), mirrored or not. On the 20 slits of `RODS` in both modes:
+  the union builds all 40; the trim on the bisector with the blend's mitre below the wrap 32, and under Prove it lost one
+  (zA 8, 45 degrees, s 0.3) the blend had built; the blend alone 14.
+- **Taken only where the groove is all its walls cut** (review 1292P): seen along the rod, the root's line meets the section at
+  the two tips alone. Asked of the control points, by the variation diminishing property; else the blend's. A closed section
+  need not be round: with two lobes and the groove in one, each wall's plane cuts both, and the union took the other lobe's
+  share out of the solid (2.330 for about 0.096), the check clean.
+- **Taken only where the picked solid is the grooved rod alone** (the body may have others, which are not met): the rod, two walls and two ends of one loop each, clear of both whole rims by the
+  size and the rod's reach, with all of each end (an enclosure). The analytic rod has a plain rod made for it (`plain_rod`), a net has none, so beside a hole or
+  near an end the chamfer is the blend's as before (tested: it takes the integral's).
+- **248 slits** (zA 6 to 8, leans 0 to 45, turned 0 to 20, s 0.3 to 1.6, close by 1.39 to 1.42), each in Sample and Prove, against
+  the integral of `chamfer_wrap/rod_union.py`:
+  | | before | now |
+  |---|---|---|
+  | built | 248 | 487 |
+  | with a finding | 9 | 0 |
+  | refused | 248 | 9 |
+  None lost.
+- **Refused still, by the Boolean's name** (PF9023), before too: zA 6, leans 10, turned 20, s 1.6, both modes; zA 6.15, leans 5: s 1.4129 straight,
+  both modes (4e-5 short of s*); turned 5 at 1.4, turned 15 at 1.39, 1.4, 1.405 and 1.41, Prove only.
+- zA 6.15, leans 5, turned 5, s 1.41 under Prove: one pair is left undecided, no finding.
+- sampled: `Owed::EditPairs` on the bevels, as every union (PF7435). Bodies the blend built before on such nets did not owe it.
+- Lab: `cyl_tip_1_2`, `cyl_below_sstar`, `cyl_above_sstar`, `cyl_wrap`, `cyl_wrap_prove`, `cyl_wrap_za6` and `cyl_tilt_chamfer` on nets are at truth.

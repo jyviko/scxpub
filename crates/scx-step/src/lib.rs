@@ -1,4 +1,3 @@
-
 // Written for solidcorex (docs/research/74-step6-idiom-prep.md §6, §19, §29).
 //! STEP import and export of solids and sheets, on [`scx_p21`].
 //!

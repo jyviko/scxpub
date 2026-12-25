@@ -59,11 +59,12 @@
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
 //! images of these faces are not taken (until PF6194 settles their reading).
 //!
-//! The same groove on an analytic torus (a torus's tube) or cylinder (a rod) has no cone for a
-//! rim's chamfer: there the law is built from each wall's whole-rim chamfer by the blend
-//! ([`host`], rows `PF6268`, `PF6270`, `PF7999`), chosen up front from the host's kind. So is it on
-//! a net that closes both ways, as a torus's image does (row `PF6337`), read as the net it is. Any
-//! other chamfer (one rim, a rod or its walls on nets, a coil's helicoidal walls) is the blend's.
+//! The same groove on a torus (a torus's tube) or a rod has no cone for a rim's chamfer: there the
+//! law is built from each wall's whole-rim chamfer by the blend ([`host`], rows `PF6268`,
+//! `PF6270`, `PF7999`), chosen up front from the host's kind: a torus, a cylinder, or a net that
+//! closes both ways or runs straight, as their images do, read as the net it is (rows `PF6337`,
+//! `PF6375`). Any other chamfer (one rim, a coil's helicoidal walls) is the blend's.
+
 mod host;
 mod host_seam;
 pub(crate) use host::carried;
@@ -551,10 +552,9 @@ pub(crate) fn chamfer_closing_groove(
     // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
-    if body
-        .face(g.ball)
-        .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)) || host::rings(f.surface()))
-    {
+    let zone = body.resolution().zone().mm();
+    let host = body.face(g.ball);
+    if host.is_some_and(|f| host::takes(f.surface(), zone)) {
         return host::option_f(body, asks, &g, opts, cx);
     }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run

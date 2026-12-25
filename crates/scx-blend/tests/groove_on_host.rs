@@ -25,13 +25,17 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
-use scx_curve::{Closest, Curve};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Origin, UseGeom};
+use scx_curve::{Closest, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{Net, ParamAxis};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -1419,15 +1423,22 @@ const RODS: [(f64, [f64; 2], f64, f64, f64); 26] = [
     (6.0, [0.0, 10.0], 0.0, 1.6, 25_042.411_199),
 ];
 
-/// Each of [`RODS`] cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
+/// Each of `rods` cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
 /// run round just where they do, where the rims are nowhere over `2 s` apart: on the plain slit
-/// past `s* = (10 + zA) tan(half)`.
-fn rods_at_option_f(proofs: Proofs) {
+/// past `s* = (10 + zA) tan(half)`. With `nets`, every face on its NURBS image and geometry
+/// promotion off.
+fn rods_at_option_f(rods: &[(f64, [f64; 2], f64, f64, f64)], proofs: Proofs, nets: bool) {
     let mut off = Vec::new();
-    for (z_a, leans, tilt, s, want) in RODS {
-        let what = format!("rod zA {z_a} walls {leans:?} tilt {tilt} s {s} {proofs:?}");
+    for &(z_a, leans, tilt, s, want) in rods {
+        let what = format!("rod zA {z_a} walls {leans:?} tilt {tilt} s {s} {proofs:?} nets {nets}");
         let body = leaning(0.0, false, z_a, leans, tilt, proofs);
-        let (out, said) = match chamfer_under(&body, &rims(&body), s, proofs) {
+        let edges = rims(&body);
+        let made = if nets {
+            chamfer_told(&on_nets(&body), &edges, s, (false, proofs))
+        } else {
+            chamfer_under(&body, &edges, s, proofs)
+        };
+        let (out, said) = match made {
             Ok(made) => made,
             Err(e) => {
                 off.push(format!("{what}: {e}"));
@@ -1455,12 +1466,51 @@ fn rods_at_option_f(proofs: Proofs) {
 
 #[test]
 fn a_slit_rod_has_both_rims_chamfered_at_option_f() {
-    rods_at_option_f(Proofs::Sample);
+    rods_at_option_f(&RODS, Proofs::Sample, false);
 }
 
 #[test]
 fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
-    rods_at_option_f(Proofs::Prove);
+    rods_at_option_f(&RODS, Proofs::Prove, false);
+}
+
+/// Row `PF6375`: the same solids with every face on its NURBS image, whose net starts along the
+/// rod's side, so that each rail crosses the start. The volumes are the integral's as they are.
+/// Three rows are [`the_slit_rods_nurbs_twins_still_open`]'s.
+#[test]
+fn a_slit_rods_nurbs_twin_has_both_rims_chamfered_at_option_f() {
+    let rods = [&RODS[..18], &RODS[19..20], &RODS[22..]].concat();
+    rods_at_option_f(&rods, Proofs::Sample, true);
+}
+
+/// One of each kind: wide, turned, short of `s*` and past it, narrow, square, of two leans.
+#[test]
+fn a_slit_rods_nurbs_twin_is_chamfered_at_option_f_under_prove() {
+    let rods = [0, 1, 2, 3, 5, 9, 12, 16, 24].map(|i| RODS[i]);
+    rods_at_option_f(&rods, Proofs::Prove, true);
+}
+
+/// What the twins of [`RODS`] do not reach yet (row `PF9023`). A hair short of the size at which the
+/// bevels run round, the two walls' parts are not united on nets and the chamfer is refused by name;
+/// turned 0.1 the body is at its volume with nothing found wrong, but the check leaves one crossing
+/// of the two bevels undecided.
+#[test]
+fn the_slit_rods_nurbs_twins_still_open() {
+    let made = |(z_a, leans, tilt, s, _): (f64, [f64; 2], f64, f64, f64)| {
+        let body = leaning(0.0, false, z_a, leans, tilt, Proofs::Sample);
+        let edges = rims(&body);
+        chamfer_nets(&on_nets(&body), &edges, s, (false, Proofs::Sample))
+    };
+    for rod in [RODS[20], RODS[21]] {
+        let got = made(rod).map(|b| vol(&b));
+        let named = |e: &InsertError| e.to_string().contains("two rims is not cut");
+        assert!(got.as_ref().is_err_and(named), "{rod:?}: {got:?}");
+    }
+    let (out, want) = (made(RODS[18]).unwrap(), RODS[18].4);
+    assert!((vol(&out) - want).abs() < volume_within(5.0, 1.2));
+    let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.list.is_empty() && report.class == scx_check::Class::Solid);
+    assert_eq!(report.undecided.len(), 1, "{:?}", report.undecided);
 }
 
 /// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either
@@ -1531,6 +1581,150 @@ fn a_rods_slit_is_chamfered_beside_its_other_faces() {
                         "{what} turned {tilt} {proofs:?}: took {took} for {takes}, {report:?}"
                     ));
                 }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// Row `PF6375`: a slit rod's twin with more on it than the slit is not united: a hole beside the slit,
+/// or the rod's end 5 from it, stands within reach of a wall's whole rim. It is blended as it was, and
+/// takes what the plain rod's chamfer does.
+#[test]
+fn a_slit_rods_nurbs_twin_is_chamfered_beside_its_other_faces() {
+    let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, long: f64| {
+        with_cx(|cx| {
+            let made = scx_make::cylinder(&frame(o, z, x), mm(r), mm(long), cx);
+            made.unwrap().body
+        })
+    };
+    let past_5 = cylinder(
+        [5.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        12.0,
+        60.0,
+    );
+    let hole = cylinder(
+        [9.0, -15.0, -1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        2.0,
+        30.0,
+    );
+    let mut off = Vec::new();
+    for (tilt, chamfered) in [(0.0, 25_105.411_038), (15.0, 25_104.454_810)] {
+        let plain = grooved_turned(false, 8.0, 45.0, tilt, Proofs::Sample);
+        let takes = vol(&plain) - chamfered;
+        for (what, tool) in [("near its end", &past_5), ("a hole", &hole)] {
+            let body = boolean_under(&plain, tool, BooleanOp::Subtract, Proofs::Sample);
+            let edges = rims(&body);
+            let net = on_nets(&body);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{what} turned {tilt} {proofs:?}");
+                match chamfer_nets(&net, &edges, 0.3, (false, proofs)) {
+                    Err(e) => off.push(format!("{what}: {e}")),
+                    Ok(out) => {
+                        sound(&what, &out);
+                        let took = vol(&body) - vol(&out);
+                        if (took - takes).abs() > volume_within(45.0, 0.3) {
+                            off.push(format!("{what}: took {took} for {takes}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// A second solid in the part, a small ball standing in the groove's opening clear of both walls,
+/// is no part of what is picked: the rod's twin is chamfered and the ball stays (review 1287W).
+#[test]
+fn a_ball_in_a_slit_rods_opening_stays_on_nets() {
+    let rod = leaning(0.0, false, 7.0, [0.0, 30.0], 0.0, Proofs::Sample);
+    let ball = with_cx(|cx| {
+        let f = frame([0.43, 0.0, 8.5], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sphere(&f, mm(0.05), cx).unwrap().body
+    });
+    let edges = rims(&rod);
+    let at = |body: &Brep, e: EdgeId| {
+        let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            panic!("a rim is a curve");
+        };
+        curve.point(interval.mid())
+    };
+    let body = boolean_under(&rod, &ball, BooleanOp::Union, Proofs::Sample);
+    // the rod's rims in the body of two solids
+    let edges: Vec<EdgeId> = edges
+        .iter()
+        .map(|&e| {
+            let p = at(&rod, e);
+            let near = |x: &EdgeId| {
+                matches!(body.edge(*x).unwrap().shape(), EdgeShape::Curve { .. })
+                    && at(&body, *x).distance(p) < 1e-6
+            };
+            body.edges()
+                .map(scx_brep::Edge::id)
+                .find(near)
+                .expect("the rim is kept")
+        })
+        .collect();
+    let net = on_nets(&body);
+    let small = 4.0 / 3.0 * PI * 0.05 * 0.05 * 0.05;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let out = chamfer_nets(&net, &edges, 1.0, (false, proofs)).unwrap();
+        sound("a ball in the opening", &out);
+        let want = 25_094.615_707 + small;
+        let got = vol(&out);
+        assert!(
+            (got - want).abs() < volume_within(30.0, 1.0),
+            "{proofs:?}: {got} for {want}"
+        );
+        // the allowance above is no more than the ball: it is there by its own face
+        let on_ball = |p: Point3| (p.distance(Point3::new(0.43, 0.0, 8.5)) - 0.05).abs() < 1e-6;
+        let kept = out.vertices().any(|v| on_ball(v.point()));
+        assert!(kept, "{proofs:?}: the ball is gone");
+    }
+}
+
+/// A bar over a turned slit's opening, clear of the host, is no part of what is picked, on nets as
+/// on the host's own surfaces (review 1289S): it is there whole when the rims are chamfered.
+#[test]
+fn a_bar_over_a_turned_slits_opening_stays_on_nets() {
+    let (st, ct) = fmath::sin_cos(15.0_f64.to_radians());
+    let bar = with_cx(|cx| {
+        let (x, y) = (-0.55, -0.02);
+        let at = [ct * x - st * y, st * x + ct * y, 10.05];
+        let f = frame(at, [0.0, 0.0, 1.0], [ct, st, 0.0]);
+        scx_make::block(&f, [mm(1.1), mm(0.04), mm(0.04)], cx)
+            .unwrap()
+            .body
+    });
+    let mut off = Vec::new();
+    for torus in [true, false] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("torus {torus} {proofs:?}");
+            let host = leaning(0.0, torus, 6.15, [5.0; 2], 15.0, proofs);
+            let body = boolean_under(&host, &bar, BooleanOp::Union, proofs);
+            assert_eq!(body.lumps().count(), 2, "{what}");
+            let of = |b: &Brep| chamfer_nets(&on_nets(b), &rims(b), 0.6, (false, proofs));
+            let (alone, out) = match (of(&host), of(&body)) {
+                (Ok(alone), Ok(out)) => (alone, out),
+                (a, b) => {
+                    let [a, b] = [a, b].map(|r| r.map(|b| vol(&b)));
+                    off.push(format!("{what}: alone {a:?}, with the bar {b:?}"));
+                    continue;
+                }
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mid = Point3::new(0.0, 0.0, 10.07);
+            let inside = scx_bodyq::classify_point(&out, mid, &mut budget, &stop).unwrap();
+            let held =
+                matches!(inside, scx_bodyq::PointClass::In(r) if out.lumps().any(|l| l == r));
+            let (n, more) = (out.lumps().count(), vol(&out) - vol(&alone));
+            if n != 2 || !held || (more - vol(&bar)).abs() > 1e-6 {
+                off.push(format!("{what}: {n} solids, {more} more, {inside:?}"));
             }
         }
     }
@@ -1691,6 +1885,179 @@ fn the_rest_of_the_body_is_not_cut_with_the_slit() {
     assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
+/// The curve of degree two whose control points are `at` with the weights `w` on `knots`, a double knot
+/// at each joint, bent by `(x, y, z) -> (x, y, z / 2 + y^2 / 10)`: a square, so exact at degree four.
+fn bent_net(knots: &[f64], at: &[[f64; 3]], w: &[f64]) -> (KnotVector, Vec<[f64; 3]>, Vec<f64>) {
+    let mut joints = knots.to_vec();
+    joints.dedup();
+    assert_eq!(at.len(), 2 * joints.len() - 1);
+    let (two, four) = ([1.0, 2.0, 1.0], [1.0, 4.0, 6.0, 4.0, 1.0]);
+    let (mut points, mut weights) = (vec![], vec![]);
+    for span in 0..joints.len() - 1 {
+        let h = [0, 1, 2].map(|k| {
+            let ([_, y, z], w) = (at[2 * span + k], w[2 * span + k]);
+            [y * w, z * w, w]
+        });
+        for (k, all) in four.into_iter().enumerate().skip(usize::from(span > 0)) {
+            let mut sum = [0.0; 3];
+            for i in 0..3 {
+                for j in (0..3).filter(|j| i + j == k) {
+                    let c = two[i] * two[j] / all;
+                    let ([y, z, w], [y1, _, w1]) = (h[i], h[j]);
+                    sum[0] += c * y * w1;
+                    sum[1] += c * (0.5 * z * w1 + 0.1 * y * y1);
+                    sum[2] += c * w * w1;
+                }
+            }
+            points.push([at[0][0], sum[0] / sum[2], sum[1] / sum[2]]);
+            weights.push(sum[2]);
+        }
+    }
+    let last = joints.len() - 1;
+    let knots = joints
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &k)| vec![k; if i == 0 || i == last { 5 } else { 4 }]);
+    (
+        KnotVector::new(4, knots.collect()).unwrap(),
+        points,
+        weights,
+    )
+}
+
+/// A rod of two lobes along x: the section of the rod of radius 10, its seam at the bottom, half as
+/// high and sheared up by `y^2 / 10`: `y = 10 cos t`, `z = 5 sin t + 10 cos^2 t` (review 1292P).
+fn two_lobes() -> Brep {
+    let rod = with_cx(|cx| {
+        let f = frame([-80.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+        let made = scx_make::cylinder(&f, mm(10.0), mm(160.0), cx);
+        made.unwrap().body
+    });
+    let bent = |p: Point3| Point3::new(p.x, p.y, 0.5 * p.z + 0.1 * p.y * p.y);
+    let mut draft = rod.edit();
+    let round = 2.0 * PI * 10.0;
+    let side = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    let side = rod.faces().find(side).unwrap();
+    let Surface::Cylinder(c) = side.surface() else {
+        panic!("the side is round");
+    };
+    let turn = Extent1d::new(0.0, round).unwrap();
+    let long = Extent1d::new(0.0, 160.0).unwrap();
+    let was = c.to_nurbs(&Extent2d::from_intervals(turn, long)).unwrap();
+    // the section, its ends one point to the bit
+    let (old, w) = (was.points(), was.weights().unwrap());
+    let rows = 0..old.nrows();
+    let at: Vec<_> = rows.clone().map(|i| *old.get(i, 0).unwrap()).collect();
+    let w: Vec<_> = rows.map(|i| *w.get(i, 0).unwrap()).collect();
+    let (on, mut section, mut w) = bent_net(was.knot_vector(ParamAxis::U).knots(), &at, &w);
+    let n = section.len();
+    (section[n - 1], w[n - 1]) = (section[0], w[0]);
+    let across = |x: f64| section.iter().map(move |&[_, y, z]| [x, y, z]);
+    let points = across(0.0).flat_map(|[_, y, z]| [-80.0, 80.0].map(|x| [x, y, z]));
+    let net = NurbsSurface::<3>::new(
+        on.clone(),
+        was.knot_vector(ParamAxis::V).clone(),
+        Net::new(n, 2, points.collect()).unwrap(),
+        Some(Net::new(n, 2, w.iter().flat_map(|&w| [w; 2]).collect()).unwrap()),
+    );
+    draft.face_mut(side.id()).unwrap().surface = Surface::Nurbs(Arc::new(net.unwrap()));
+    for e in rod.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("an edge of the rod is a curve");
+        };
+        let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+        if !matches!(curve, Curve::Circle(_)) {
+            // the seam, along the rod
+            let ends = ends.map(|p| bent(p).to_array()).to_vec();
+            let (a, b) = (interval.min(), interval.max());
+            let on = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let line = NurbsCurve::<3>::new(on, ends, None).unwrap();
+            draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(line)),
+                interval: *interval,
+            };
+            continue;
+        }
+        // a rim runs as the net does, and on the net's own parameter
+        let x = ends[0].x;
+        let quarter = curve.point(interval.min() + 0.25 * interval.length());
+        let u = Point2::new(0.25 * round, 0.0);
+        assert!((side.surface().point(u).y - quarter.y).abs() < 1e-9);
+        for f in rod.faces() {
+            for l in &mut draft.face_mut(f.id()).unwrap().loops {
+                for u in l.uses.iter_mut().filter(|u| u.edge == e.id()) {
+                    let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                        panic!("a rim has its image on each face");
+                    };
+                    let image = if let Surface::Plane(cap) = f.surface() {
+                        let (o, i, j) = (cap.frame().origin(), cap.frame().x(), cap.frame().y());
+                        let flat = |p: [f64; 3]| {
+                            let v = Point3::from(p) - o;
+                            [v.dot(Vec3::from(i)), v.dot(Vec3::from(j))]
+                        };
+                        let at = across(x).map(flat).collect();
+                        NurbsCurve::<2>::new(on.clone(), at, Some(w.clone()))
+                    } else {
+                        let on = KnotVector::new(1, vec![0.0, 0.0, round, round]).unwrap();
+                        let at = vec![[0.0, x + 80.0], [round, x + 80.0]];
+                        NurbsCurve::<2>::new(on, at, None)
+                    };
+                    *curve = Curve2::Nurbs(Arc::new(image.unwrap()));
+                    *interval = turn;
+                }
+            }
+        }
+        let rim = NurbsCurve::<3>::new(on.clone(), across(x).collect(), Some(w.clone())).unwrap();
+        for k in 0..=40 {
+            let [_, y, z] = rim
+                .point(round * f64::from(k) / 40.0, Approach::Below)
+                .unwrap();
+            let (cos, sin) = (y / 10.0, (z - y * y / 10.0) / 5.0);
+            assert!((cos * cos + sin * sin - 1.0).abs() < 1e-12, "{y} {z}");
+        }
+        draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(rim)),
+            interval: turn,
+        };
+    }
+    for v in rod.vertices() {
+        draft.vertex_mut(v.id()).unwrap().point = bent(v.point());
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A V-groove in one lobe of a rod of two is chamfered there alone: each wall's plane cuts the other
+/// lobe too, which is not the groove's (review 1292P). In either lobe, on nets. What the chamfer
+/// takes is integrated over the section: along the rod the chord between a bevel's two feet, both
+/// bevels running on below the root's ends until they meet.
+#[test]
+fn a_slit_in_one_lobe_leaves_the_other_as_it_was() {
+    let whole = two_lobes();
+    assert!((vol(&whole) - PI * 50.0 * 160.0).abs() < 1e-6);
+    let wide = 5.0 * fmath::tan(5.0_f64.to_radians());
+    let f = frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let wedge = crate::sc::polygon(&[[0.0, -7.0], [-wide, -12.0], [wide, -12.0]]);
+    for (from, to) in [(0.0, 15.0), (-15.0, 0.0)] {
+        let wedge = crate::sc::extrude_in(&f, wedge.clone(), vec![], from, to);
+        let body = boolean_under(&whole, &wedge, BooleanOp::Subtract, Proofs::Sample);
+        let (edges, net) = (rims(&body), on_nets(&body));
+        assert_eq!(edges.len(), 2);
+        // in the other lobe, inside both walls' slabs
+        let far = Point3::new(0.0, if from < 0.0 { 8.0 } else { -8.0 }, 8.0);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("the groove from {from} to {to} {proofs:?}");
+            let out = chamfer_nets(&net, &edges, 0.1, (false, proofs)).unwrap();
+            sound(&what, &out);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let is = scx_bodyq::classify_point(&out, far, &mut budget, &stop).unwrap();
+            let held = matches!(is, scx_bodyq::PointClass::In(r) if out.lumps().any(|l| l == r));
+            assert!(held, "{what}: the other lobe is cut, {is:?}");
+            let took = vol(&net) - vol(&out);
+            assert!((took - 0.105_953).abs() < 5e-5, "{what}: took {took}");
+        }
+    }
+}
+
 /// As above, under Sample.
 #[test]
 fn a_slit_torus_s_nurbs_twin_is_chamfered_past_the_closing_size_under_sample() {
@@ -1745,8 +2112,18 @@ fn chamfer_nets(
     s: f64,
     (promotes, proofs): (bool, Proofs),
 ) -> Result<Brep, InsertError> {
+    chamfer_told(body, edges, s, (promotes, proofs)).map(|(out, _)| out)
+}
+
+/// [`chamfer_nets`], with what it said.
+fn chamfer_told(
+    body: &Brep,
+    edges: &[EdgeId],
+    s: f64,
+    ways: (bool, Proofs),
+) -> Result<(Brep, Vec<Warning>), InsertError> {
     let size = Size::Chamfer(Chamfer::Equal(mm(s)));
-    blend_nets(body, edges, (size, Section::Chord), (promotes, proofs))
+    blend_told(body, edges, (size, Section::Chord), ways)
 }
 
 /// The blend of `edges` of this size and section under `proofs`, geometry promotion on or off.
@@ -1756,6 +2133,16 @@ fn blend_nets(
     (size, section): (Size, Section),
     (promotes, proofs): (bool, Proofs),
 ) -> Result<Brep, InsertError> {
+    blend_told(body, edges, (size, section), (promotes, proofs)).map(|(out, _)| out)
+}
+
+/// [`blend_nets`], with what it said.
+fn blend_told(
+    body: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    (promotes, proofs): (bool, Proofs),
+) -> Result<(Brep, Vec<Warning>), InsertError> {
     let doc = Document::default();
     let settings = Settings::new()
         .with_proofs(proofs)
@@ -1767,7 +2154,7 @@ fn blend_nets(
         size,
         section,
     };
-    blend(body, &[ask], &mut cx).map(|b| b.done.body)
+    blend(body, &[ask], &mut cx).map(|b| (b.done.body, b.done.report.warnings))
 }
 
 /// The slit torus of [`grooved`], its ring's axis up or down: its net runs the other way round

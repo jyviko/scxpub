@@ -690,13 +690,8 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             ][..],
             Passing::Scx,
         ),
-        // the pin's body misses a truth derived from neither kernel (`pin_wrong`)
-        (
-            "groove_tip_in_sphere",
-            &["cyl_tilt_chamfer_nurbs"],
-            Passing::Neither,
-        ),
-        // the same where scx's body is at the truth (PF1992, PF7393)
+        // the pin's body misses a truth derived from neither kernel, and scx's is at it (PF1992,
+        // PF7393, PF6375)
         (
             "groove_tip_in_sphere",
             &[
@@ -704,6 +699,7 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "shallow_chamfer_nurbs",
                 "torus_tilt_wrap_nurbs",
                 "torus_tilt_between_nurbs",
+                "cyl_tilt_chamfer_nurbs",
             ],
             Passing::Scx,
         ),
