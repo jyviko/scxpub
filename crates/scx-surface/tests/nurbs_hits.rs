@@ -3424,14 +3424,14 @@ fn knotted(d: usize, ys: &[f64], f: impl Fn(f64, f64) -> f64) -> [(Surface, Exte
         NurbsSurface::new(short(), long(), Net::new(2, n, across).unwrap(), None),
     ]
     .map(|s| {
-        let s = Surface::Nurbs(s.unwrap());
+        let s = Surface::Nurbs(s.unwrap().into());
         let se = bounds(&s, 1.0);
         (s, se)
     })
 }
 
 /// The saddle `z = x y / 100`, smooth over its knot line.
-fn saddle() -> [(Surface, Extent2d); 2] {
+fn knotted_saddle() -> [(Surface, Extent2d); 2] {
     knotted(2, &[-25.0, -12.5, 12.5, 25.0], |x, y| x * y / 100.0)
 }
 
@@ -3446,7 +3446,7 @@ fn ridge() -> [(Surface, Extent2d); 2] {
 /// PF8784).
 #[test]
 fn a_line_along_a_knot_line_overlaps_the_patch_to_its_sides() {
-    let faces = saddle().map(|f| (f, &[0.0, 1e-9, -3e-7, 1.0, -7.0][..], 0.01));
+    let faces = knotted_saddle().map(|f| (f, &[0.0, 1e-9, -3e-7, 1.0, -7.0][..], 0.01));
     let creased = ridge().map(|f| (f, &[0.0][..], 0.0));
     for ((s, se), ys, slope) in faces.iter().chain(&creased) {
         for &y in *ys {
@@ -3472,7 +3472,7 @@ fn a_line_along_a_knot_line_overlaps_the_patch_to_its_sides() {
 /// have a normal each. None at two tolerances past the side.
 #[test]
 fn a_line_across_a_knot_line_is_hit_once() {
-    for (s, se) in saddle().iter().chain(&ridge()) {
+    for (s, se) in knotted_saddle().iter().chain(&ridge()) {
         for x in [2.0, 5.0 - 0.5 * TOL, 5.0, 5.0 + 0.5 * TOL, 5.0 + 2.0 * TOL] {
             for d in [[0.0, 0.0, 1.0], [0.0, 0.3, 1.0], [0.0, -0.3, 1.0]] {
                 let (c, ce) = straight([x - d[0], -d[1], -d[2]], [x + d[0], d[1], d[2]]);
