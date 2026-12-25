@@ -1179,6 +1179,192 @@ fn two_ellipse_arcs_crossing_at_a_corner_are_ruled_to_the_crossing() {
     }
 }
 
+/// The sector between the axes and a quarter of the ellipse of semi-axes 5 and 3, its first
+/// segment the `first`th of the line along x, the arc and the line along y.
+fn sector(first: usize) -> Vec<Segment> {
+    let (o, x, y) = (p(0.0, 0.0), p(5.0, 0.0), p(0.0, 3.0));
+    let mut segs = vec![
+        Segment::line(o, x),
+        Segment::ellipse(o, Vec2::new(5.0, 0.0), 0.6, [x, y], Sense::Forward),
+        Segment::line(y, o),
+    ];
+    segs.rotate_left(first);
+    segs
+}
+
+/// The [`sector`] moved in by `d`, from the ellipse alone: its area, and the area of the outline
+/// midway between it and the sector where each wall is ruled (`RuledCorner`). The moved arc runs
+/// from where it meets `y = d` to where it meets `x = d`; the ruling joins the points at one
+/// part of the way along the two in the wall's quarter-arc parameter `x`, the ellipse's angle
+/// `pi/4 + 2 atan((2 x - 1) tan(pi/8))`.
+fn sector_areas(d: f64) -> [f64; 2] {
+    let tan = fmath::tan(PI / 8.0);
+    let angle = |x: f64| PI / 4.0 + 2.0 * fmath::atan((2.0 * x - 1.0) * tan);
+    let at = |x: f64, d: f64| {
+        let (s, c) = (fmath::sin(angle(x)), fmath::cos(angle(x)));
+        let n = fmath::hypot(3.0 * c, 5.0 * s);
+        (5.0 * c - 3.0 * d * c / n, 3.0 * s - 5.0 * d * s / n)
+    };
+    // where `past` turns from false to true along the quarter
+    let turn = |past: &dyn Fn(f64) -> bool| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if past(m) { hi = m } else { lo = m }
+        }
+        lo
+    };
+    let (from, to) = (turn(&|x| at(x, d).1 > d), turn(&|x| at(x, d).0 < d));
+    // the area under a curve over `[0, 1]` above `y = floor`, by its trapezia; each halving of
+    // the step quarters the error
+    let under = |curve: &dyn Fn(f64) -> (f64, f64), floor: f64| {
+        let sum = |n: u32| {
+            (0..n)
+                .map(|i| {
+                    let x = |i: u32| f64::from(i) / f64::from(n);
+                    let (a, b) = (curve(x(i)), curve(x(i + 1)));
+                    (a.0 - b.0) * (0.5 * (a.1 + b.1) - floor)
+                })
+                .sum::<f64>()
+        };
+        (4.0 * sum(2000) - sum(1000)) / 3.0
+    };
+    let moved = |x: f64| at(from + x * (to - from), d);
+    let midway = |x: f64| {
+        let (a, b) = (at(x, 0.0), moved(x));
+        (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1))
+    };
+    [under(&moved, d), under(&midway, 0.5 * d)]
+}
+
+/// PF8650: a line that runs from a corner with another line to a corner with a curve, leaning
+/// in. At slope 0.1 its wall was not proved clear of the curve's: it was held by twice the
+/// farthest travel alone, and the corner's proof took in too short a part of the curve. From
+/// each segment, up and down, over slopes up to a half, against two integrals from the ellipse:
+/// the walls ruled to the cut offset (the body asked for by the corner rule, to rounding), and
+/// the constant lean, within the ruled wall's measured distance from it, which its warning says.
+#[test]
+fn a_line_between_a_line_and_an_ellipse_arc_tapers_at_every_slope() {
+    let h = 2.0;
+    let length = ellipse_perimeter(5.0, 3.0) / 4.0;
+    for t in [0.01, 0.1, 0.2, 0.3, 0.5] {
+        let [top, midway] = sector_areas(t * h);
+        // a ruled body's section is quadratic in the height
+        let ruled = h * (15.0 * PI / 4.0 + 4.0 * midway + top) / 6.0;
+        // the leaning body's is smooth in it: Simpson on 16 panels
+        let lean = (0..=16).fold(0.0, |sum, i| {
+            let w = match i {
+                0 | 16 => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            sum + w * sector_areas(t * h * f64::from(i) / 16.0)[0] * h / 48.0
+        });
+        for first in 0..3 {
+            let r = region(sector(first), vec![]);
+            let mut off: f64 = 0.0;
+            for (corner, height) in [
+                (Corner::Tangent, h),
+                (Corner::Round, h),
+                (Corner::Tangent, -h),
+            ] {
+                let (body, f) = cornered_built(&r, height, t, corner);
+                let case = format!("{t} from {first}, {corner:?}, {height}");
+                assert_eq!(body.faces().len(), 5, "{case}");
+                assert!(f.corners.is_empty(), "{case}");
+                if height > 0.0 {
+                    let (wall, seg) = f.walls[0]
+                        .iter()
+                        .zip(r.outer().segments())
+                        .find(|(_, s)| matches!(s, Segment::Ellipse { .. }))
+                        .unwrap();
+                    off = off.max(ruled_off_wall(&body, wall[0], t, seg));
+                }
+                let v = volume(&body, Point3::new(0.0, 0.0, height / 2.0));
+                eprintln!("{case}: {v}, ruled {ruled}, lean {lean}, off {off:e}");
+                // the wall's rows are fitted within the zone
+                assert!(
+                    (v - ruled).abs() <= 1e-5 * length * h,
+                    "{case}: {v} for {ruled}"
+                );
+                assert!(
+                    (v - lean).abs() <= off * length * h,
+                    "{case}: {v} for {lean}"
+                );
+                let owed = scx_brep::op::sampled_warnings(&body);
+                assert!(
+                    owed.iter().any(|w| matches!(
+                        w.kind,
+                        scx_brep::op::WarningKind::Sampled {
+                            owed: scx_num::cert::Owed::RuledCorner
+                        }
+                    )),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// PF8650, far from the origin: the [`sector`] moved by 1e6 both ways, its line along x broken in
+/// two that turn by `2^-21`. The built corner stands where the moved lines meet, to the rounding
+/// of its coordinates, and the body is the plain sector's but for the sliver under the break.
+#[test]
+fn a_sector_far_from_the_origin_tapers_to_where_its_lines_meet() {
+    let (h, t, k) = (2.0, 0.5, fmath::exp2(-21.0));
+    let o = p(999_997.499_93, 1_000_000.0);
+    let by = Vec2::new(o.x, o.y);
+    let (x, y) = (p(5.0, 0.0) + by, p(0.0, 3.0) + by);
+    let broken = p(2.5, -1.25 * k) + by;
+    let r = region(
+        vec![
+            Segment::line(o, broken),
+            Segment::line(broken, x),
+            Segment::ellipse(o, Vec2::new(5.0, 0.0), 0.6, [x, y], Sense::Forward),
+            Segment::line(y, o),
+        ],
+        vec![],
+    );
+    let (body, _) = cornered_built(&r, h, t, Corner::Tangent);
+    // the stored joint's own two directions: its coordinates round
+    let (a, c) = (broken - o, x - broken);
+    let half = 0.5 * (c.y / c.x - a.y / a.x);
+    let d = t * h;
+    let lean = 0.5 * (a.y / a.x + c.y / c.x);
+    let want = Point3::new(broken.x - d * lean, broken.y + d, h);
+    assert!(half > 0.0);
+    let nearest = body
+        .vertices()
+        .map(|v| v.point().distance(want))
+        .fold(f64::INFINITY, f64::min);
+    assert!(nearest < 1e-9, "{nearest:e}");
+    let [top, midway] = sector_areas(d);
+    let ruled = h * (15.0 * PI / 4.0 + 4.0 * midway + top) / 6.0;
+    let v = volume(&body, Point3::new(o.x + 1.0, o.y + 1.0, h / 2.0));
+    let length = ellipse_perimeter(5.0, 3.0) / 4.0;
+    assert!((v - ruled).abs() <= 1e-5 * length * h, "{v} for {ruled}");
+}
+
+/// The [`sector`] leaning out: Steiner's area at every height, its three right angles closed by
+/// planes that meet, and one arc turning a quarter.
+#[test]
+fn a_line_between_a_line_and_an_ellipse_arc_leans_out_at_every_slope() {
+    let (h, c) = (2.0, 3.0 + PI / 4.0);
+    let (area, len) = (15.0 * PI / 4.0, 8.0 + ellipse_perimeter(5.0, 3.0) / 4.0);
+    for t in [-0.01, -0.1, -0.3, -0.5] {
+        for first in 0..3 {
+            let r = region(sector(first), vec![]);
+            let (body, f) = cornered_built(&r, h, t, Corner::Tangent);
+            assert_eq!(f.corners.len(), 4, "{t} from {first}");
+            close(
+                volume(&body, Point3::new(0.0, 0.0, h / 2.0)),
+                offset_volume(area, len, c, t, h),
+                REL,
+            );
+        }
+    }
+}
+
 /// A wall ruled to its cut joins the points the clearance reads it by (PF7703,
 /// `walls_apart_cut`): the ellipse arc's quarter-arc parameter, broken at its ellipse's axes, at
 /// `s` and at the affine image of `s` in the part kept, going up and, `u` turned round, going
