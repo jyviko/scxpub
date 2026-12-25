@@ -63,7 +63,6 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::invert::Inversion;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -91,6 +90,7 @@ use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
 use crate::imprint::unbounded;
+use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::OwnCrossings;
 use crate::points::{Point, VertexTouch};
 use crate::pole_join;
@@ -4759,68 +4759,22 @@ fn from_total_key(k: i64) -> f64 {
     f64::from_bits(k)
 }
 
-/// The lattice over a face's uv box [`same_sphere`] tries for a point inside both faces:
-/// `SAME_SPHERE_LATTICE` squared cell middles.
-pub(crate) const SAME_SPHERE_LATTICE: u32 = 8;
+/// The lattice over a face's uv box [`in_both`] tries for a point inside both faces:
+/// `IN_BOTH_LATTICE` squared cell middles.
+pub(crate) const IN_BOTH_LATTICE: u32 = 8;
 
-/// The most points beside the region [`same_sphere`] names.
-const SAME_SPHERE_POINTS: usize = 4;
-
-/// Two faces on one sphere made in frames whose axes differ (brep-bench's half-balls: the
-/// upper half of a ball united with its half at `x > 0` made about the `x` axis), which the
-/// closed forms leave `General` (their uv map into each other by a rotation, and the overlap
-/// of two latitude and longitude patches is no rectangle of either's): the region they share,
-/// as points inside both faces, each on `a` and on `b`.
-///
-/// **One sphere is decided.** The centres `d` apart and the radii differing by `dr`, the two
-/// are one surface within the coincidence where `d + dr <= reach`, as the closed forms read
-/// two spheres whose axes agree; their deviation is at most that everywhere. The region's
-/// outline is the faces' own edges, each lying on the other surface (stage 2 finds them
-/// as it does for any coincident pair); the points place the region for the readers that ask
-/// at points (the faces' sense, the guard) and decide nothing else, as the general
-/// intersector's `InBothFaces` answer is read. They are the middles of a lattice's cells over
-/// each face's uv box, `a`'s first, whose point is proved inside that face
-/// ([`Face::contains_uv`]) and whose foot on the other sphere (its closed form) is inside the
-/// other face's box and proved inside it. `None` for any other pair, or where no lattice
-/// point is in both (a region too small for the lattice, or none): the pair goes on to the
-/// general intersector as before.
-///
-/// # Errors
-///
-/// [`BooleanError::Exhausted`]: one unit per lattice point tried.
-fn same_sphere(
-    [sa, sb]: [&Surface; 2],
-    faces: [Face<'_>; 2],
-    [ua, ub]: [&Extent2d; 2],
-    reach: f64,
-    budget: &mut Budget,
-) -> Result<Option<SharedRegion>, BooleanError> {
-    let (Surface::Sphere(ka), Surface::Sphere(kb)) = (sa, sb) else {
-        return Ok(None);
-    };
-    let d = (ka.frame().origin() - kb.frame().origin()).length();
-    let dr = (ka.radius().mm() - kb.radius().mm()).abs();
-    if d + dr > reach || (d + dr).is_nan() {
-        return Ok(None);
-    }
-    in_both(faces, [ua, ub], budget, |_, turned, uv| {
-        let (kf, kt, bt) = if turned { (kb, ka, ua) } else { (ka, kb, ub) };
-        Ok(match kt.invert(kf.point(uv), Some(bt)) {
-            Inversion::Inside(foot) => Some(foot.at),
-            Inversion::Outside(_) => None,
-        })
-    })
-}
+/// The most points beside the region [`in_both`] names.
+const IN_BOTH_POINTS: usize = 4;
 
 /// The region two faces on one surface share, as [`SharedRegion::InBothFaces`]: the middles
-/// of a [`SAME_SPHERE_LATTICE`] lattice's cells over each face's uv box `[ua, ub]`, `a`'s
+/// of a [`IN_BOTH_LATTICE`] lattice's cells over each face's uv box `[ua, ub]`, `a`'s
 /// first, whose point is proved inside that face ([`Face::contains_uv`]) and whose image on
 /// the other face (`to_other(budget, turned, uv)`, `turned` where the point is `b`'s; `None` where it
-/// has none there) is proved inside that face too; at most [`SAME_SPHERE_POINTS`]. `None`
+/// has none there) is proved inside that face too; at most [`IN_BOTH_POINTS`]. `None`
 /// where no lattice point is in both. The caller has proved the surfaces one within the
 /// coincidence, so a point inside both faces is in the region they share; the points place
 /// it for the readers that ask at points ([`same_sense`], the guard), the faces' own edges
-/// lying on each other outline it ([`same_sphere`], `reading::own_uv`).
+/// lying on each other outline it (`reading::own_uv`).
 ///
 /// # Errors
 ///
@@ -4833,11 +4787,11 @@ pub(crate) fn in_both(
 ) -> Result<Option<SharedRegion>, BooleanError> {
     let [fa, fb] = faces;
     let mut at: Vec<[Point2; 2]> = Vec::new();
-    let n = SAME_SPHERE_LATTICE;
+    let n = IN_BOTH_LATTICE;
     for (from, bf, to, turned) in [(fa, ua, fb, false), (fb, ub, fa, true)] {
         let (lo, hi) = (bf.min(), bf.max());
         for i in 0..n * n {
-            if at.len() >= SAME_SPHERE_POINTS {
+            if at.len() >= IN_BOTH_POINTS {
                 break;
             }
             budget.charge(1)?;
@@ -8184,10 +8138,25 @@ fn pairs<'o>(
                     None => continue,
                 },
             }
-        } else if let Some(region) =
-            same_sphere([sa, sb], [face_a, face_b], [&ua, &ub], reach, budget)?
-        {
-            Found::shared(region)
+        } else if let Some(spheres) = one_sphere([sa, sb], reach) {
+            match sphere_region(
+                ops,
+                &|side, ed, over| {
+                    ix.along(side, ed, over)
+                        .into_iter()
+                        .map(|(t, _)| t)
+                        .collect()
+                },
+                spheres,
+                [face_a, face_b],
+                [&ua, &ub],
+                reach,
+                budget,
+                stop,
+            )? {
+                Some(region) => Found::shared(region),
+                None => continue,
+            }
         } else if let Some(region) =
             readings.one_ball(ops, [face_a, face_b], [&ua, &ub], reach, budget, stop)?
         {

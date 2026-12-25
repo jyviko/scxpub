@@ -161450,3 +161450,46 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **A smooth lip** that swells out 0.00185 between its edges' ends and middles (`0.1 t^2 (1 / 2 - t)`) is found and the draft refused. The same swelling cut off with the top is nothing to the face, and the lip comes off.
 - **Not covered:** the pin's failed sector read is still taken as cut in (`Owed::PinRetry`). A face against a cone, a sphere, or an analytic face against a cylinder is not enclosed and owes the debt.
 - **slow-downs:** the enclosure, a unit a piece, at each smooth or sampled edge between a drafted face and a feature past it. **retries:** none new. **sampled:** `CutInSampled`, pending. **splits:** none.
+
+## PF7867 as built (12-24): one sphere held in two frames
+
+- **One sphere is decided up front** by centre and radius (`one_sphere::one_sphere`, the pin's `balls_agree`), and such a pair never goes to
+  the general intersector. Before, it went there whenever no point of an 8 by 8 lattice lay in both faces: a capsule's dome split across
+  (`z = 12`, its ball leant 70 degrees) less its cavity ran 525 s and was refused `SsiPair`. The pin builds it in 0.2 s.
+- **The region shared** (`one_sphere::sphere_region`) is read on the two outlines, in two steps. A place proved inside both faces beside the
+  middle of a stretch of an edge shows a region. Finding none proves nothing: then every edge of one face is read against every edge of
+  the other, all their meetings and shared runs proved (`together::together`). A stretch between them is off the other outline, so one
+  proved point tells its side; along a run the way each face's uses go, seen from outside the ball whichever way its sphere is turned,
+  and the way the run pairs the two edges tell whether the faces lie on one side of it or on either side. No
+  stretch inside and no run with both on one side is "nothing shared". Anything not proved is `SsiError::Unresolved` at the place.
+- **A seam that crosses a trim on the sphere** (`contact::unnamed_crossings`, `band_crossings`). Two edges whose every face lies on the
+  other's surface make no edge-face hit; their crossing was searched only in a plane's view. On a sphere every place they are within the
+  coincidence is searched in space, for every span on it. Before, a cavity's seam under an upright split of the dome was refused
+  `LooseSpan`. The ends of a run together are asked as points are.
+- **Every place two curves are within a distance** (`together::together`), proved whole or no answer: `Curve::meetings`, then its runs, two
+  neighbours one where the piece between them is proved within the distance; the contact at an end of either curve, as far as proved; and
+  what is left of the first curve searched again. A stretch paired with one part of the second curve excludes another part of it only
+  where every point of the stretch is proved to have its places on that curve, those within the distance, in one unbroken run
+  (`together` module docs give the proof). Asked of the second curve (`together::corners`): pieces that do not follow each other 4
+  distances apart, and too little bend anywhere to leave the distance and come back. Asked of the stretch (`Pair::clear`): no point of
+  it is off a corner, farther than the distance, with the curve near on either side. The bounds are at the distance itself; no angle is
+  chosen. A closed curve's joint is a corner; its ends have to be the same control point. Where that fails the first curve is read
+  against instead, and where both fail there is no answer. A leftover shorter than the distance beside a stretch is proved to run on
+  with it, or searched like any other. A proved search gives one meeting a place, which is one contact at the distance `r` only where the
+  place is one of `Curve::proved_places` (tangents 0.05 rad apart), no corner is within `50 r / cos(T / 2)` of it and neither curve bends
+  within `1000 r` (40.02 and 801 are derived in the module docs); else no answer. A place told by `Curve::one_run` is none. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
+- sampled: `Owed::SphereEdgeMeetings` (46), pending: `band_crossings` where that search is not proved whole. It makes no contact there, builds, and
+  the result owes the proof. Reached by `edge_contact::a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere` and
+  `repin_shells::a_split_sphere_notched_across_its_seam_shells_closed` (a contact at an end the second search does not prove alone).
+  `sphere_region` never takes it: there an unproved search is the refusal.
+- retries: none (the second search is of the ranges the first left). slow-downs, not measured: one curve-curve search per span on a sphere and
+  boundary edge of its face, both edges with every face on the other's sphere; where not proved at once, up to 8 stretches of 20 feet and a proof
+  each, a search of each range left, one curve's up to 64 pieces told apart from each other, and 20 points and two bounds for each of its
+  corners beside a stretch (a traced edge of 484 points against its copy: 1.9 ms after a first search of 134 ms; 68 points: 0.45 ms after
+  30 ms; 481 points with a corner at each: 3.2 ms after 80 ms); a bound of the bend of two edges that meet; every edge against every edge for two faces of one sphere with no place found in both.
+- Tests: `scx-boolean/tests/one_sphere.rs`, closed-form volumes; `one_sphere::tests` and `together::tests` for a patch turned over and edges that
+  run out and back; the rib-ball test asserts the debt and its warning. Pin bug: `leant-ball-parts-united-lose-the-ball`.
+- **Beside PF8138's seams** (12-25). Two edges both on a plane face are seen along that plane; else, where one of the two is a face's own seam
+  and one a straight ruling of a cylinder or cone, along the wall's normal there (`seam_view`); else, on a sphere, searched in space. The three
+  never overlap: no straight line lies on a sphere. So two curved seams on one ball, which `seam_view` leaves alone (PF8517), are
+  read here; on a cone or torus they are not asked.

@@ -216,6 +216,7 @@ owed_kinds! {
     RoundedPole = 88, "rounded_pole", "none", pending;
     RunsBack = 89, "runs_back", "none", pending;
     WallColumnOrder = 92, "wall_column_order", "none", pending;
+    SphereEdgeMeetings = 46, "sphere_edge_meetings", "solidcore::curve::curve::p8::Curve::global_curve_intersect", pending;
     WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
     BesideTangent = 97, "beside_tangent", "none", pending;
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;

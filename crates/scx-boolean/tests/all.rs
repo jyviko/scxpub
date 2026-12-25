@@ -97,6 +97,7 @@ mod near_touch_tilt;
 mod net_on_its_ball;
 mod nodal_mass;
 mod nurbs;
+mod one_sphere;
 mod operand_edges;
 mod ops_cases;
 mod parallel_cylinders_seam;
