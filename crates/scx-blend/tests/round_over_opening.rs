@@ -27,13 +27,14 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use scx_blend::BlendAsk;
 use scx_brep::EdgeId;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{block, common, cut, cylinder, edge_at, sound, union, vol};
+use crate::sc::{SEAM_ANGLE, block, common, cut, cylinder, edge_at, sound, union, vol};
 
 /// `f` under a fresh operation context running `proofs`.
 fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -397,6 +398,121 @@ fn a_sliver_not_picked_is_not_blended() {
                 matches!(e, scx_blend::InsertError::Unrolled { .. }),
                 "{proofs:?}: {e:?}"
             );
+        }
+    }
+}
+
+/// `body` with a vertex on its top rim (radius 50 at height 20) at `at` degrees: that edge in
+/// two, between the same two faces, and nothing else changed.
+fn rim_parted(body: &Brep, at: f64) -> Brep {
+    let a = at.to_radians();
+    let p = Point3::new(50.0 * fmath::cos(a), 50.0 * fmath::sin(a), 20.0);
+    let e = edge_at(body, [p.x, p.y, p.z]);
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+        panic!("the rim is a curve");
+    };
+    // the parameter there: the circle's points run evenly
+    let t = (0..=100_000)
+        .map(|i| interval.evaluate(f64::from(i) / 100_000.0))
+        .min_by(|s, t| {
+            let d = |t: f64| curve.point(t).distance(p);
+            d(*s).total_cmp(&d(*t))
+        })
+        .unwrap();
+    let halves = with_proofs(Proofs::Prove, |cx| scx_local::split_edge(body, e, t, cx)).unwrap();
+    let parted = halves.done.body;
+    assert_eq!(parted.faces().len(), body.faces().len());
+    assert_eq!(parted.edges().count(), body.edges().count() + 1);
+    parted
+}
+
+/// The sliver between two bites with its rim in two edges, at a vertex that parts nothing else,
+/// away from the seam of the disc's wall and on it (t2's review 1283X): neither edge reaches from
+/// bite to bite. And with the seam through it, its rim whole. Picked whole with the rest it is blended as one edge is, 142997.729258 as in
+/// [`a_blend_over_two_bites_is_the_blended_disc_less_both`]. With neither picked the blend of the
+/// rest would take them, and is refused as passing over the bites; with one of them picked, that
+/// one's own refusal stands: its blend is off the sliver's top.
+#[test]
+fn a_sliver_in_two_edges_is_blended_only_where_both_are_picked() {
+    // the wall's seam through the sliver: a Boolean leaves no vertex where it meets the rim
+    let seam = SEAM_ANGLE.to_degrees();
+    let on_seam = [seam - 11.5, seam + 11.5]
+        .iter()
+        .fold(disc(50.0, 20.0), |d, &at| {
+            cut(&d, &bite(50.0, 20.0, 10.0, at))
+        });
+    for (what, body, pieces) in [
+        ("vertex", rim_parted(&two_bites(0.0, 23.0), -73.5), 2),
+        ("vertex at the seam", rim_parted(&on_seam, seam), 2),
+        ("seam", on_seam.clone(), 1),
+    ] {
+        let (sliver, rest): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
+            .into_iter()
+            .partition(|&e| span(&body, e) < 2.0);
+        assert_eq!((sliver.len(), rest.len()), (pieces, 1), "{what}");
+        let with = |more: &[EdgeId]| -> Vec<EdgeId> { rest.iter().chain(more).copied().collect() };
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let run = |edges: Vec<EdgeId>| {
+                with_proofs(proofs, |cx| {
+                    let ask = round_ask(edges, 12.0);
+                    scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+                })
+            };
+            let whole = run(with(&sliver))
+                .unwrap_or_else(|e| panic!("{what} {proofs:?}: {e:?}"))
+                .done
+                .body;
+            sound(what, &whole);
+            let v = vol(&whole);
+            assert!((v - 142_997.729_258).abs() < 1e-5, "{what} {proofs:?}: {v}");
+            let e = run(with(&[])).map(|b| vol(&b.done.body));
+            assert!(
+                matches!(
+                    e,
+                    Err(scx_blend::InsertError::Geom {
+                        cause: scx_blend::GeomError::PassesOverEndFace { .. },
+                        ..
+                    })
+                ),
+                "{what} {proofs:?}: {e:?}"
+            );
+            for half in sliver.iter().filter(|_| pieces > 1) {
+                let e = run(with(&[*half])).map(|b| vol(&b.done.body));
+                assert!(
+                    matches!(e, Err(scx_blend::InsertError::Unrolled { .. })),
+                    "{what} {half:?} {proofs:?}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// One bite, the rest of the rim in two edges at a vertex across from it: with both picked the
+/// rounded disc less the bite, 145444.300370; with one, that half alone, ending square at the
+/// vertex and at the bite's middle, so half of what both take (the part's volume before is
+/// 154071.507123).
+#[test]
+fn a_rim_in_two_edges_past_a_bite_is_blended_as_far_as_it_is_picked() {
+    let (big, h) = (50.0, 20.0);
+    let body = rim_parted(&cut(&disc(big, h), &bite(big, h, 10.0, -85.0)), 95.0);
+    let rims = rim_edges(&body, big, h);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let run = |edges: &[EdgeId]| {
+            with_proofs(proofs, |cx| {
+                let ask = round_ask(edges.to_vec(), 12.0);
+                scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+            })
+            .map(|b| vol(&b.done.body))
+        };
+        let whole = run(&rims).unwrap();
+        assert!(
+            (whole - 145_444.300_370).abs() < 1e-5,
+            "{proofs:?}: {whole}"
+        );
+        let half = f64::midpoint(vol(&body), 145_444.300_370);
+        for &e in &rims {
+            let one = run(&[e]).unwrap();
+            assert!((one - half).abs() < 1e-5, "{proofs:?} {e:?}: {one}");
         }
     }
 }

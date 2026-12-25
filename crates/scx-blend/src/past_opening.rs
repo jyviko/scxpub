@@ -1003,33 +1003,6 @@ pub(crate) fn cut_loose(
         && matches!(ends.map(wall_at), [Some(i), Some(j)] if i != j)
 }
 
-/// Whether the openings of walls `walls`, all that a blend is planned over, leave a piece of the
-/// rim `picked` between them that is not picked itself (row PF8693): an edge between the two
-/// surfaces of a picked one, ending on two of the walls. The blend on the part before the
-/// openings were cut would take that piece as well, an edge nobody asked, so the route has no
-/// answer.
-// perf: PF8693: one walk of the part's edges, only where the route is planned on two walls or more
-fn leaves_a_piece(body: &Brep, picked: &[EdgeId], walls: &[FaceId]) -> bool {
-    let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
-    let beside = |e: EdgeId, x: EdgeId| {
-        let ([a, b], [c, d]) = (&faces_of(body, e)[..], &faces_of(body, x)[..]) else {
-            return false;
-        };
-        (one(*a, *c) && one(*b, *d)) || (one(*a, *d) && one(*b, *c))
-    };
-    let wall_at = |x: EdgeId, v: VertexId| {
-        let wall = opened_at(body, x, v)?.wall;
-        walls.iter().position(|&u| one(u, wall))
-    };
-    walls.len() > 1
-        && body.edges().any(|x| {
-            let (x, [p, q]) = (x.id(), x.ends());
-            !picked.contains(&x)
-                && matches!((wall_at(x, p), wall_at(x, q)), (Some(i), Some(j)) if i != j)
-                && picked.iter().any(|&e| beside(e, x))
-        })
-}
-
 /// Whether `asks` are blends [`round_over_opening`] takes: one constant size and section.
 pub(crate) fn takes(asks: &[BlendAsk], opts: &BlendOptions) -> bool {
     one_size(asks, opts).is_some()
@@ -2003,10 +1976,6 @@ pub(crate) fn round_over_opening(
     let Some(plans) = plan_over(body, &picked, reach, failed, &mut meter, cx)? else {
         return Ok(Over::NotPlanned);
     };
-    let walls: Vec<FaceId> = plans.iter().flat_map(|p| p.walls.iter().copied()).collect();
-    if leaves_a_piece(body, &picked, &walls) {
-        return Ok(Over::Planned(None));
-    }
     // the plan's own geometry decides whether the route applies; once it does, a step that
     // gives nothing is the route's answer (the refusal stands), not a way back to the
     // remaining routes
@@ -2182,6 +2151,65 @@ fn untouched(own: &[FaceId], before: &Brep, after: &Brep, changes: &Changes) -> 
     })
 }
 
+/// Whether the edges `at` to be blended on `filled`, the part before its openings were cut, hold
+/// a piece of `body`'s edges that is not picked (row PF8693: the sliver of a rim between two
+/// bites, whole or parted at a vertex, or the rim on from a picked edge's end). Each unpicked
+/// edge between surfaces a picked one lies between is found again at its middle, as the picked
+/// ones are. An edge whose surfaces or middle are not read counts as held.
+///
+/// # Errors
+///
+/// A spent budget or a stop, and a read's defect ([`edges_through`]).
+// perf: PF8693: only on the round over an opening, once planned: a walk of the part's edges and,
+// for each unpicked one beside the rim's surfaces, a containment read of `filled`'s edges
+fn takes_unpicked(
+    body: &Brep,
+    picked: &[EdgeId],
+    filled: &Brep,
+    at: &[EdgeId],
+    (tolerance, over): (f64, Option<FaceId>),
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(size) = body.bounding_box().map(|b| b.min().distance(b.max())) else {
+        return Ok(true);
+    };
+    let may_be_one = |f: FaceId, g: FaceId| {
+        f == g
+            || Quadric::of(body, f)
+                .zip(Quadric::of(body, g))
+                .is_none_or(|(a, b)| a.same(&b, tolerance, size))
+    };
+    let beside = |x: EdgeId| {
+        let of_x = faces_of(body, x);
+        picked.iter().any(|&e| {
+            let ([a, b], [c, d]) = (&faces_of(body, e)[..], &of_x[..]) else {
+                return false;
+            };
+            (may_be_one(*a, *c) && may_be_one(*b, *d)) || (may_be_one(*a, *d) && may_be_one(*b, *c))
+        })
+    };
+    let others: Vec<EdgeId> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|x| !picked.contains(x) && beside(*x))
+        .collect();
+    for x in others {
+        let Some((mid, along)) = edge_middle_along(body, x) else {
+            return Ok(true);
+        };
+        let through = m.run(
+            cx,
+            |cx| edges_through(filled, mid, along, tolerance, over, cx),
+            |_| 0,
+        )??;
+        if through.is_none_or(|t| t.iter().any(|e| at.contains(e))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The rounds `asks` built on the part filled within the columns, the openings cut again.
 #[allow(clippy::too_many_lines)]
 fn built(
@@ -2307,6 +2335,11 @@ fn built(
         if inside {
             at.push(e);
         }
+    }
+    // on the part before its openings were cut, a piece of the rim nobody picked may be one edge
+    // with a picked one: the blend would take it as well, so the route has no answer
+    if !retry && !clear && takes_unpicked(body, picked, &filled, &at, (tolerance, over), m, cx)? {
+        return Ok(None);
     }
     let ask = BlendAsk {
         edges: at,
