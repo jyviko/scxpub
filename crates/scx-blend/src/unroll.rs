@@ -92,6 +92,19 @@ fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
     }
 }
 
+/// `uv` on `s` moved to `line`'s side of the cut: where `s` closes along `line`'s axis (0 for u,
+/// 1 for v) and `uv` is at the other end of its domain than `line`'s value, by the whole length
+/// between them. The two are one point of `s` in space; a face beside the cut holds only its own.
+pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
+    let (axis, value) = line;
+    let mut at = [uv.x, uv.y];
+    let length = closings(s).get(axis).copied().flatten().map(|c| c.1);
+    if let (Some(l), Some(x)) = (length, at.get_mut(axis)) {
+        *x += ((value - *x) / l).round() * l;
+    }
+    Point2::new(at[0], at[1])
+}
+
 /// Where pcurve `c`, over `over` and near its parameter `t`, crosses the line `s` is cut open
 /// along (an end of its domain on the axis it closes on, or a whole length from one): `t`
 /// itself where `s` does not close, `None` where it does and `c` does not cross the line

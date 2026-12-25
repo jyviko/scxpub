@@ -28,12 +28,14 @@ use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Side, Size, Spine, Support, rail_curve};
 
 use crate::TraceError;
 use crate::chain::curve_of;
+use crate::leave::iso::edge_iso_or_still;
 
 /// Where a run rolls on: the crossing's spine parameter `t`, the run's `end` (0 or 1) it
 /// rolls on toward, the edge's `vertex` there, and the round `onto` past the seam.
@@ -241,6 +243,29 @@ fn seam_at(
         }
     }
     found.map(Some).ok_or(unknown)
+}
+
+/// Row `PF8771`: the line `(axis, value)` of face `onto`'s own parameters that its edge with face
+/// `off` lies on, where the two are one closed surface cut open along that edge: `off` holds the
+/// edge at one end of the domain, the end `at` (a point of `off` on the edge) is nearer, and
+/// `onto` at the other. `None` where they meet across no such cut.
+fn cut_between(body: &Brep, off: FaceId, onto: FaceId, at: Point2) -> Option<(usize, f64)> {
+    let (from, to) = (body.face(off)?, body.face(onto)?);
+    if from.surface() != to.surface() {
+        return None;
+    }
+    let line = |f: scx_brep::Face<'_>, x: EdgeId| edge_iso_or_still(body, f.id(), x);
+    from.uses()
+        .map(scx_brep::Use::edge)
+        .filter(|x| x.fins().any(|fin| fin.face == onto))
+        .find_map(|x| {
+            let (axis, here) = line(from, x.id())?;
+            let (across, there) = line(to, x.id())?;
+            let apart = (there - here).abs();
+            let foot = if axis == 0 { at.x } else { at.y };
+            (axis == across && apart > 0.0 && (foot - here).abs() < 0.5 * apart)
+                .then_some((across, there))
+        })
 }
 
 /// Row `PF5769`: `next`'s station plane at its end at the join `vertex` (the point and the
@@ -514,7 +539,7 @@ fn smooth_at(
 fn over_crease(
     before: &scx_surface::blend::Station,
     onto: &scx_surface::Surface,
-    uv: scx_num::vector2d::Point2,
+    uv: Point2,
     swap: usize,
     spine: Vec3,
 ) -> Option<(Point3, [Point3; 2])> {
@@ -758,11 +783,18 @@ fn march_piece(
     let Ok(inv) = round.surface().invert(seam_foot, None, None, budget, stop) else {
         return Ok(None);
     };
+    // row PF8771: on a net the seam cuts across its closing the foot is at both its ends, and
+    // the inversion may give the one the face across does not reach
+    let off_uv = *pick(&before.uv(), swap);
+    let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
+        Some(line) => crate::unroll::beside(round.surface(), inv.foot().at, line),
+        None => inv.foot().at,
+    };
     let kept_uv = *pick(&before.uv(), keep);
     let seeds = if keep == 0 {
-        [kept_uv, inv.foot().at]
+        [kept_uv, round_uv]
     } else {
-        [inv.foot().at, kept_uv]
+        [round_uv, kept_uv]
     };
     let kept_s = pick(own.supports(), keep);
     // row PF2730: the round rolled onto is often an earlier round, whose points are exactly
@@ -1082,7 +1114,7 @@ fn march_piece(
     // over the face it leaves, so its first station is the run's own at the crossing too
     let expected = if at.swing > 0.0 && !matches!(size, Size::Chords(_)) {
         let spine = own.spine().jet::<1>(at.t, Approach::Above).d[0];
-        let Some(turned) = over_crease(&before, round.surface(), inv.foot().at, swap, spine) else {
+        let Some(turned) = over_crease(&before, round.surface(), round_uv, swap, spine) else {
             return Ok(None);
         };
         turned

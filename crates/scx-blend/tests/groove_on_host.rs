@@ -1438,7 +1438,7 @@ fn sound_but_ring_on_round(what: &str, out: &Brep) {
 ///
 /// A round takes the same wherever the ring starts, on nets and on the torus, and a chamfer takes
 /// the integral's 0.3130361. The start at -2 degrees cuts the rim in two; at 0 and 2 it is one
-/// closed edge. The round on nets at -2 is refused (row `PF8771`, the test after this one).
+/// closed edge. The round on nets at -2 is the test after this one's (row `PF8771`).
 #[test]
 fn a_rim_meets_either_seam_of_a_net_closed_both_ways() {
     // rails good to the zone along one rim, as `at_option_f`
@@ -1481,20 +1481,31 @@ fn a_rim_meets_either_seam_of_a_net_closed_both_ways() {
 }
 
 /// The round left out above: on nets, where the ring's start cuts the rim, it takes what it takes
-/// on the torus.
+/// on the torus, and what an integral taken outside the kernel gives (the ball's section, square
+/// to its centre's path, carried along that path). The full check leaves the ring beside the round
+/// undecided (row `PF8270`).
 #[test]
-#[ignore = "PF8771: the round's rail past the ring's start is not carried on to the join, so it is refused"]
 fn a_round_runs_on_past_the_start_of_the_ring_s_net() {
-    for up in [true, false] {
-        let what = format!("start -2, axis up {up}");
-        let ask = || (Size::Radius(mm(0.3)), Section::Circle);
-        let [torus, net] = one_wall(-2.0, up);
-        let want = vol(&torus) - vol(&rim_blend(&what, &torus, ask()));
-        let out = rim_blend(&what, &net, ask());
-        sound_but_ring_on_round(&what, &out);
-        let got = vol(&net) - vol(&out);
-        let tol = 2.0 * PI * 10.0 * 0.3 * 1e-5 / fmath::cos(10.0_f64.to_radians());
-        assert!((got - want).abs() < tol, "{what}: {got}, the torus {want}");
+    for (r, truth) in [
+        (0.1, 0.143_021_652),
+        (0.3, 1.278_860_087),
+        (0.6, 5.066_616_646),
+    ] {
+        let tol = 2.0 * PI * 10.0 * r * 1e-5 / fmath::cos(10.0_f64.to_radians());
+        for up in [true, false] {
+            let what = format!("start -2, axis up {up}, r {r}");
+            let ask = || (Size::Radius(mm(r)), Section::Circle);
+            let [torus, net] = one_wall(-2.0, up);
+            let on_torus = vol(&torus) - vol(&rim_blend(&what, &torus, ask()));
+            let out = rim_blend(&what, &net, ask());
+            sound_but_ring_on_round(&what, &out);
+            let got = vol(&net) - vol(&out);
+            assert!((got - truth).abs() < tol, "{what}: {got}, truth {truth}");
+            assert!(
+                (got - on_torus).abs() < tol,
+                "{what}: {got}, the torus {on_torus}"
+            );
+        }
     }
 }
 
