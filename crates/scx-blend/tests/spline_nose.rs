@@ -416,6 +416,23 @@ fn against(b: &Brep, out: Result<Brep, InsertError>, want: f64) -> Option<String
     }
 }
 
+/// The arc nose tilted up to 10 degrees either way under rounds of 5 to 20, the block's own
+/// faces and its exact nets: each takes the tangent plane's closed form and checks clean.
+#[test]
+fn a_tilted_nose_takes_every_round_on_faces_and_on_nets() {
+    let mut off = Vec::new();
+    for tilt in [-10.0_f64, -5.0, -1.0, 0.0, 1.0, 2.5, 5.0, 7.5, 10.0] {
+        let (b, tan) = (arc_nosed(tilt), tilt.to_radians().tan());
+        for r in [5.0, 9.0, 12.0, 20.0] {
+            let want = removed(r, tan);
+            for (what, out) in [("faces", end_round(&b, r)), ("nets", twin_round(&b, r))] {
+                off.extend(against(&b, out, want).map(|m| format!("{tilt} r {r} {what}: {m}")));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
 /// A slot along the block behind the wall, `y` 12..16, `z` 18..22, crosses the tangent plane
 /// `z = 20` inside the round's footprint. The round takes its corner above the plane from what
 /// the slot left, and the slot runs on through the round and its end.
