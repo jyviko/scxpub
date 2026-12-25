@@ -19,7 +19,7 @@ use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
 /// The face of `b` on the plane `axis = v`.
-fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
+pub(super) fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
     b.faces()
         .find(|f| match f.surface() {
             Surface::Plane(p) => {
@@ -34,7 +34,7 @@ fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
 }
 
 /// The cylinder faces of `b`, by their axis's x.
-fn cylinders(b: &Brep) -> Vec<(f64, FaceId)> {
+pub(super) fn cylinders(b: &Brep) -> Vec<(f64, FaceId)> {
     let mut v: Vec<(f64, FaceId)> = b
         .faces()
         .filter_map(|f| match f.surface() {
@@ -135,7 +135,7 @@ fn dim(
 /// tolerances with zones and modifiers, a size of two like features, distances between faces,
 /// edges, a vertex and a centre, an angle, a basic and a reference dimension, and a fit (the
 /// pin's `every_kind`).
-fn every_kind() -> (Vec<Brep>, Pmi<On>) {
+pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let b = block([0.0; 3], [40.0, 30.0, 10.0]);
     let pins = [pin(60.0), pin(80.0)];
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
