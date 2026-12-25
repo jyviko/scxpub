@@ -29,7 +29,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// How far a volume may lie from its closed form, relative: the pin's `CLOSED_FORM_REL`.
@@ -289,6 +289,44 @@ fn the_hole_in_the_band_is_kept() {
     let (v, n) = rounded(&cylinder_hole(), 8.0).unwrap();
     assert_near_closed_form(v, featured_rounded(false, 8.0) + column_under_footprint());
     assert_eq!(n, 9);
+}
+
+/// Row `PF8157`: the boss and the hole in the band are kept on the block's NURBS twin as on its
+/// planes, whatever the section: a net proved a plane is read as that.
+#[test]
+fn a_feature_in_the_band_is_kept_on_the_nets_of_the_block() {
+    let curvature = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    for (boss, body) in [(true, cylinder_boss()), (false, cylinder_hole())] {
+        let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for section in [Section::Circle, Section::Chord, curvature] {
+            let [plane, net] = [&body, &net].map(|b| {
+                let doc = Document::default();
+                let mut plain = PlainCx::new();
+                let ask = BlendAsk {
+                    edges: vec![pick(b, [20.0, 0.0, 20.0])],
+                    size: Size::Radius(mm(8.0)),
+                    section,
+                };
+                let out = blend(b, &[ask], &mut plain.cx(&doc))
+                    .unwrap_or_else(|e| panic!("boss {boss}, {section}: {e:?}"))
+                    .done
+                    .body;
+                sound(&out);
+                volume_of(&out)
+            });
+            assert!(
+                (plane - net).abs() < 1e-5,
+                "boss {boss}, {section}: {net} on nets, {plane} on planes"
+            );
+            if matches!(section, Section::Circle) {
+                let want = featured_rounded(boss, 8.0) + column_under_footprint();
+                assert!((net - want).abs() < 1e-5, "boss {boss}: {net} for {want}");
+            }
+        }
+    }
 }
 
 #[test]
