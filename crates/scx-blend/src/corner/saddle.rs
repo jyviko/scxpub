@@ -24,7 +24,7 @@
 //!   upright edge between two drafted walls of a pocket): its cylinder meets `A` in an arc of
 //!   an ellipse, still tangent to both pair edges, and the second pass rolls `r` round that
 //!   foot as along any other edge, in place of the torus. A leaning odd edge with `R < r`
-//!   goes second ([`super::leaning_rim`]). Three distinct radii stay the setback; three equal ones the ball, except
+//!   goes second, beside nets too ([`super::leaning_rim`]). Three distinct radii stay the setback; three equal ones the ball, except
 //!   (row `PF5591`, the pin's #34256 `overflowing_equal_odd_slot`) a convex corner whose one
 //!   edge square to the other two is no longer than the radius and ends on a cliff (its far
 //!   vertex meets other edges, none concave): that edge goes first and the second pass rolls
@@ -1327,7 +1327,7 @@ fn away_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
 
 /// The unit direction of `e` at its end `v`, along the edge, and its two faces, each stored as
 /// a plane or a net: `None` for any other edge, and for one with no direction there.
-fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
+pub(crate) fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
     let dir = away_at(body, e, v)?;
     let edge = body.edge(e)?;
     let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();

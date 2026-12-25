@@ -888,6 +888,7 @@ fn build(
             from,
             kind,
             size,
+            sizes,
             overflow,
             // scx's choice alone: the pin's rounds stop at a wall's foot, its chamfers cut under
             wall_foot: _,
@@ -903,15 +904,23 @@ fn build(
             let m = get(*body)?;
             let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
             // every selection's edges, in record order, once each; a selection with none refused
-            let mut all = BTreeSet::new();
-            for sel in from {
+            // with its size: the first's to pick it
+            let mut all = BTreeMap::new();
+            for (k, sel) in from.iter().enumerate() {
                 let edges = selected(case, i, &m, &record, &order, sel)?;
                 if edges.is_empty() {
                     return Err(lab_refusal(i, "lab_no_edges"));
                 }
-                all.extend(edges);
+                let own = *sizes.get(k).unwrap_or(size);
+                for e in edges {
+                    all.entry(e).or_insert(own);
+                }
             }
-            let edges: Vec<usize> = all.into_iter().collect();
+            let (edges, mut each): (Vec<usize>, Vec<f64>) = all.into_iter().unzip();
+            if sizes.is_empty() {
+                // one size for all, as the pin is asked it
+                each.truncate(1);
+            }
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
@@ -949,7 +958,7 @@ fn build(
                 &order,
                 kind,
                 &edges,
-                &[*size],
+                &each,
                 &setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d)),
                 Corners::Filled,
                 BlendOptions {

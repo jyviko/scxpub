@@ -927,6 +927,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             from,
             kind,
             size,
+            sizes,
             overflow,
             wall_foot,
             law,
@@ -950,6 +951,21 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 mixed_chamfers: MixedChamfers::Flat,
                 ..BlendOptions::default()
             };
+            if !sizes.is_empty() {
+                let mut asks: Vec<BlendAsk> = Vec::with_capacity(sizes.len());
+                for (sel, &r) in from.iter().zip(sizes) {
+                    let mut own = selected(case, i, m, sel)?;
+                    own.retain(|e| !asks.iter().any(|a| a.edges.contains(e)));
+                    if !own.is_empty() {
+                        asks.push(BlendAsk {
+                            edges: own,
+                            size: Size::Radius(mm(r)),
+                            section: Section::Circle,
+                        });
+                    }
+                }
+                return blended(i, *body, m, &edges, &asks, &options, cx);
+            }
             let (size, section, asked) = match (kind, law) {
                 (BlendKind::Round, Some(law)) if law.along => {
                     let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;

@@ -334,6 +334,9 @@ pub enum Node {
         kind: BlendKind,
         /// The radius or chamfer distance.
         size: f64,
+        /// A round's own radius for each selection of `from`, all in one blend (PF8694); none
+        /// where `size` is every selection's. An edge two selections pick takes the first's.
+        sizes: Vec<f64>,
         /// The overflow law asked, else each kernel's default (both keep the edges).
         overflow: Option<Overflow>,
         /// What the blend does at a wall's foot inside its band, else scx's default (it stops).
