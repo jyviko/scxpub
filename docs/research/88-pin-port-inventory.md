@@ -163426,3 +163426,19 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8669 as built (2026-12-25): laminate tables, plies and fibre directions of a composite part are read (PR #457, #435, maxwxyz)
+
+- `scx_step::composite::read`: the four laminate tables of CAx-IF "Composite Materials" 4.4 with their sequences in order, plies, cores and
+  laminates with material, thickness, angle, pieces and shapes, the base surface, and the four basis directions. Data only; the pin has none.
+- The layers hang on the records an assembly is built of, so an import took them for parts. They are left out of the product tree
+  (`composite/parts.rs`), their bodies are `Imported::layers` / `Import::layers`, and `ImportWarning::PliesNotParts` names tables,
+  definitions and bodies. A layer that is also a component of a part, or that a table only listed uses, stays a part.
+- **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others;
+  `Imported::numbered` and `Import::all_built` find by it. The next lists of this kind (construction geometry) share the one counter.
+- Tables under the names before AP209 edition 2 and smeared materials are listed, not read; their layers stay parts.
+- What the reader takes is not named as unused content (`Parted::taken`), told by record and not by kind, as the same kinds stand in tables it
+  only lists. `scx_p21::units::stated_prefix` is the one table of SI prefixes.
+- Limits of 1,000,000 links, steps, items and values read again, each counted apart; what they leave out is said (`TooMany`).
+- Tests: `scx-step` `tests/composite/`. `land.rs`: an assembly scx writes, a plate in it twice, reads back the same with a laminate on the plate.
+- Open: no file of another program was at hand; nothing shows the data yet; writing is #463.
