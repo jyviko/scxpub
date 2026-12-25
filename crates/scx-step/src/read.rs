@@ -251,21 +251,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 UnitKind::Angle => (context.units.ang, context.assumed.angle),
                 _ => (context.units.len, context.assumed.length),
             };
-            warnings.push(if assumed {
-                ImportWarning::UnreadableUnit {
-                    representation,
-                    unit,
-                    kind,
-                    size,
-                }
-            } else {
-                ImportWarning::IgnoredUnit {
-                    representation,
-                    unit,
-                    kind,
-                    size,
-                }
-            });
+            warnings.push(unreadable_unit(representation, unit, kind, size, assumed));
         }
         for measure in unreadable.uncertainties {
             warnings.push(ImportWarning::IgnoredUncertainty {
@@ -409,7 +395,15 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         let Some(&Ok(mm)) = length else {
             continue;
         };
-        if let Some(units) = contexts.assumed(context) {
+        let units = contexts.assumed(context);
+        for &(kind, unit) in &contexts.get(context).unreadable {
+            if kind == UnitKind::Length {
+                let representation = Some(representation);
+                let assumed = units.is_some();
+                warnings.push(unreadable_unit(representation, unit, kind, mm, assumed));
+            }
+        }
+        if let Some(units) = units {
             assumed.push(AssumedUnits {
                 representation: Some(representation),
                 units,
@@ -441,7 +435,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
-    warnings.extend(unused::warnings(ex, &taken));
+    let read = tessellated::parts(ex, &meshes);
+    warnings.extend(unused::warnings(ex, &taken, &read));
     Ok(Imported {
         bodies,
         products,
@@ -454,6 +449,32 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             raised: Vec::new(),
         },
     })
+}
+
+/// The warning that `unit` of `representation`'s context, a unit of `kind`, cannot be read:
+/// `size` is the one `assumed` for it, else that of another unit the context names.
+const fn unreadable_unit(
+    representation: Option<u64>,
+    unit: u64,
+    kind: UnitKind,
+    size: f64,
+    assumed: bool,
+) -> ImportWarning {
+    if assumed {
+        ImportWarning::UnreadableUnit {
+            representation,
+            unit,
+            kind,
+            size,
+        }
+    } else {
+        ImportWarning::IgnoredUnit {
+            representation,
+            unit,
+            kind,
+            size,
+        }
+    }
 }
 
 /// The warning that length unit `unit` of `representation`'s context names an SI prefix STEP

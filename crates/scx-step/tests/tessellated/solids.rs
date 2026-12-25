@@ -8,7 +8,7 @@ use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 use scx_p21::units::Units;
 use scx_step::tessellated::{
-    Counted, GivenNormals, MAX_TRIANGLES, Malformed, MeshKind, TessellatedError, mesh,
+    Counted, GivenNormals, MAX_TRIANGLES, Malformed, MeshKind, TessellatedError, mesh, tessellated,
 };
 use scx_step::{ImportWarning, ReadOptions};
 
@@ -321,7 +321,7 @@ fn one_face_may_have_as_many_triangles_as_the_file() {
             "#20=COMPLEX_TRIANGULATED_FACE('',#30,4,(),$,(),({}),());{SQUARE}",
             run(triangles + 2)
         );
-        mesh(&exchange(&data), 20, 1.0, &Document::default())
+        only(&loose(MM, "#20", &data)).mesh
     };
     assert_eq!(
         read(MAX_TRIANGLES + 1),
@@ -332,11 +332,10 @@ fn one_face_may_have_as_many_triangles_as_the_file() {
             left: 2_000_000
         })
     );
-    // Read, and refused by the weld only then: they lie on each other.
-    assert!(matches!(
-        read(MAX_TRIANGLES),
-        Err(TessellatedError::Mesh { entity: 20, .. })
-    ));
+    // Read, and not closed: they lie on each other.
+    let got = read(MAX_TRIANGLES).unwrap();
+    assert_eq!(got.triangles.len(), MAX_TRIANGLES);
+    assert!(got.closed.is_err());
 }
 
 #[test]
@@ -437,7 +436,7 @@ fn a_list_too_far_out_in_one_unit_reads_in_a_smaller_one() {
 #[test]
 fn a_point_too_far_out_is_refused_whatever_the_sign_of_the_scale() {
     let ex = exchange(
-        "#20=TRIANGULATED_FACE('',#30,3,(),$,(),((1,2,3)));\
+        "#20=TRIANGULATED_SURFACE_SET('',#30,3,(),(),((1,2,3)));\
          #30=COORDINATES_LIST('',3,((0.,0.,0.),(1.E300,0.,0.),(0.,1.,0.)));",
     );
     let refused = TessellatedError::Malformed {
@@ -499,4 +498,64 @@ fn a_set_stop_reads_no_mesh() {
     let e = got.meshes[0].mesh.as_ref().unwrap_err();
     assert_eq!(*e, TessellatedError::Cancelled { entity: 10 });
     assert_eq!(e.kind(), ErrorKind::Cancelled);
+}
+
+#[test]
+fn only_a_surface_set_is_read_on_its_own() {
+    // Callers make bodies of what `tessellated` reads: a solid, shell or face is not among it,
+    // nor is anything of a representation it did not look in before. The import has them all.
+    let set = "#40=TRIANGULATED_SURFACE_SET('Set',#41,4,(),(),((1,3,2),(1,2,4),(2,3,4),(3,1,4)));\
+        #41=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)));\
+        #42=TESSELLATED_SHELL('',(#21),$);\
+        #95=(REPRESENTATION('',(#43),#2)SHAPE_REPRESENTATION()TESSELLATED_SHAPE_REPRESENTATION());\
+        #43=TESSELLATED_SHELL('',(#22),$);";
+    let data = loose(MM, "#10,#40,#42,#24", set) + &box_of_faces(|_| [0.; 3]);
+    let got = tessellated(
+        &exchange(&data),
+        &ReadOptions::default(),
+        &Document::default(),
+    );
+    assert_eq!(
+        got.iter().map(|t| t.entity).collect::<Vec<_>>(),
+        [10, 24, 40, 42]
+    );
+    for t in &got {
+        match &t.mesh {
+            Ok(m) => assert_eq!((t.entity, m.triangles().len()), (40, 4)),
+            Err(e) => assert!(
+                matches!(e, TessellatedError::Unsupported { entity, .. } if *entity == t.entity),
+                "{e:?}"
+            ),
+        }
+    }
+    assert!(got[2].mesh.is_ok());
+    let meshes = read(&data).meshes;
+    assert_eq!(
+        meshes.iter().map(|m| m.entity).collect::<Vec<_>>(),
+        [10, 40, 42, 43]
+    );
+    assert!(meshes.iter().all(|m| m.mesh.is_ok()));
+}
+
+#[test]
+fn what_no_mesh_of_the_read_has_is_said_to_be_unused() {
+    let unused = |data: &str| {
+        let of = |w: ImportWarning| match w {
+            ImportWarning::Unused { what, count, first } => Some((what, count, first)),
+            _ => None,
+        };
+        let warnings = read(data).read.report.warnings;
+        warnings.into_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    // The solid is read, with its faces; its edge and vertex are its faces' points again.
+    let edges = "#26=TESSELLATED_EDGE('',#30,$,(1,2));#27=TESSELLATED_VERTEX('',#30,$,1);";
+    let solid = box_of_faces(|_| [0.; 3]).replace("#25),$)", "#25,#26,#27),$)") + edges;
+    let all = loose(MM, "#10", &solid);
+    assert_eq!(read(&all).meshes.len(), 1);
+    assert_eq!(unused(&all), []);
+    // No representation lists the second shell: it is no mesh, and nobody else says so.
+    let shell = "#50=TESSELLATED_SHELL('',(#51),$);\
+        #51=TRIANGULATED_FACE('',#30,4,(),$,(),((1,2,3)));";
+    let lost = ("tessellated shapes".to_owned(), 1, 50);
+    assert_eq!(unused(&(all + shell)), [lost]);
 }

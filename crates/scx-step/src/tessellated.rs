@@ -14,7 +14,8 @@
 //!   beside the bodies ([`Import::meshes`](crate::Import::meshes), [`ImportedMesh`]) with
 //!   names, colours, layers and the exact geometry they stand for; the product tree places
 //!   them ([`ProductTree::meshes`](crate::ProductTree::meshes), [`PlacedMesh`]).
-//! - **[`tessellated`]** gives each item as a manifold [`TriMesh`], where it is one.
+//! - **[`tessellated`]** gives each `TRIANGULATED_SURFACE_SET` as a manifold [`TriMesh`], where
+//!   it is one, and no other item.
 //!
 //! A file's counts and indices are untrusted: each is checked against the file's own counts,
 //! and all the items of a read share one budget of points and triangles, asked before memory
@@ -24,7 +25,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use scx_brep::Document;
-use scx_mesh::{MeshError, TriMesh};
+use scx_mesh::{MeshError, TriMesh, Weld, weld};
 use scx_num::error::ErrorKind;
 use scx_p21::units::{Context, MissingUnits, Unit, Units, UnitsFault, context};
 use scx_p21::{Exchange, Instance, Param};
@@ -38,8 +39,8 @@ mod placed;
 mod soup;
 
 pub(crate) use held::Holders;
-pub(crate) use item::listed;
 pub use item::{ImportedMesh, ListedMesh, MeshKind, read};
+pub(crate) use item::{listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub use soup::{GivenNormals, TessellatedFace, TessellatedMesh};
 
@@ -255,18 +256,44 @@ pub(crate) fn is_item(e: &Instance) -> bool {
     e.records().iter().any(|r| is_name(&r.name))
 }
 
-/// Every tessellated item the file's representations list, by entity id, each read as a mesh
-/// in millimetres within `doc` (welded exactly, [`TessellatedMesh::weld`]), or why not. A
-/// representation's units are its context's, `opts`'s assumed units where it names none.
+/// Every tessellated item the file's simple `…REPRESENTATION` instances list, by entity id:
+/// each `TRIANGULATED_SURFACE_SET` read as a manifold mesh in millimetres within `doc`
+/// ([`mesh`]), or why not. A representation's units are its context's, `opts`'s assumed units
+/// where it names none.
+///
+/// Its callers make bodies of what it reads. Solids, shells and faces are therefore
+/// [`TessellatedError::Unsupported`] here, and are read by [`import`](crate::import) alone, as
+/// data beside the bodies.
 #[must_use]
 pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tessellated> {
-    let mut reader = facets::Reader::new(ex, BTreeMap::new());
+    // Item -> (representation, context): the first representation listing it.
+    let mut items: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
+    for (id, e) in ex.instances() {
+        if !e.name().ends_with("REPRESENTATION") || e.is_complex() {
+            continue;
+        }
+        let p = e.params();
+        let Some(list) = p.get(1).and_then(Param::as_list) else {
+            continue;
+        };
+        let ctx = p.get(2).and_then(Param::as_ref_id);
+        for item in list.iter().filter_map(Param::as_ref_id) {
+            if ex.get(item).is_some_and(is_item) {
+                items.entry(item).or_insert((id, ctx));
+            }
+        }
+    }
     let mut contexts = Contexts::new(ex, opts);
-    item::items(ex)
+    items
         .into_iter()
         .map(|(entity, (representation, ctx))| Tessellated {
             entity,
-            name: ex.get(entity).map_or("", item::name_of).to_owned(),
+            name: ex
+                .get(entity)
+                .and_then(|e| e.params().first())
+                .and_then(Param::as_str)
+                .unwrap_or("")
+                .to_owned(),
             representation,
             mesh: contexts
                 .length(ctx)
@@ -274,32 +301,30 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
                     representation,
                     fault,
                 })
-                .and_then(|mm| welded(&mut reader, entity, mm, *doc)),
+                .and_then(|mm| mesh(ex, entity, mm, doc)),
         })
         .collect()
 }
 
-/// The mesh of tessellated item `id`, its coordinates scaled by `len` (millimetres per file
-/// unit).
+/// The mesh of the `TRIANGULATED_SURFACE_SET` `id`, its coordinates scaled by `len`
+/// (millimetres per file unit) and welded exactly. The limits of a read
+/// ([`MAX_VERTICES`], [`MAX_TRIANGLES`]) are for it alone. Unlike [`TessellatedMesh::weld`] it
+/// refuses a triangle with two corners at one point.
 ///
 /// # Errors
 ///
 /// [`TessellatedError`] as its variants say.
 pub fn mesh(ex: &Exchange, id: u64, len: f64, doc: &Document) -> Result<TriMesh, TessellatedError> {
-    welded(&mut facets::Reader::new(ex, BTreeMap::new()), id, len, *doc)
-}
-
-/// Item `id` as `reader` reads it, welded.
-fn welded(
-    reader: &mut facets::Reader<'_>,
-    id: u64,
-    mm: f64,
-    doc: Document,
-) -> Result<TriMesh, TessellatedError> {
-    reader
-        .read(id, mm)?
-        .weld(&doc)
-        .map_err(|cause| TessellatedError::Mesh { entity: id, cause })
+    let e = ex.get(id).ok_or(TessellatedError::Malformed {
+        entity: id,
+        what: Malformed::List,
+    })?;
+    if e.is_complex() || e.name() != "TRIANGULATED_SURFACE_SET" {
+        return Err(unsupported(id, e));
+    }
+    let read = facets::Reader::new(ex, BTreeMap::new()).read(id, len)?;
+    let soup: Vec<_> = read.corners().collect();
+    weld(&soup, Weld::Exact, doc).map_err(|cause| TessellatedError::Mesh { entity: id, cause })
 }
 
 /// The entity type of `e`, for a refusal: cut at 64 characters, longer than any name of the

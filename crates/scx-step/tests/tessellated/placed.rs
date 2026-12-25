@@ -1,9 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Where the product tree puts the meshes, and how they look.
 
-use scx_brep::Document;
 use scx_num::vector3d::Point3;
-use scx_step::tessellated::tessellated;
 use scx_step::{ImportWarning, ReadOptions};
 
 use crate::fixture::*;
@@ -307,13 +305,6 @@ fn a_mesh_is_read_in_the_first_representation_by_id_whatever_section_it_is_in() 
     let got = only(&data);
     assert_eq!(got.representation, 80);
     near(volume(&got.mesh.unwrap()), 98_322.384, 1e-6);
-    let welded = tessellated(
-        &exchange(&data),
-        &ReadOptions::default(),
-        &Document::default(),
-    );
-    assert_eq!((welded.len(), welded[0].representation), (1, 80));
-    assert!(welded[0].mesh.is_ok());
 }
 
 #[test]

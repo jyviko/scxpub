@@ -66,8 +66,9 @@ pub struct ListedMesh {
     pub representation: u64,
     /// That representation's context (entity id), if it gives one.
     pub context: Option<u64>,
-    /// Millimetres per length unit of that context, as [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it
-    /// names none. A mesh has no angles, so the angle unit is not asked for.
+    /// Millimetres per length unit of that context, as
+    /// [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it names none. A
+    /// mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
 }
 
@@ -167,16 +168,19 @@ fn representations(ex: &Exchange) -> Vec<Representation<'_>> {
     all.iter().filter_map(read).collect()
 }
 
-/// Every tessellated item the file's representations of shapes list: item -> the first
-/// representation (by id) that lists it, and its context.
-pub(super) fn items(ex: &Exchange) -> BTreeMap<u64, (u64, Option<u64>)> {
-    let mut all = BTreeMap::new();
-    for r in representations(ex) {
-        for (item, _) in r.items {
-            all.entry(item).or_insert((r.id, r.context));
-        }
+/// What a read of `meshes` answers for: each of a kind that is read, and the faces, edges and
+/// vertices a shell or solid of them lists.
+pub(crate) fn parts(ex: &Exchange, meshes: &[ListedMesh]) -> BTreeSet<u64> {
+    let read = meshes
+        .iter()
+        .filter(|m| !matches!(m.kind, MeshKind::Other(_)));
+    let mut parts = BTreeSet::new();
+    for m in read {
+        parts.insert(m.entity);
+        let listed = ex.get(m.entity).map_or_default(faces_of);
+        parts.extend(listed.iter().filter_map(Param::as_ref_id));
     }
-    all
+    parts
 }
 
 /// The meshes of the file, by entity id: every tessellated item a representation lists but

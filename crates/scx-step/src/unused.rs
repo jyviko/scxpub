@@ -11,8 +11,9 @@
 //!   link), is not reported ([`KNOWN`], [`LINKS`]);
 //! - any other kind is reported by its own entity name.
 //!
-//! Four things the kind does not say are looked up. A body is unused where the read neither
-//! took nor skipped it (its representation belongs to no product). What a constructive
+//! Five things the kind does not say are looked up. A body is unused where the read neither
+//! took nor skipped it (its representation belongs to no product). So is a tessellated solid,
+//! shell or face that is no mesh of the read and no part of one. What a constructive
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
@@ -167,13 +168,21 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped:
+/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped
+/// and `meshes` its meshes with their faces, edges and vertices:
 /// the named groups in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
-pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarning> {
+pub(crate) fn warnings(
+    ex: &Exchange,
+    taken: &BTreeSet<u64>,
+    meshes: &BTreeSet<u64>,
+) -> Vec<ImportWarning> {
     let kinds = Kinds::new(ex);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
+        if meshes.contains(&id) {
+            continue;
+        }
         if let Some(group) = kinds.group(id, e, taken) {
             unused.push((id, group));
         }

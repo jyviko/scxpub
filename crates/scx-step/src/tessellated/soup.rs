@@ -83,6 +83,14 @@ impl TessellatedMesh {
         }
     }
 
+    /// The corners of each triangle, in order.
+    pub(super) fn corners(&self) -> impl Iterator<Item = [Point3; 3]> {
+        self.triangles.iter().filter_map(|t| {
+            let [a, b, c] = t.map(|i| self.positions.get(i as usize).copied());
+            Some([a?, b?, c?])
+        })
+    }
+
     /// The manifold mesh of the triangles, corners at exactly one point joined and triangles
     /// with two such corners left out.
     ///
@@ -91,12 +99,7 @@ impl TessellatedMesh {
     /// [`MeshRefusal::Empty`] where that leaves no triangle; else as [`weld`].
     pub fn weld(&self, doc: &Document) -> Result<TriMesh, MeshError> {
         let soup: Vec<[Point3; 3]> = self
-            .triangles
-            .iter()
-            .filter_map(|t| {
-                let [a, b, c] = t.map(|i| self.positions.get(i as usize).copied());
-                Some([a?, b?, c?])
-            })
+            .corners()
             .filter(|[a, b, c]| a != b && b != c && c != a)
             .collect();
         if soup.is_empty() {

@@ -3,7 +3,7 @@
 
 use scx_num::budget::Stop;
 use scx_num::vector3d::Point3;
-use scx_p21::units::Units;
+use scx_p21::units::{UnitKind, Units};
 use scx_step::{AssumedUnits, Import, ImportWarning, PlacedMesh, ReadOptions, World};
 
 use crate::fixture::*;
@@ -376,4 +376,58 @@ fn each_fault_of_a_mapped_item_is_said_once() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("Missing("), "{said:?}");
     assert!(said[1].contains("Conflicting("), "{said:?}");
+}
+
+/// A length unit whose size does not read.
+const WIBBLE: &str = "#1=(LENGTH_UNIT()NAMED_UNIT(*)WIBBLE_UNIT($,.METRE.));";
+
+#[test]
+fn a_length_unit_of_a_mesh_that_does_not_read_is_said() {
+    // The unit is the mesh's only one, and the length assumed is taken for it.
+    let got = read_assuming(&loose(WIBBLE, "#10", &box_of_faces(|_| [0.; 3])));
+    near(volume(got.meshes[0].mesh.as_ref().unwrap()), 6_000., 1e-9);
+    assert_eq!(assumed(&got).len(), 1);
+    let units = |got: &Import| {
+        let of = |w: &&ImportWarning| {
+            matches!(
+                w,
+                ImportWarning::UnreadableUnit { .. } | ImportWarning::IgnoredUnit { .. }
+            )
+        };
+        got.read
+            .report
+            .warnings
+            .iter()
+            .filter(of)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        units(&got),
+        [ImportWarning::UnreadableUnit {
+            representation: Some(90),
+            unit: 1,
+            kind: UnitKind::Length,
+            size: 10.,
+        }]
+    );
+    // Beside it the context names millimetres, and the mesh is read in them.
+    let both = format!(
+        "{FIRST}{WIBBLE}#2=(GEOMETRIC_REPRESENTATION_CONTEXT(3)\
+         GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#81))REPRESENTATION_CONTEXT('',''));\
+         #90=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);{}",
+        box_of_faces(|_| [0.; 3])
+    );
+    let got = read_assuming(&both);
+    near(volume(got.meshes[0].mesh.as_ref().unwrap()), 6., 1e-9);
+    assert!(assumed(&got).is_empty());
+    assert_eq!(
+        units(&got),
+        [ImportWarning::IgnoredUnit {
+            representation: Some(90),
+            unit: 1,
+            kind: UnitKind::Length,
+            size: 1.,
+        }]
+    );
 }
