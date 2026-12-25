@@ -40,7 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Stage, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::EdgeEnd;
 use scx_num::extent1d::Extent1d;
@@ -49,6 +49,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::Intersection;
 use scx_surface::{Closed, Plane, Surface};
 
@@ -927,9 +928,9 @@ pub(crate) struct SharedWall {
 }
 
 /// The plane the face `f` lies in: its own, or the one through its net's corners where the whole
-/// net is proved to lie in it to the rounding of copies ([`scx_surface::Plane::holds`]). `None`
-/// for any other surface.
-fn flat(ops: Operands<'_>, f: scx_brep::Face<'_>) -> Option<Plane> {
+/// face is proved to lie in it to the rounding of copies ([`net_in_plane`]). `None` for any other
+/// surface.
+pub(crate) fn flat<S: Stage>(ops: Operands<'_>, f: scx_brep::Face<'_, S>) -> Option<Plane> {
     match f.surface() {
         Surface::Plane(p) => Some(*p),
         Surface::Nurbs(net) => {
@@ -942,38 +943,77 @@ fn flat(ops: Operands<'_>, f: scx_brep::Face<'_>) -> Option<Plane> {
             let (a, c) = (at(0, 0)?, at(rows - 1, cols - 1)?);
             let across = at(0, cols - 1)? - at(rows - 1, 0)?;
             let plane = Plane::new(Frame::new(a, (c - a).cross(across), c - a)?);
-            plane
-                .holds(net, scx_num::tol::rounding_of_copies(ops.size()))
-                .then_some(plane)
+            let near = scx_num::tol::rounding_of_copies(ops.size());
+            net_in_plane(f, net, &plane, near).then_some(plane)
         }
         _ => None,
     }
 }
 
-/// Whether the flat face `f` lies within `reach` of the plane `on` over its whole box: a plane's
-/// distance from another is linear, so its box's corners bound it, and a net lies in the hull of
-/// its control points. Two walls so near all along are two copies of one plane there.
-fn in_plane(f: scx_brep::Face<'_>, on: &Plane, reach: f64) -> bool {
+/// Whether the face `f` on `net` is proved to lie within `near` of the plane `on`: the net's
+/// control points do ([`scx_surface::Plane::holds`]), and every use of the face is proved on the
+/// net's own parameters ([`scx_brep::UseGeom::stays`]). Past an open end a net goes on as its last
+/// span's polynomial, which leaves the hull of the points, and the face's uv box is cut to those
+/// ends, so it does not tell.
+fn net_in_plane<S: Stage>(
+    f: scx_brep::Face<'_, S>,
+    net: &NurbsSurface<3>,
+    on: &Plane,
+    near: Length,
+) -> bool {
+    let domain = net.domain();
+    let ends = [
+        (ParamAxis::U, domain.x_interval()),
+        (ParamAxis::V, domain.y_interval()),
+    ];
+    on.holds(net, near)
+        && f.uses().all(|x| {
+            ends.iter().all(|&(axis, e)| {
+                x.geom().stays(axis, e.min(), true) && x.geom().stays(axis, e.max(), false)
+            })
+        })
+}
+
+/// Whether the flat face `f` is proved to lie within `reach` of the plane `on`: a plane face over
+/// its whole uv box, where the distance is `(o - p) . n + u (x . n) + v (y . n)`, enclosed from the
+/// stored frames, so rounding far from the origin declines and never admits; a net by
+/// [`net_in_plane`]. Two walls so near all along are two copies of one plane there.
+pub(crate) fn in_plane<S: Stage>(f: scx_brep::Face<'_, S>, on: &Plane, reach: f64) -> bool {
+    // Room for the rounding of the normal's length.
+    const SLACK: f64 = 1.0 + 8.0 * f64::EPSILON;
     match f.surface() {
         Surface::Plane(p) => f.uv_box().is_some_and(|b| {
+            let lift = |v: Vec3| v.map(Ivl::from);
+            let (own, onto) = (p.frame(), on.frame());
+            let n = lift(*onto.z());
+            let from = lift(own.origin().to_vec()) - lift(onto.origin().to_vec());
             let (u, v) = (b.x_interval(), b.y_interval());
-            [u.min(), u.max()].into_iter().all(|u| {
-                [v.min(), v.max()].into_iter().all(|v| {
-                    let p = p.point(Point2::new(u, v));
-                    (p - on.frame().origin()).dot(*on.frame().z()).abs() <= reach
-                })
-            })
+            let off = from.dot(n)
+                + Ivl::new(u.min(), u.max()) * lift(*own.x()).dot(n)
+                + Ivl::new(v.min(), v.max()) * lift(*own.y()).dot(n);
+            // a distance not enclosed is NaN or infinite, and fails
+            off.mag() * SLACK <= reach
         }),
-        Surface::Nurbs(net) => on.holds(net, Length::from_mm(reach)),
+        Surface::Nurbs(net) => net_in_plane(f, net, on, Length::from_mm(reach)),
         _ => false,
     }
 }
 
-/// Whether `e` is straight all along, to the rounding of copies.
+/// Whether `e` is straight all along, to the rounding of copies. A NURBS edge's points speak of it
+/// on its own knots alone.
 fn straight(ops: Operands<'_>, e: scx_brep::Edge<'_>) -> bool {
     let tol = scx_num::tol::rounding_of_copies(ops.size()).mm();
     match e.shape() {
-        EdgeShape::Curve { curve, interval } => curve.line_within(*interval, tol).is_some(),
+        EdgeShape::Curve { curve, interval } => {
+            let on_knots = match curve {
+                Curve::Nurbs(n) => {
+                    let d = n.domain();
+                    d.min() <= interval.min() && interval.max() <= d.max()
+                }
+                _ => true,
+            };
+            on_knots && curve.line_within(*interval, tol).is_some()
+        }
         EdgeShape::Collapsed => false,
     }
 }
@@ -990,8 +1030,8 @@ fn straight(ops: Operands<'_>, e: scx_brep::Edge<'_>) -> bool {
 /// - another face `h` of `g`'s side at `v` is one with one of `faces`, an edge of it from `v`
 ///   lying on all of them: `g`, which leaves the plane of `h` there, meets it at `v` alone.
 ///
-/// Two faces are one here where each is a plane, or a net proved to lie in one ([`flat`]), and the
-/// first lies within the coincidence of the second's plane all over ([`in_plane`]). The walls that
+/// Two faces are one here where each is a plane, or a face on a net proved to lie in one ([`flat`]),
+/// and the first is proved within the coincidence of the second's plane all over ([`in_plane`]). The walls that
 /// leave the shared one are flat too, and the edges they leave it along straight: so the true
 /// section of the leaving wall with the other copy is that edge, moved by the gap `d` over the sine of
 /// the angle, all along, and never a section of its own. The crossing was computed off the corner

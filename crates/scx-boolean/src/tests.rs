@@ -33,6 +33,7 @@ mod corner_cut;
 mod end_cuts;
 mod face_face;
 mod films;
+mod flat_walls;
 mod imprint;
 mod joins;
 mod kept_patch;
