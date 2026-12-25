@@ -45,8 +45,10 @@
 //! The wall may be a net itself (row PF8611). The proof then stands on the cylinder or cone that the
 //! net is proved to keep within `off` of, a bound taken from the net's own points
 //! ([`crate::reading::Readings::wall`]): a point the two faces share is within `off` of that surface,
-//! so `off` is added to `g` and nothing else changes. The surface serves the proof alone. The faces
-//! keep their nets, and a pair not proved goes to the intersector as nets.
+//! so `off` is added to `g` and nothing else changes. The bound is over the whole face: over all of a
+//! period where the face runs on past the net's cut, with what the face's loops run past an end that
+//! has no period. The surface serves the proof alone. The faces keep their nets, and a pair not proved
+//! goes to the intersector as nets.
 
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;

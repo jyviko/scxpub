@@ -232,7 +232,7 @@ impl<'a> NetRead<'a> {
 
 /// `gap` and what `uv` runs past the end of `net` ([`run_on`]), rounded up; `None` where that is
 /// no bound.
-fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
+pub(crate) fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
     let gap = (Ivl::from(gap) + run_on(net, uv)?).hi;
     (gap.is_finite() && gap >= 0.0).then_some(gap)
 }

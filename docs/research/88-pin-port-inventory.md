@@ -161581,7 +161581,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 ## PF8611 as built (2026-12-25): the same boss with its walls held as nets
 
 - The bodies of PF8516 as their exact NURBS images. The one refused pair was the round against the tool's wall as a net ("a stretch of the crossing ... could not be traced"); the body as nets against an analytic tool already built.
-- `Readings::wall` bounds how far the wall's net may be from a cylinder or cone, from the net's own points (`recognize_kinds`), with what the face's box runs past the net's domain. `tangent_wall::stands_clear` adds that bound to its
+- `Readings::wall` bounds how far the wall's net may be from a cylinder or cone, from the net's own points (`recognize_kinds`), over the face's box before it is cut to the net's domain: the whole period where the face runs past the net's cut
+  (`Face::uv_cover`), and what the loops run past an end with no period added (`Face::uv_uncut`). `tangent_wall::stands_clear` adds that bound to its
   gap: a point the two faces share is within it of the surface. The rest of the proof is PF8516's.
 - The surface read serves the proof alone, with geometry promotion on or off: nothing of the result is written on it. A pair not proved goes to the intersector as two nets.
 - It is asked last, where the closed forms have no answer and the pair would be traced next.

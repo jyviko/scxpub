@@ -37,12 +37,15 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, Overlap};
 use scx_ssi::general::{CurveBound, SharedRegion};
-use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceKind};
+use scx_surface::{
+    Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceError, SurfaceKind,
+    recognize_kinds,
+};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::{IN_BOTH_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
-use crate::tangent_along::NetRead;
+use crate::tangent_along::strayed;
 
 /// The plane, cylinder or torus a NURBS face is.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,7 +181,7 @@ impl Readings {
     }
 
     /// The cylinder or cone that NURBS face `face` of `side` is proved to keep to, and how far in mm a
-    /// point of the face may be from it, its box's run past the net's domain with it (row PF8611).
+    /// point of the face may be from it, what its loops run past the net's ends with it (row PF8611).
     /// It is for a proof about the face, whether or not the operation promotes geometry: no part of
     /// the result is written on it, so its side is not asked for, and a cone is read here where the
     /// closed forms are asked of none ([`read`]). `None` for a face that is no net, or keeps to neither.
@@ -201,7 +204,7 @@ impl Readings {
         };
         let slot = match self.2.entry((side, face.id())) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(keeps_to(ops, side, face, budget, stop)?),
+            Entry::Vacant(e) => e.insert(keeps_to(ops, face, budget, stop)?),
         };
         Ok(slot.as_ref().map(|(s, off)| (s, *off)))
     }
@@ -1275,30 +1278,53 @@ fn read(
         .map_or(Read::Neither, Read::As))
 }
 
-/// [`Readings::wall`]'s answer for the net `face` lies on.
+/// [`Readings::wall`]'s answer for the net `face` lies on: read over the part of the net's domain the
+/// face covers ([`covered`]), and what the face's loops run past an end with no period charged.
 fn keeps_to(
     ops: Operands<'_>,
-    side: Side,
     face: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Surface, f64)>, BooleanError> {
-    let (Some(acc), Ok(view)) = (
+    let (Some(acc), Surface::Nurbs(net), Some((over, runs))) = (
         Accuracy::new(ops.a.resolution().approx()),
-        face_surface(ops.of(side), face.id()),
+        face.surface(),
+        covered(face),
     ) else {
         return Ok(None);
     };
-    let found = match view.recognized_kinds(acc, RecognizeKinds::All, budget, stop) {
+    let kinds = RecognizeKinds::All;
+    let found = match recognize_kinds(face.surface(), &over, acc, kinds, budget, stop) {
         Ok(Some(r)) if matches!(r.surface, Surface::Cylinder(_) | Surface::Cone(_)) => r,
-        Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
-        Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+        Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
         Ok(_) | Err(_) => return Ok(None),
     };
-    // the bound is over the box within the net's domain
-    let run = NetRead::of(face.surface(), &view.domain(), (face.surface(), 0.0), false)
-        .and_then(|n| n.strayed());
+    let run = strayed(net, 0.0, &runs);
     Ok(run.map(|run| (found.surface, (found.deviation.mm() + run).next_up())))
+}
+
+/// The part of the domain of `face`'s net that holds the face, or a copy of it whole periods away,
+/// and the box of the face's loops with what they run past the ends that have no period.
+///
+/// Along a period that is the whole of it as soon as the face is not proved within one copy
+/// ([`Face::uv_cover`]: [`Face::uv_box`] takes a real run past the cut for a rounding where the knots
+/// are far from 0). `None` where a box is not there or misses the domain.
+fn covered(face: Face<'_>) -> Option<(Extent2d, Extent2d)> {
+    let (cover, uncut, d) = (face.uv_cover()?, face.uv_uncut()?, face.surface().domain());
+    let along = |d: ParamDomain, cover: Extent1d, uncut: Extent1d| match d {
+        ParamDomain::Periodic { period, base, .. } => {
+            let whole = Extent1d::new(base, base + period)?;
+            let within = whole.min() <= cover.min() && cover.max() <= whole.max();
+            Some((if within { cover } else { whole }, cover))
+        }
+        ParamDomain::Bounded(e) => Some((uncut.intersect(e)?, uncut)),
+        _ => None,
+    };
+    let u = along(d.u, cover.x_interval(), uncut.x_interval())?;
+    let v = along(d.v, cover.y_interval(), uncut.y_interval())?;
+    let on = |u: Extent1d, v: Extent1d| Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max());
+    Some((on(u.0, v.0)?, on(u.1, v.1)?))
 }
 
 /// The plane or cylinder `on`, a box in its uv holding the image of the net `s` over `uv`,
@@ -1349,6 +1375,7 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d,
 #[allow(clippy::unwrap_used, clippy::float_cmp)]
 mod tests {
     use scx_brep::UvSide;
+    use scx_brep::iso_face::{box_loops, iso_sheet};
     use scx_num::frame::Sense;
     use scx_num::vector3d::Vec3;
     use scx_surface::Cylinder;
@@ -1906,6 +1933,167 @@ mod tests {
                 }
                 Ok(Own::Touch(t)) if !shared => assert_eq!(t.faces, [fa.id(), fb.id()]),
                 other => panic!("{z}: {other:?}"),
+            }
+        }
+    }
+
+    /// A round wall r 12 as a net with its circle along `axis`, one turn over a period of 1 from
+    /// `base + from`, `from` a number of quarters, and 10 high for each 1 of `up` across. `bump` is
+    /// how far it stands out over `[2, 5] / 1024` past a whole period from `base`: it is the cylinder
+    /// again at both ends of that.
+    fn wall_net(
+        axis: ParamAxis,
+        base: f64,
+        from: usize,
+        up: [f64; 2],
+        bump: f64,
+    ) -> NurbsSurface<3> {
+        let round = axis == ParamAxis::U;
+        // the circle's points, each other one a corner of the square round it
+        let ring = 9;
+        let turn = [0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, -1.0];
+        let on = |i: usize, z: f64| {
+            let i = i + 2 * from;
+            [12.0 * turn[(i + 2) % 8], 12.0 * turn[i % 8], 10.0 * z]
+        };
+        let cells: Vec<(usize, usize)> = if round {
+            (0..ring).flat_map(|i| [(i, 0), (i, 1)]).collect()
+        } else {
+            (0..2)
+                .flat_map(|j| (0..ring).map(move |i| (i, j)))
+                .collect()
+        };
+        let (n, m) = if round { (ring, 2) } else { (2, ring) };
+        let points = cells.iter().map(|&(i, j)| on(i, up[j])).collect();
+        let weight = |i: usize| if i % 2 == 1 { 0.5_f64.sqrt() } else { 1.0 };
+        let weights = cells.iter().map(|&(i, _)| weight(i)).collect();
+        let points = scx_nurbs_surface::Net::new(n, m, points).unwrap();
+        let weights = scx_nurbs_surface::Net::new(n, m, weights).unwrap();
+        let start = [0.0, 0.25][from];
+        let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4];
+        let knots = knots.iter().map(|&k| base + (start + 0.25 * f64::from(k)));
+        let knots = scx_nurbs::KnotVector::new(2, knots.collect()).unwrap();
+        let line = scx_nurbs::KnotVector::new(1, vec![up[0], up[0], up[1], up[1]]).unwrap();
+        let (u, v) = if round { (knots, line) } else { (line, knots) };
+        let mut wall = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
+        // the period's cut: the net's own start, or a whole turn on
+        let (cut, first) = [(0.0, 4), (1.0, 10)][from];
+        for k in 1..=6 {
+            let at = base + (cut + f64::from(k) / 1024.0);
+            wall = wall.insert_knot(axis, at, 1).unwrap();
+        }
+        // the point that acts over [2, 5] / 1024 alone, at 3/4 of its move in the middle
+        let out = 1.0 + bump / 0.75 / 12.0;
+        let moved = [0, 1].map(|j| {
+            let cell = if round { (first, j) } else { (j, first) };
+            let [x, y, z] = *wall.points().get(cell.0, cell.1).unwrap();
+            (cell, [out * x, out * y, z])
+        });
+        wall.with_points_moved(&moved, 1e-9).unwrap()
+    }
+
+    /// The sheet over `turn`, from `base` and at least a quarter, and `up` of [`wall_net`]'s wall, on
+    /// the net of one period from `base` and of `[0, 1]` up. It is made on a net that holds the box.
+    fn round_wall(
+        axis: ParamAxis,
+        base: f64,
+        bump: f64,
+        turn: [f64; 2],
+        up: [f64; 2],
+    ) -> scx_brep::Brep {
+        let doc = scx_brep::Document::default();
+        let held = wall_net(axis, base, 1, up, bump);
+        let [a, b] = turn.map(|t| base + t);
+        let over = match axis {
+            ParamAxis::U => Extent2d::from_bounds(a, up[0], b, up[1]),
+            ParamAxis::V => Extent2d::from_bounds(up[0], a, up[1], b),
+        };
+        let ring = box_loops(&over.unwrap()).unwrap();
+        let on = Surface::Nurbs(std::sync::Arc::new(held.clone()));
+        let mut budget = Budget::new(100_000);
+        let sheet = iso_sheet(&on, &held, ring, false, &mut budget, doc);
+        let (sheet, id) = sheet.unwrap();
+        let wall = wall_net(axis, base, 0, [0.0, 1.0], bump);
+        let wall = wall.with_period(axis).unwrap();
+        let mut d = sheet.into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(wall));
+        d.finish(&doc).unwrap().0
+    }
+
+    /// [`Readings::wall`] of [`round_wall`]'s face: the radius read and the bound.
+    fn wall_read(body: &scx_brep::Brep) -> Option<(f64, f64)> {
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        let mut readings = Readings::default();
+        let read = readings.wall(
+            Operands { a: body, b: body },
+            Side::A,
+            face.unwrap(),
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        );
+        read.unwrap().map(|(s, off)| match s {
+            Surface::Cylinder(c) => (c.radius().mm(), off),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    /// t2 1287R: a wall from a quarter of the turn to 1/128 past its cut, a bump of 0.04 mm in that
+    /// 1/128. Where the knots start at `2^34` the uv box takes the 1/128 for a rounding, and the wall
+    /// was read as a cylinder by the rest of it. Without the bump it is that cylinder, and so it is
+    /// where the wall ends on the cut and the bump is not the face's.
+    #[test]
+    fn a_wall_is_read_past_the_cut_of_its_net_however_far_the_knots_are() {
+        let far = fmath::powi(2.0, 34);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, far, -far] {
+                for (past, bump) in [(1.0, 0.04), (1.0, 0.0), (0.0, 0.04)] {
+                    let what = format!("{axis:?} from {base}, {past}/128 past, bump {bump}");
+                    let turn = [0.25, 1.0 + past / 128.0];
+                    let body = round_wall(axis, base, bump, turn, [0.0, 1.0]);
+                    let read = wall_read(&body);
+                    if past * bump > 0.0 {
+                        assert_eq!(read, None, "{what}");
+                    } else {
+                        let (r, off) = read.unwrap();
+                        assert!((r - 12.0).abs() < 1e-9 && off < 1e-9, "{what}: {r}, {off}");
+                    }
+                }
+                // the bump itself, in its middle
+                let body = round_wall(axis, base, 0.04, [0.25, 1.0], [0.0, 1.0]);
+                let mid = base + 3.5 / 1024.0;
+                let p = match axis {
+                    ParamAxis::U => Point2::new(mid, 0.5),
+                    ParamAxis::V => Point2::new(0.5, mid),
+                };
+                let face = body
+                    .faces()
+                    .find(|f| matches!(f.surface(), Surface::Nurbs(_)));
+                let p = face.unwrap().surface().point(p);
+                let out = (p.x * p.x + p.y * p.y).sqrt() - 12.0;
+                assert!((out - 0.04).abs() < 1e-3, "{axis:?} from {base}: {out}");
+            }
+        }
+    }
+
+    /// A wall whose sides run past an end of its net that has no period, as far as a body may hold
+    /// (within its accuracy, 1e-5 mm): how far the net's end piece takes them, 10 mm for 1 of the
+    /// parameter, is in the bound (an enclosure, 1.42 times that).
+    #[test]
+    fn what_a_wall_runs_past_the_end_of_its_net_is_in_the_bound() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for (up, run) in [
+                ([0.0, 1.0 + 5e-7], 5e-6),
+                ([-5e-7, 1.0], 5e-6),
+                ([0.0, 1.0], 0.0),
+            ] {
+                let body = round_wall(axis, 0.0, 0.0, [0.25, 0.75], up);
+                let (_, off) = wall_read(&body).unwrap();
+                assert!(
+                    run <= off + 1e-12 && off < 2.0 * run + 1e-9,
+                    "{axis:?} {up:?}: {off}"
+                );
             }
         }
     }
