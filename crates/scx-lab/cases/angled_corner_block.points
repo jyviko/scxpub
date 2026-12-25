@@ -587,6 +587,7 @@ point side_chamfer_2_cut_chamfer_6
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 6.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -609,6 +610,7 @@ point side_chamfer_2_cut_chamfer_6_nurbs
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 6.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -1040,6 +1042,7 @@ point side_round_corner_10
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1062,6 +1065,7 @@ point side_round_corner_10_8125
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1084,6 +1088,7 @@ point side_round_corner_10_8125_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1108,6 +1113,7 @@ point side_round_corner_10_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
