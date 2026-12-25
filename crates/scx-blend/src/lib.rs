@@ -97,6 +97,7 @@ mod cone_flat;
 mod cone_join;
 mod cone_wall;
 mod corner;
+mod corner_face;
 mod crease;
 mod crease_end;
 mod crease_net;

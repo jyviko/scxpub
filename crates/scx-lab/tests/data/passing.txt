@@ -129,6 +129,7 @@ scx box_sphere_cap caps_just_cross_round_1_01
 scx box_sphere_cap caps_seam_chamfer
 scx box_sphere_cap caps_seam_round
 scx box_sphere_cap chamfer_too_big
+scx box_sphere_cap corner_ball
 scx box_sphere_cap corners_collide
 scx box_sphere_cap offset_x_chamfer_nurbs
 scx box_sphere_cap offset_xy_far_chamfer_nurbs

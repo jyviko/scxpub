@@ -1300,6 +1300,14 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// A corner face its rounds use up whole (row `PF8547`, [`crate::corner_face`]) was not
+    /// deleted ahead of the corner's rounds.
+    CornerFace {
+        /// The face.
+        face: FaceId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// The narrow flat whose two asked edges are one corner (row `PF3962`) was deleted, but
     /// its two side faces do not meet in one edge after it, so there is no corner to round.
     FlatCornerNoEdge {
@@ -1534,6 +1542,7 @@ impl InsertError {
             | Self::Fans { cause, .. }
             | Self::RimRemoval { cause, .. }
             | Self::FlatCorner { cause, .. }
+            | Self::CornerFace { cause, .. }
             | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Touching { cause, .. } => cause.kind(),
             Self::RimCone { cause, .. } => cause.kind(),
@@ -1575,6 +1584,7 @@ impl InsertError {
             Self::RimTopology { .. } => "blend_rim_topology",
             Self::RimRemoval { .. } => "blend_rim_removal",
             Self::FlatCorner { .. } => "blend_flat_corner",
+            Self::CornerFace { .. } => "blend_corner_face",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
@@ -1966,6 +1976,10 @@ impl fmt::Display for InsertError {
             Self::FlatCorner { cause, .. } => write!(
                 f,
                 "the narrow flat whose two asked edges are one corner was not deleted: {cause} (row PF3962)"
+            ),
+            Self::CornerFace { cause, .. } => write!(
+                f,
+                "the corner face its rounds use up whole was not deleted: {cause} (row PF8547)"
             ),
             Self::FlatCornerNoEdge { .. } => write!(
                 f,
@@ -4392,6 +4406,76 @@ fn flat_corner(
     ))
 }
 
+/// The blend of `asks` with the corner faces `found` deleted and their picks gone with them
+/// ([`crate::corner_face`], row `PF8547`), the sides among `nets` put on their planes first: each
+/// face reported gone with its record.
+// perf: the faces' deletion and one more finish (their records) ahead of the blend, only where
+// such a face is found (a refusal before)
+fn corner_faces(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (found, nets): (&[crate::corner_face::CornerFace], &crate::flat::OnPlanes),
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let Some(first) = found.first() else {
+        return blend_asked(body, asks, opts, cx);
+    };
+    let refused = |cause| InsertError::CornerFace {
+        face: first.face,
+        cause,
+    };
+    let flat = if nets.is_empty() {
+        None
+    } else {
+        let tol = cx.doc.resolution().approx().mm();
+        match crate::flat::flatten(body, nets, tol, cx) {
+            Ok(flat) => Some(flat),
+            Err(e) if crate::carry_on::stops(e.kind()) => {
+                return Err(crate::carry_on::stopped(e.kind(), cx));
+            }
+            Err(cause) => return Err(refused(cause)),
+        }
+    };
+    let on = flat.as_ref().map_or(body, |(flat, _)| flat);
+    let faces: Vec<FaceId> = found.iter().map(|c| c.face).collect();
+    let deleted = scx_local::delete_faces(on, &faces, cx).map_err(refused)?;
+    let mut draft = deleted.body.edit();
+    for c in found {
+        draft.note_removed(c.removed);
+    }
+    let (healed, noted) = draft
+        .finish(cx.doc)
+        .map_err(unfinished(cx.doc.resolution()))?;
+    let (left, places) = crate::corner_face::asks_on(asks, found);
+    let Blended {
+        done,
+        mut made,
+        fills,
+    } = blend_asked(&healed, &left, opts, cx)?;
+    for m in &mut made {
+        m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
+    }
+    let mut changes = deleted.changes.then(noted, &healed, |o| o);
+    if let Some((_, first)) = flat {
+        changes = first.then(changes, &healed, |o| o);
+    }
+    let changes = changes.then(done.changes, &done.body, |o| o);
+    let mut warnings = done.report.warnings;
+    warnings.extend(crate::corner_face::warnings(found));
+    let report = Report::new(
+        warnings,
+        Vec::new(),
+        Vec::new(),
+        done.report.work + deleted.report.work,
+    );
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
+        made,
+        fills,
+    ))
+}
+
 /// [`blend_with`], its corner refusals as the blend gives them.
 fn blend_asked(
     body: &Brep,
@@ -4516,6 +4600,14 @@ fn blend_asked(
         crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
     {
         return Err(refused);
+    }
+    // corner faces their rounds use up whole: taken off, the corner rounded as the sharp one it
+    // closes to (row `PF8547`), decided from closed forms before a face taken whole is refused
+    if mitres_free(opts) {
+        let (found, nets) = crate::corner_face::find(body, asks, cx)?;
+        if !found.is_empty() {
+            return corner_faces(body, asks, opts, (&found, &nets), cx);
+        }
     }
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
     // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
@@ -35567,9 +35659,9 @@ impl scx_brep::Located for InsertError {
             | Self::RunOutDefect { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
-            Self::RimRemoval { face, cause } | Self::FlatCorner { face, cause } => {
-                [face.loci(), cause.loci()].concat()
-            }
+            Self::RimRemoval { face, cause }
+            | Self::FlatCorner { face, cause }
+            | Self::CornerFace { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::FlatCornerNoEdge { face, sides } => [face.loci(), sides.loci()].concat(),
             Self::Finish(c0, _) => c0.loci(),
             Self::AtPole {
@@ -35653,6 +35745,7 @@ impl InsertError {
             | Self::BandSample { face, .. }
             | Self::RimRemoval { face, .. }
             | Self::FlatCorner { face, .. }
+            | Self::CornerFace { face, .. }
             | Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
             | Self::RimTopology { face }

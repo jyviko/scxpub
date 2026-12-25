@@ -6633,6 +6633,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) at the wanted bodies, 20 faces, the rounds meeting in 12 sharp lines (`crates/scx-blend/tests/arcs_used_up.rs` `small_rounds_at_the_touch_meet_in_a_sharp_line`, `rounds_at_the_touch_meet_in_a_sharp_line`); both in both modes (row PF6453).
 - Row: none, scx right. Seen: pin 784a872481.
 
+### `pin-rounds-that-use-up-a-corner-face-refused`
+
+**solidcore refuses to round every edge of a block whose corner is cut off by a small face once the rounds use that face up, though the body is the one the sharp corner gives.**
+- Input (row PF8547, case lab `box_sphere_cap`, `edges` all): the cube `[-10, 10]^3` met with the ball of radius R about the origin, all 36 edges rounded s = 1, R from `s + sqrt(3) (10 - s)` = 16.588457268119896 up to `10 sqrt(3)`.
+- Truth: the rounded body is all that a ball of radius s inside the part reaches. The ball on a corner's three cube faces has its centre `sqrt(3) (10 - s)` from the origin, so from that R up it lies inside the ball of radius R, and the body is the cube's own rounded one: `a^3 + 6 a^2 s + 3 pi a s^2 + 4/3 pi s^3`, `a = 20 - 2 s`, 7949.834793499.
+- solidcore (pin c72e97cac7, the lab's program, Sample): `BlendFailed` at 16.588457, at the exact R and at 16.588458; `NoRoom` at 16.5885 and 16.6; `TooLarge` at 17. At 16.58 and 16.5882, a patch left, it builds the same bodies as scx (7949.795047, 7949.833617).
+- scx: the rounded cube at each, both modes, 26 faces, each ball patch reported gone (`crates/scx-blend/tests/corner_face_taken.rs`). So also with a cone or a plane cut in the ball's place; the pin was not asked about those.
+- Row: none, scx right. Seen: pin c72e97cac7.
+
 ### `pin-round-area-high-on-box-sphere-cap`
 
 **solidcore's area of the case lab's box_sphere_cap at its default (the 24 corner arcs rounded 1) is 3.5e-4 mm2 high, about 3e6 times its asked relative accuracy of 1e-10, while its volume and its planes' areas are right.**
