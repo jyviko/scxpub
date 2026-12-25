@@ -1305,3 +1305,74 @@ fn a_slit_rod_has_both_rims_chamfered_at_option_f() {
 fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
     rods_at_option_f(Proofs::Prove);
 }
+
+/// A rod's slit beside other faces: 5 from the rod's end, beside a hole across the rod on either
+/// side or both, and beside a step in the rod. The walls' planes run on through them all, the
+/// groove's rims and their bevels stay clear, so the chamfer takes off what it does on the plain
+/// rod (row `PF7999`).
+#[test]
+fn a_rods_slit_is_chamfered_beside_its_other_faces() {
+    let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, long: f64| {
+        with_cx(|cx| {
+            scx_make::cylinder(&frame(o, z, x), mm(r), mm(long), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let along = |x: f64, r: f64, long: f64| {
+        cylinder([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r, long)
+    };
+    let hole = |x: f64| {
+        cylinder(
+            [x, -15.0, -1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            2.0,
+            30.0,
+        )
+    };
+    let less = |a: &Brep, b: &Brep| boolean_under(a, b, BooleanOp::Subtract, Proofs::Sample);
+    let plain = grooved(false, 8.0, 45.0, Proofs::Sample);
+    let near_end = less(&plain, &along(5.0, 12.0, 60.0));
+    let one = less(&plain, &hole(9.0));
+    let two = less(&one, &hole(-9.0));
+    let stepped = boolean_under(
+        &near_end,
+        &along(5.0, 6.0, 20.0),
+        BooleanOp::Union,
+        Proofs::Sample,
+    );
+    let flanged = boolean_under(
+        &near_end,
+        &along(5.0, 16.0, 20.0),
+        BooleanOp::Union,
+        Proofs::Sample,
+    );
+    let takes = 25_106.343_003 - 25_105.411_038;
+    let mut off = Vec::new();
+    for (what, body) in [
+        ("near its end", near_end),
+        ("a hole", one),
+        ("two holes", two),
+        ("a neck", stepped),
+        ("a flange", flanged),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let out = match chamfer_under(&body, &rims(&body), 0.3, proofs) {
+                Ok((out, _)) => out,
+                Err(e) => {
+                    off.push(format!("{what} {proofs:?}: {e}"));
+                    continue;
+                }
+            };
+            let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+            let took = vol(&body) - vol(&out);
+            if (took - takes).abs() > volume_within(45.0, 0.3) || !report.is_clean() {
+                off.push(format!(
+                    "{what} {proofs:?}: took {took} for {takes}, {report:?}"
+                ));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
