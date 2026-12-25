@@ -2405,9 +2405,11 @@ impl March<'_, '_> {
     /// by `d`, it bends a span of length `l` by about `6 d / l^2`, whatever the certificate bounds:
     /// 1.5e-8 over 6.6e-5 gave a curvature of 21 where the curve has 0.35, and a chamfer along
     /// the edge a kink. So `v` gives way where that could be more than the curve's own bend, and
-    /// where `l` is at most a quarter of the span beyond: run on to the cut, that span deviates
-    /// from the curve by at most `1.25^4` = 2.5 times what it did (module docs, "The step", asks
-    /// an eighth of the coincidence of it), and it is proved again, split where it does not prove.
+    /// where `l` is at most a quarter of the span beyond. Run on to the cut that span is up to 1.25
+    /// times as long, and on an arc of one curvature its cubic deviates by about `1.25^4` = 2.5
+    /// times what it did (module docs, "The step", asks an eighth of the coincidence of it). That is
+    /// an estimate, no bound: a stretch that was straight can pick up bend. So the span is tested
+    /// again under the march's own rule, and split where it does not pass.
     /// Two vertices a cut never drops can still stand as near: a run's end, a node, and one
     /// already on a knot line.
     /// perf: one evaluation of both surfaces for a cut beside a much longer span.

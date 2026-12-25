@@ -159511,6 +159511,9 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
   `Empty` is given where neither is on both faces. Where the crossing is past its closed form's precision and the line is off the faces, it is `Empty` only if the plane
   face stays clear of the strip between the flanks (`meeting_heights`), else `General`.
 - The two generators a plane within the tolerance of a cone's apex is read as are held to the same.
+- How deep the wall stands in the plane is read with its sign (`cone_kept`, for a caller that tells of no faces): `s max(r + k v, 0) cos a - side (d - n_z v)`, `side` the plane's one side of the axis over the
+  strip, `a` the angle from the generator nearest that side to the wall's own sweep. One side and a radius not negative make it affine in the height `v`, so its two ends over the shared heights bound it, and
+  `computed_to` is added before it is compared. An absolute value could peak between them where the offset changes sign.
 - A net against a cylinder has the same rule (`swept`). Against a plane a net's dip is its two crossings whatever the faces hold (`extruded::parallel`, PF6749), or the general method's (`swept`, PF7402).
 - A side parted by a seam (not a corner) between the line and a flank: one face's extent does not tell the two apart, and the flank kept past the seam left a sliver between it and
   the touch (two empty results on a cone refused `ThinnerThanResolution`). `scx-boolean` `over_seam.rs` finds the faces of the same surface across edges of just two faces, near
@@ -166389,7 +166392,7 @@ Bodies of the pin's chamfer cures built from plain values and asked of scx first
   The nets within the zone may move the point too, and the bound of `Q` counts that.
 - **The net's end row** (12-25, area-lab-law-bend-8). The last row of each of these rounds was off one point by 6.3e-16 mm (weights 1 and 1 + 3.3e-15), a rounding of
   the net's making. `meet_within` now stores a row whose control points agree to their last places (16 eps of each coordinate by itself, and all within the net's tolerance of the first) as exactly one: its first control point and
-  weight throughout. Wider rows are treated as before. The elbow whose trims such a move once lost (PF2122) builds as it did (scx-blend `elbow`, 15 tests).
+  weight throughout. That condition governs the row filled with the first control only; the older closure at the ends' midpoint keeps its own test of the two feet. Wider rows are treated as before. The elbow whose trims such a move once lost (PF2122) builds as it did (scx-blend `elbow`, 15 tests).
 - A side that is one point is read as a point also where its leaving directions happen to lie in one plane to rounding, which a round's tip does but for rounding: of the four
   rounds one read as a smooth pole, and its factor proved nothing.
 - **The mesher and an exact point** (12-25, area-lab-law-net-1). A side that is one point exactly made scx-tess keep every C0 knot line of the face as a crease (PF1817's exception, for the turn
@@ -166598,7 +166601,8 @@ Chamfers on both edges of a flat, together wider than it, each stand alone and m
 - Where geometry may be promoted (PF6194), a mitre between two rounds of one radius runs on its centre's ellipse beside rounds stored as nets too: `trace/centre.rs`
   `cylinder` reads the cylinder a support was proved to stand for (`StandIn`), at the mitre's spine and at the smooth joint of PF8003. A stored cylinder is read always.
 - `StandIn` takes a blend's face: the face is the net it carries, so the claim is that net's, proved as for a NURBS face. The plan asks for it only where geometry may be promoted.
-- 127 degree corner, faces and curves nets, 13 sizes against an integral over the ball's centres. Promotion on: 13 of 13 within 1.1e-5, in one blend and in turn.
+- 127 degree corner, faces and curves nets, 13 sizes against an integral over the ball's centres. Promotion on: 13 of 13 within 1.1e-5 under Sample, in one blend and in turn;
+  five of them are checked under Prove too. The 25 degree corner's undecided pairs under Prove, 4 and then 1, stay open for the next Prove sweep.
   Promotion off: refused at all 13, in one blend and in turn, under Prove and Sample (`trace_rail`, `trace_roll_on`, `blend_loop`), never a wrong body.
   Open: the corner with promotion off, which the lab's twins are run with. In one blend under Prove most stop as `Blend::crossed_line` reads one knot line a step and
   a symmetric corner's rails cross one each at one station; behind it stand the mitre's spine and joint, which need the round's cylinder from the operation that made it.

@@ -9218,13 +9218,10 @@ mod sliver_tests {
     use scx_num::frame::{Frame, Sense};
     use scx_surface::{Cylinder, Plane};
 
-    /// A run on the unit circle a cylinder and a plane meet in, one of its vertices 1e-4 short of
-    /// the cylinder's knot line at a quarter turn, or past it, found from where the surfaces stand
-    /// 1.5e-7 apart, within the corrector's bar (row PF8847). The line's cut takes that vertex's
-    /// place: every span proves and bends as the circle does, by 1 (45 beside that vertex where
-    /// it stays). A vertex 0.02 off the line stays beside the cut.
-    #[test]
-    fn a_vertex_a_sliver_off_a_knot_line_gives_way_to_the_cut() {
+    /// The run of vertices near the angles `at` on the unit circle a cylinder and a plane meet in, each
+    /// found from where the surfaces stand its second number apart, certified under `rule`. The
+    /// cylinder has a knot line at the quarter turn.
+    fn certified(rule: Rule, at_angles: &[(f64, f64)]) -> Vec<Vert> {
         let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
         let at = |h: f64| Frame::new(Point3::new(0.0, 0.0, h), z, x).unwrap();
         let wall = Cylinder::new(at(-1.0), Length::from_mm(1.0), Sense::Forward).unwrap();
@@ -9232,37 +9229,55 @@ mod sliver_tests {
         let quarter = core::f64::consts::FRAC_PI_2;
         let over_wall = Extent2d::from_bounds(0.0, 0.0, 2.0 * quarter, 2.0).unwrap();
         let over_flat = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
-        for (off, spans) in [(-1e-4, 2), (1e-4, 2), (-0.02, 3), (0.02, 3)] {
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut m = March::new(
-                [&wall, &flat],
-                [&over_wall, &over_flat],
-                &[],
-                6.25e-7,
-                1e-5,
-                None,
-                &mut budget,
-                &stop,
-            );
-            let found = |angle: f64, gap: f64| {
-                let (s, c) = sin_cos(angle);
-                let fix = Fix::Plane {
-                    x0: Point3::new(c, s, 0.0),
-                    n: Vec3::new(-s, c, 0.0),
-                };
-                let uv = [Point2::new(angle, 1.0 + gap), Point2::new(c, s)];
-                let Corr::Done(st) = m.correct(uv, fix) else {
-                    panic!("no point at {angle}");
-                };
-                let fr = frame(&st).unwrap();
-                March::vert(&st, &fr, if fr.t.x < 0.0 { 1.0 } else { -1.0 })
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(
+            [&wall, &flat],
+            [&over_wall, &over_flat],
+            &[],
+            6.25e-7,
+            1e-5,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let found = |m: &mut March<'_, '_>, angle: f64, gap: f64| {
+            let (s, c) = sin_cos(angle);
+            let fix = Fix::Plane {
+                x0: Point3::new(c, s, 0.0),
+                n: Vec3::new(-s, c, 0.0),
             };
-            let run = vec![
-                found(quarter - 0.05, 0.0),
-                found(quarter + off, 1.5e-7),
-                found(quarter + 0.05, 0.0),
-            ];
-            let (run, _) = m.certify(run, false).unwrap();
+            let uv = [Point2::new(angle, 1.0 + gap), Point2::new(c, s)];
+            let Corr::Done(st) = m.correct(uv, fix) else {
+                panic!("no point at {angle}");
+            };
+            let fr = frame(&st).unwrap();
+            March::vert(&st, &fr, if fr.t.x < 0.0 { 1.0 } else { -1.0 })
+        };
+        m.rule = rule;
+        let run = at_angles
+            .iter()
+            .map(|&(angle, gap)| found(&mut m, angle, gap));
+        let run = run.collect();
+        m.certify(run, false).unwrap().0
+    }
+
+    /// A run on the unit circle a cylinder and a plane meet in, one of its vertices 1e-4 short of
+    /// the cylinder's knot line at a quarter turn, or past it, found from where the surfaces stand
+    /// 1.5e-7 apart, within the corrector's bar (row PF8847). The line's cut takes that vertex's
+    /// place: every span proves and bends as the circle does, by 1 (45 beside that vertex where
+    /// it stays). A vertex 0.02 off the line stays beside the cut.
+    #[test]
+    fn a_vertex_a_sliver_off_a_knot_line_gives_way_to_the_cut() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (off, spans) in [(-1e-4, 2), (1e-4, 2), (-0.02, 3), (0.02, 3)] {
+            let run = certified(
+                Rule::CERTIFIED,
+                &[
+                    (quarter - 0.05, 0.0),
+                    (quarter + off, 1.5e-7),
+                    (quarter + 0.05, 0.0),
+                ],
+            );
             assert_eq!(run.len(), spans + 1, "off {off}");
             assert!(
                 run.iter().any(|v| v.uv[0].x.to_bits() == quarter.to_bits()),
@@ -9275,6 +9290,32 @@ mod sliver_tests {
                     let bend = span.derivs(end).1.length() / (l * l);
                     assert!((bend - 1.0).abs() < 1e-2, "off {off}: {bend} at {end}");
                 }
+            }
+        }
+    }
+
+    /// The span run on to the cut is proved again, not taken as it was (row PF8847, t2 1295G): with a
+    /// vertex 0.0007 off the quarter turn and a far end the span beyond just reaches, that span no longer
+    /// passes once it starts at the cut and is split, on either side and under either rule.
+    #[test]
+    fn a_span_run_on_to_a_knot_line_s_cut_is_split_where_it_no_longer_passes() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        for (rule, far) in [(Rule::CERTIFIED, 0.0845), (Rule::SAMPLED, 0.1155)] {
+            for side in [1.0, -1.0] {
+                let near = quarter + side * 0.0007;
+                let mut at = [
+                    (quarter - side * 0.025, 0.0),
+                    (near, 0.0),
+                    (quarter + side * far, 0.0),
+                ];
+                at.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let alone = certified(rule, if side > 0.0 { &at[1..] } else { &at[..2] });
+                assert_eq!(alone.len(), 2, "far {far}, side {side}: passes alone");
+                let run = certified(rule, &at);
+                let angles: Vec<f64> = run.iter().map(|v| v.uv[0].x).collect();
+                assert_eq!(angles.len(), 4, "far {far}, side {side}: {angles:?}");
+                assert!(angles.iter().any(|a| a.to_bits() == quarter.to_bits()));
+                assert!(angles.iter().all(|a| (a - near).abs() > 1e-4), "{angles:?}");
             }
         }
     }

@@ -8,11 +8,13 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::Ap242Edition;
 use scx_step::composite::{Basis, PlyKind, TableKind, read};
+use scx_step::ids::Version;
 use scx_step::material::{self, Target};
+use scx_step::tessellated::NotPart;
 use scx_step::write::composite::{Composite, Ply, Sequence, Stock, Table};
 use scx_step::write::{
-    Body, BodyCause, Child, CompositeCause, Material, Part, WriteError, WriteOptions, write,
-    write_composite,
+    Body, BodyCause, Child, CompositeCause, IdCause, Identifier, Ids, Material, Mesh, MeshFace,
+    Omitted, Part, WriteError, WriteOptions, write, write_composite,
 };
 use scx_step::{ImportWarning, Imported, ReadOptions};
 
@@ -97,6 +99,129 @@ fn a_laminate_placed_twice_comes_back_beside_its_assembly() {
         assert!((scx_num::fmath::atan2(f.y, f.x) - truth).abs() < 1e-12);
     }
     assert!(all_match(&ex, &c) > 0);
+}
+
+/// A laminate that is a layer of the plate and has a mesh and an identifier (rows of #457, #463 and
+/// #469 together), with and without a place of its own. In edition 4 all of it is in the file and the
+/// parts, bodies and places are those of the file without layers. In edition 3 the file is the one
+/// without layers byte for byte: the laminate and its mesh are in it only by their own place, and
+/// the identifier is left out.
+#[test]
+fn a_laminate_as_a_layer_brings_its_mesh_and_identifier_with_it() {
+    const UUID: &str = "00000001-1111-5222-8333-444444444444";
+    let doc = Document::default();
+    let sheets = sheets();
+    let (plate, skin) = (sheet(0.0), sheet(0.0));
+    let part = |name, body, children| Part {
+        name,
+        bodies: vec![Body::new(name, body)],
+        children,
+        ..Part::default()
+    };
+    let corner = |x, y| Point3::new(x, y, 0.0);
+    let mut mesh = Mesh::new(
+        "drawn",
+        vec![corner(0.0, 0.0), corner(200.0, 0.0), corner(0.0, 100.0)],
+        vec![MeshFace {
+            triangles: vec![[0, 1, 2]],
+            ..MeshFace::default()
+        }],
+    );
+    mesh.part = 1;
+    let mut c = four(&sheets);
+    c.tables[0].part = 1;
+    c.plies.push(Ply {
+        part: Some(1),
+        ..Ply::new(PlyKind::Laminate, "")
+    });
+    c.tables.push(Table {
+        part: 0,
+        kind: TableKind::CompositeAssembly,
+        name: "table 2",
+        description: "",
+        sequences: vec![Sequence {
+            name: "S1",
+            entries: vec![4],
+        }],
+        thickness: None,
+        base: None,
+        rosettes: Vec::new(),
+    });
+    let opts = |ids: bool| {
+        let on = vec![scx_step::write::Target::Product { part: 1 }];
+        let identifiers = vec![Identifier {
+            uuid: UUID.to_owned(),
+            version: Version::V5,
+            on,
+        }];
+        let o = WriteOptions::default().with_meshes(vec![mesh.clone()]);
+        let relationships = Vec::new();
+        let ids = ids.then_some(Ids {
+            identifiers,
+            relationships,
+        });
+        ids.map_or(o.clone(), |ids| o.identifying(ids))
+    };
+    for placed in [false, true] {
+        let on = placed.then(|| Child {
+            part: 1,
+            placement: frame([0.0, 0.0, 5.0], [1.0, 0.0, 0.0]),
+            name: "",
+        });
+        let parts = [
+            part("plate", &plate, on.into_iter().collect()),
+            part("skin", &skin, vec![]),
+        ];
+        let layered = |o: &WriteOptions| {
+            write_composite(&parts, 0, &c, o, &mut PlainCx::new().cx(&doc)).unwrap()
+        };
+        let plain = |o: &WriteOptions| write(&parts, 0, o, &mut PlainCx::new().cx(&doc)).unwrap();
+        let import = |text: &str| {
+            let ex = scx_p21::parse(text).unwrap().exchange;
+            scx_step::read(&ex, &ReadOptions::default()).unwrap()
+        };
+
+        let w = layered(&opts(true));
+        assert_eq!((w.edition, &w.omitted[..]), (Ap242Edition::Fourth, &[][..]));
+        assert_eq!(w.meshes.len(), 1, "placed {placed}");
+        let text = w.into_parts().0.text;
+        assert_eq!(text.matches(UUID).count(), 1, "placed {placed}");
+        let before = plain(&opts(false));
+        assert_eq!(before.meshes.len(), usize::from(placed));
+        let (with, before) = (import(&text), import(&before.into_parts().0.text));
+        let of = |i: &Imported| {
+            let bodies: Vec<_> = i.bodies.iter().map(|b| (b.name.clone(), b.kind)).collect();
+            let parts: Vec<_> = i.products.parts.iter().map(|p| p.name.clone()).collect();
+            let places: Vec<_> = i.products.placed.iter().map(|p| p.world).collect();
+            (bodies, parts, places, i.products.meshes.len())
+        };
+        assert_eq!(of(&with), of(&before), "placed {placed}");
+        let marks: Vec<_> = with.meshes.iter().map(|m| m.of).collect();
+        let mark = (!placed).then_some(NotPart::Layer);
+        assert_eq!(marks, [mark], "placed {placed}");
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let read = read(&ex, &ReadOptions::default());
+        assert_eq!((&read.faults[..], read.tables.len()), (&[][..], 2));
+
+        let third = |ids| opts(ids).in_edition(Ap242Edition::Third);
+        let w = layered(&third(true));
+        assert_eq!(w.meshes.len(), usize::from(placed), "placed {placed}");
+        let [
+            (_, Omitted::Composite { .. }),
+            (_, Omitted::Composite { .. }),
+            (_, Omitted::Id { cause, .. }),
+        ] = &w.omitted[..]
+        else {
+            panic!("placed {placed}: {:?}", w.omitted);
+        };
+        if placed {
+            let first = Ap242Edition::Fourth;
+            assert_eq!(*cause, IdCause::Edition { first });
+        }
+        let text = w.into_parts().0.text;
+        assert!(!text.contains(UUID), "placed {placed}");
+        assert_eq!(text, plain(&third(false)).into_parts().0.text);
+    }
 }
 
 /// What a reader would not give back is left out, each by its cause: a material in the category of

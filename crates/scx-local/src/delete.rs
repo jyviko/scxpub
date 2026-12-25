@@ -329,7 +329,8 @@ pub enum DeleteRefusal {
     },
     /// The deleted faces hang over the edge of a face they stand on, and their underside is not
     /// among them: it lies in that face's plane and faces the other way, so nothing bounds it
-    /// once they are gone. Delete these faces too.
+    /// once they are gone. Delete these faces too. The list is of the gap the deletion failed at: with
+    /// them deleted too, a gap elsewhere can still fail.
     LeavesUnderside {
         /// The undersides, ascending.
         faces: Vec<FaceId>,

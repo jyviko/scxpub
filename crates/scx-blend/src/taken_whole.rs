@@ -541,7 +541,7 @@ fn at_thickness(
         for (f, inward) in sides {
             let Some(face) = body.face(f) else { continue };
             let rail = (pick.ends[0] + inward * d, pick.along);
-            let Some(run) = run_of(rail, &stops) else {
+            let Some(run) = run_of(rail, &stops, pick.accuracy) else {
                 continue;
             };
             for far in face.loops().flat_map(|l| l.uses().map(|u| u.edge().id())) {
@@ -637,13 +637,16 @@ impl Stop3 {
 }
 
 /// Where the line `rail` (a point and a unit direction) runs between `stops`; `None` where they
-/// leave nothing of it, or do not end it.
-fn run_of((at, along): (Point3, Vec3), stops: &[Stop3]) -> Option<[f64; 2]> {
+/// leave nothing of it, or do not end it. One along the rail ends it nowhere, and leaves nothing
+/// of it where the rail is outside by more than `near`.
+fn run_of((at, along): (Point3, Vec3), stops: &[Stop3], near: f64) -> Option<[f64; 2]> {
     let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
     for s in stops {
         let (off, way) = ((at - s.at).dot(s.out), along.dot(s.out));
-        // (a plane along the rail does not end it)
         if way.abs() <= 1e-9 {
+            if off > near {
+                return None;
+            }
             continue;
         }
         let t = -off / way;
@@ -2743,7 +2746,7 @@ mod tests {
                 out: x,
             },
         ];
-        let run = run_of(rail, &stops).unwrap();
+        let run = run_of(rail, &stops, 1e-5).unwrap();
         assert!(
             (run[0] - 2.0).abs() + (run[1] - 20.0).abs() < 1e-12,
             "{run:?}"
@@ -2754,7 +2757,16 @@ mod tests {
         assert!(!on(0.0, 2.0, -2.0) && !on(20.0, 25.0, -2.0), "touches only");
         assert!(!on(5.0, 15.0, 2.0), "on the other side");
         assert!(!on(5.0, 15.0, -2.1), "not at the setback");
-        assert_eq!(run_of(rail, &stops[..2]), None, "a rail nothing ends");
+        assert_eq!(run_of(rail, &stops[..2], 1e-5), None, "a rail nothing ends");
+        // a stop along the rail: nothing is left where the rail is outside it
+        for (by, left) in [(-1.0, true), (0.0, true), (1.0, false)] {
+            let mut stops = stops.to_vec();
+            stops.push(Stop3 {
+                at: rail.0 - down * by,
+                out: down,
+            });
+            assert_eq!(run_of(rail, &stops, 1e-5).is_some(), left, "{by}");
+        }
     }
 
     #[test]

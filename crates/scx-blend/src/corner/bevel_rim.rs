@@ -30,7 +30,8 @@
 //! rounds, and so do the chamfers they are joined to; the others go first all the same.
 //!
 //! Decided from the plan and the body before anything is built. Work: a read of each corner's
-//! asks, and one walk over the asked edges' ends.
+//! asks, for each corner held a walk along the chamfers joined to it, and the scan of the asked
+//! edges' ends for picks that conflict, again for each such corner.
 
 use scx_brep::{Brep, EdgeId, VertexId};
 use scx_surface::blend::Section;
