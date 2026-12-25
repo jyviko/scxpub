@@ -3660,6 +3660,9 @@ pub(crate) fn refine(
                 s.chart_triangles(cdt).map_err(failed)?
             };
             let strip = l.cdt.is_none();
+            if spline && in_place && !strip {
+                lay_ears(s, &mut tris, surface).ok_or_else(lost)?;
+            }
             // A restarted walk can shift points or edit constrained sides.
             // Keep the first walk only while each round appends points.
             if held == 0
@@ -6132,6 +6135,9 @@ fn faces_from(surface: &Surface, c: &Corners) -> bool {
         .is_some_and(|n| n.as_vec().dot((b - a).cross(d - a)) <= 0.0)
 }
 
+/// The triangles on each side of a triangulation.
+type Sides = HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>>;
+
 /// Two triangles on one side, joined the other way ([`flip_for`]).
 struct Flip {
     /// The triangle across the side.
@@ -6146,16 +6152,101 @@ struct Flip {
     given: (u32, u32),
 }
 
-/// The flip that turns triangle `ti`, facing away from `surface`, the surface's way, or `None`
+impl Flip {
+    /// Joins triangle `ti` and the one across the other way in `tris` and `sides`.
+    fn join(self, ti: u32, tris: &mut [[u32; 3]], sides: &mut Sides) -> Option<()> {
+        for (i, t) in [(ti, self.tris[0]), (self.across, self.tris[1])] {
+            *tris.get_mut(i as usize)? = t;
+        }
+        sides.remove(&self.old);
+        for (e, from, to) in [(self.taken, self.across, ti), (self.given, ti, self.across)] {
+            let on = sides.entry(e).or_default();
+            for x in on.iter_mut().filter(|x| **x == from) {
+                *x = to;
+            }
+        }
+        sides.insert(self.new, vec![ti, self.across]);
+        Some(())
+    }
+}
+
+/// Whether triangle `c` faces away from `surface` at its middle or [`leans`] there.
+fn stands(surface: &Surface, c: &Corners) -> bool {
+    let [a, b, d] = c.at;
+    let n = (b - a).cross(d - a);
+    surface
+        .normal(middle(c.uv, c.pole), [Approach::Above; 2])
+        .is_some_and(|m| m.as_vec().dot(n) <= 0.0 || leans(m.as_vec().dot(n), n))
+}
+
+/// Lays down the triangles of `tris` that stand on `surface` on boundary points alone: each is
+/// joined the other way with the one across its inner side where neither then stands.
+///
+/// The plane a sampled spline face is triangulated in is stretched between each two lattice lines
+/// on its own, so an edge nearly straight in `uv` bends there at every line it crosses, and three
+/// of its points can make a triangle where no lattice point is near. In space they lie in the
+/// edge's own plane: where an edge cuts the face square, the triangle stands on the face, and
+/// halving the edge only makes more of them.
+fn lay_ears(s: &Points, tris: &mut [[u32; 3]], surface: &Surface) -> Option<()> {
+    let ear = |t: [u32; 3]| {
+        t.iter()
+            .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
+            && corners(s, t).is_some_and(|c| stands(surface, &c))
+    };
+    let mut ears = Vec::new();
+    for (i, &t) in tris.iter().enumerate() {
+        if ear(t) {
+            ears.push(u32::try_from(i).ok()?);
+        }
+    }
+    if ears.is_empty() {
+        return Some(());
+    }
+    let mut sides = Sides::default();
+    for (i, t) in tris.iter().enumerate() {
+        let i = u32::try_from(i).ok()?;
+        for [a, b] in turns(*t) {
+            sides.entry(side_of(a, b)).or_default().push(i);
+        }
+    }
+    let mut kept: Vec<_> = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
+    kept.sort_unstable();
+    let free = |e| kept.binary_search(&e).is_err();
+    let laid = |c: &Corners| !stands(surface, c);
+    // An ear on another ear waits for that one. Each flip leaves one ear less.
+    loop {
+        let before = ears.len();
+        let mut left = Vec::new();
+        for i in ears {
+            let t = *tris.get(i as usize)?;
+            // Laid down with the ear across it.
+            if !ear(t) {
+                continue;
+            }
+            let [a, b, c] = corners(s, t)?.at;
+            let len = [a.distance(b), b.distance(c), c.distance(a)];
+            match flip_for(s, &laid, tris, &sides, &free, i, len) {
+                Some(f) => f.join(i, tris, &mut sides)?,
+                None => left.push(i),
+            }
+        }
+        if left.is_empty() || left.len() == before {
+            return Some(());
+        }
+        ears = left;
+    }
+}
+
+/// The flip that lays down triangle `ti`, or `None`
 /// (the pin's `mesher::sag::flip_with_pos`, its folded case): its longest side first (`len`, side
 /// `k` from corner `k`), of those `free`, whose two triangles joined the other way both keep their
-/// turn in `uv` and face as the surface does. The chord of the new triangles is `reader`'s to
-/// hold: they are read as any other.
+/// turn in `uv` and are `laid`. The chord of the new triangles is `reader`'s to hold: they are
+/// read as any other.
 fn flip_for(
     s: &Points,
-    surface: &Surface,
+    laid: &dyn Fn(&Corners) -> bool,
     tris: &[[u32; 3]],
-    sides: &HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>>,
+    sides: &Sides,
     free: &dyn Fn((u32, u32)) -> bool,
     ti: u32,
     len: [f64; 3],
@@ -6185,9 +6276,7 @@ fn flip_for(
         };
         let kept = turn(other)?;
         made.iter()
-            .all(|&t| {
-                turn(t) == Some(kept) && corners(s, t).is_some_and(|c| !faces_from(surface, &c))
-            })
+            .all(|&t| turn(t) == Some(kept) && corners(s, t).is_some_and(|c| laid(&c)))
             .then_some(Flip {
                 across,
                 tris: made,
@@ -6323,8 +6412,7 @@ fn split_sides(
                     .filter(|e| !free.contains(e)),
             )
             .collect();
-    let mut sides: HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>> =
-        HashMap::default();
+    let mut sides = Sides::default();
     // Each triangle's reading while it stands, `None` till read.
     let mut read: Vec<Option<Option<Held>>> = Vec::with_capacity(tris.len());
     for (ti, t) in tris.iter().enumerate() {
@@ -6396,24 +6484,14 @@ fn split_sides(
             let asked = crate::sampled::pin_split(surface, &c, chord, len);
             if asked.is_none() {
                 let free = |e| inner(&sides, e) && !segments.contains(&e);
-                if let Some(f) = flip_for(s, surface, tris, &sides, &free, ti, len) {
-                    for (i, t) in [(ti, f.tris[0]), (f.across, f.tris[1])] {
-                        *tris.get_mut(i as usize).ok_or_else(lost)? = t;
+                let laid = |c: &Corners| !faces_from(surface, c);
+                if let Some(f) = flip_for(s, &laid, tris, &sides, &free, ti, len) {
+                    let across = f.across;
+                    f.join(ti, tris, &mut sides).ok_or_else(lost)?;
+                    for i in [ti, across] {
                         *read.get_mut(i as usize).ok_or_else(lost)? = None;
                     }
-                    sides.remove(&f.old);
-                    for (e, from, to) in [(f.taken, f.across, ti), (f.given, ti, f.across)] {
-                        for x in sides
-                            .entry(e)
-                            .or_default()
-                            .iter_mut()
-                            .filter(|x| **x == from)
-                        {
-                            *x = to;
-                        }
-                    }
-                    sides.insert(f.new, vec![ti, f.across]);
-                    queue.extend([ti, f.across]);
+                    queue.extend([ti, across]);
                     changed = true;
                 } else {
                     stuck.push(ti);
