@@ -303,17 +303,16 @@ fn base_rim(b: &Brep) -> Vec<EdgeId> {
 /// shorter than the square's 80).
 fn base_rounds_clean(i: usize) {
     let (r, lost) = BASE_LOST[i];
-    base_rounds_to(&seamed(&saved(false)), r, lost, 0);
+    base_rounds_to(&seamed(&saved(false)), r, lost);
 }
 
-/// `body`'s base rim rounded `r`: a face an edge and `apart` more, Full clean, and `lost` comes
-/// off.
-fn base_rounds_to(body: &Brep, r: f64, lost: f64, apart: usize) {
+/// `body`'s base rim rounded `r`: a face an edge, Full clean, and `lost` comes off.
+fn base_rounds_to(body: &Brep, r: f64, lost: f64) {
     let rim = base_rim(body);
     let faces = body.faces().count() + rim.len();
     let out = rounded(body, rim, r);
     clean(&out);
-    assert_eq!(out.faces().count(), faces + apart);
+    assert_eq!(out.faces().count(), faces);
     let (took, within) = (vol(body) - vol(&out), ROUND_FIT * PI * r * 80.0);
     assert!((took - lost).abs() < within, "{took} of {lost}, {within}");
 }
@@ -332,21 +331,21 @@ fn the_base_rim_after_the_seams_rounds_one() {
 }
 
 /// Brett's design as drawn, its sides in two pieces: the seams rounded 2, then the base's
-/// twelve edges rounded 1. The round of a half side ends at the side's middle in a corner, where
-/// no face shares its net with another (`geom/groups.rs`), so at one end of each corner's arc the
-/// last 0.145 mm of it is a face of its own: four faces over the right count, one an edge, which
-/// is solidcore's too (row `PF8683`).
+/// twelve edges rounded 1, a face an edge. The round of a half side ends at the side's middle in a
+/// corner, and at one end of each corner's arc its last 0.145 mm was once a face of its own (row
+/// `PF8683`); it is one face since a piece that ends at a corner shares its neighbour's net (row
+/// `PF7705`, `geom/groups.rs`). 26 faces, as solidcore's.
 #[test]
 fn the_base_rim_of_the_loft_as_drawn_rounds_one() {
     let body = seamed(&saved(true));
     assert_eq!(base_rim(&body).len(), 12);
-    base_rounds_to(&body, 1.0, DRAWN_LOST, 4);
+    base_rounds_to(&body, 1.0, DRAWN_LOST);
 }
 
 /// The same rounds on the loft that holds its angles, its sides whole: the lab's `seams_base`.
 #[test]
 fn the_base_rim_of_the_loft_that_holds_its_angles_rounds_one() {
-    base_rounds_to(&seamed(&lofted(0, false)), 1.0, HELD_LOST[0], 0);
+    base_rounds_to(&seamed(&lofted(0, false)), 1.0, HELD_LOST[0]);
 }
 
 /// The design as drawn on that loft, the lab's `design_base`: a face an edge, none apart.
@@ -354,5 +353,5 @@ fn the_base_rim_of_the_loft_that_holds_its_angles_rounds_one() {
 fn the_base_rim_of_the_drawn_loft_that_holds_its_angles_rounds_one() {
     let body = seamed(&lofted_by(LeaveRule::AlongEnd, 0, false, true, true));
     assert_eq!(base_rim(&body).len(), 12);
-    base_rounds_to(&body, 1.0, HELD_LOST[1], 0);
+    base_rounds_to(&body, 1.0, HELD_LOST[1]);
 }

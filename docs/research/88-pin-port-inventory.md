@@ -164027,9 +164027,9 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
   round was rolled on, and a spline wall run on past its edge was not known again. `chain::carried` now makes the run-on wall anew
   (`trace::ruled_over`) and compares bit for bit; a wall that differs in a last digit is not taken for it.
 - **The loft as drawn** (each side in two halves), its base rim rounded 1 after the seams, on the loft of a design saved before `PF8131`
-  (`LeaveRule::ControlPoints`): right and clean, with 30 faces for solidcore's 26. At one end of each corner's arc the last 0.145 mm of the half
-  side's round is a face of its own: `geom/groups.rs` gives no shared net to a round that ends in a corner, as the half's does at the side's middle
-  (row PF8683).
+  (`LeaveRule::ControlPoints`): right and clean, with solidcore's 26 faces. It had 30: at one end of each corner's arc the last 0.145 mm of the half
+  side's round was a face of its own (row PF8683), as `geom/groups.rs` gave no shared net to a round that ends in a corner, which the half's does
+  at the side's middle. Since PF7705 step 2 it does.
 - **On the loft that holds its angles** (`PF8131`, the default) both base rims build under Sample, 18 and 26 faces, none apart. The ball's own flux
   integral over the walls and seam rounds of scx's seamed bodies gives 11.099391 (sides whole) and 11.097942 (split) at r 1; scx takes 11.099370 and
   11.097942. Prove refuses both, `trace_rail` (row PF8711), and Sample refuses their NURBS images (row PF7249).
