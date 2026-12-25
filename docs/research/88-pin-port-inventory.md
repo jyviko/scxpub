@@ -161885,4 +161885,13 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
   items in either order (a model of the rule), a listing with the part's origin on the part's side and the assembly's placement on the assembly's that main reads right is read right or left out, 20 of 180.
 - An item listed only in linked representations is read in the length unit they agree on, those without a unit left aside; if none has one, in the named one's. If two differ and the item has a length, the relationship is left out with
   `InvalidValue::ItemUnits`. Main and the pin read it in the named one's.
+## PF8707 as built (2026-12-25): every short entity name of ISO's list (PR #438, maxwxyz)
+
+- `scx_p21::short_names` holds the 2,407 pairs of ISO's list; `text.rs` had 36. solidcore has carried the same 2,407 pairs since
+  its #36579 (`step/short_names.rs`); compared entry by entry, the two tables are equal. Source and limits: the module's header
+  and research 74 §23.8. The list states no terms of its own, and ISO has not been asked: the table is a file of its own so that it can
+  be taken out alone if ISO objects (Brett, D154: take).
+- Beyond solidcore: `write` refuses an entity given by its short name (`Unwritable::ShortName`), which would read back under the long one.
+- Tests: `scx-step` `short_names` (a block, the block in metres and a cylinder with every name short, nine names one at a time, and a
+  block read from short names and written again), `scx-p21` `round_trip` and the table's own.
 - sampled: none. retries: none.

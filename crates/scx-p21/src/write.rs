@@ -14,10 +14,10 @@
 // `Writer::add_complex` (now `Instance::complex` passed to `Writer::add`) build a
 // `DataSection` of `Instance` values, `Writer::finish` in place of `Writer::data` and
 // `Writer::file`; the shared-instance map hashes with `FixedState` (was the seeded default).
-// `write`, `write_into`, `instance`, `record`, `checked`, `section` and `raw` are new: the
-// whole exchange is written, every section and HEADER record as read.
+// `write`, `write_into`, `instance`, `entity`, `record`, `checked`, `section` and `raw` are new:
+// the whole exchange is written, every section and HEADER record as read.
 // `Writer::len` and `Writer::is_empty` count the instances added; `Writer::next_id`,
-// `Writer::get` and `at` are new.
+// `Writer::get` and `at` are new. An entity's short name is refused (scx#292): it reads back long.
 //! Writing an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! What [`write`] gives reads back as the same [`Exchange`]: `parse(write(x)) == x` for
@@ -107,17 +107,28 @@ fn record(r: &Record, o: &mut String) -> Result<(), Unwritable> {
     Ok(())
 }
 
+/// A record of an instance. A HEADER record is no entity and keeps a short name, as it is read.
+fn entity(r: &Record, o: &mut String) -> Result<(), Unwritable> {
+    if let Some(long) = text::short_for(&r.name) {
+        return Err(Unwritable::ShortName {
+            name: r.name.clone(),
+            long,
+        });
+    }
+    record(r, o)
+}
+
 /// An instance's text after `#id=`, without its `;`.
 fn instance(e: &Instance, o: &mut String) -> Result<(), Unwritable> {
     match e {
-        Instance::Simple(r) => record(r, o),
+        Instance::Simple(r) => entity(r, o),
         Instance::Complex(parts) => {
             if parts.is_empty() {
                 return Err(Unwritable::EmptyComplex);
             }
             o.push('(');
             for r in parts {
-                record(r, o)?;
+                entity(r, o)?;
             }
             o.push(')');
             Ok(())

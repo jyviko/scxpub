@@ -14,7 +14,7 @@
 //! - ANCHOR, REFERENCE and SIGNATURE sections (§9, §10, §14) as their text.
 //!
 //! What a read normalises: comments are gone (§5.6); strings are decoded (§6.4.3);
-//! keywords, enumerations and binaries are upper case; the AP203 short entity names read as
+//! keywords, enumerations and binaries are upper case; short entity names read as
 //! their long names (§12.2.11); a repeated instance id keeps its first definition.
 
 use std::collections::BTreeMap;

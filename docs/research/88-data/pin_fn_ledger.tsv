@@ -29897,7 +29897,7 @@ solidcore_record::step::p21::Lexer::string	solidcore-record	step/p21.rs	624	31	i
 solidcore_record::step::p21::Lexer::param	solidcore-record	step/p21.rs	682	72	io	ported	scx_p21::parse::Lexer::param	JUDGED	R8	owner and name match
 solidcore_record::step::p21::Lexer::list_rest	solidcore-record	step/p21.rs	755	14	io	ported	scx_p21::parse::Lexer::list_rest	JUDGED	R8	owner and name match
 solidcore_record::step::p21::Lexer::record	solidcore-record	step/p21.rs	769	24	io	ported	scx_p21::parse::Lexer::record	JUDGED	R8	owner and name match
-solidcore_record::step::p21::long_name	solidcore-record	step/p21.rs	798	8	io	partial	scx_p21::text::long_name	JUDGED	R8	distinct name in home crate; changed at pin bce254529d (repin-c29): port of the old behaviour, #36976
+solidcore_record::step::p21::long_name	solidcore-record	step/p21.rs	798	8	io	ported	scx_p21::text::long_name	JUDGED	R8	the same 2,407 pairs, looked up the same way (PF8707)
 solidcore_record::step::p21::decode_string	solidcore-record	step/p21.rs	808	3	io	ported	scx_p21::parse::parse	JUDGED	PI-io	ISO 10303-21 exchange structure parser: scx-p21 `parse`
 solidcore_record::step::p21::decode_string_with	solidcore-record	step/p21.rs	821	83	io	ported	scx_p21::parse::parse	MEASURED	PI-io	ISO 10303-21 exchange structure parser: scx-p21 `parse`
 solidcore_record::step::p21::parse	solidcore-record	step/p21.rs	914	3	io	replaced	direct call of `parse_with` (forwarder: no logic of its own)	JUDGED	R5	
