@@ -5977,7 +5977,7 @@ fn wall_stopped(
 }
 
 /// The warning that the blend of `edge` rolls past the far edge of a face beside it.
-const fn rolled_past(edge: EdgeId) -> Warning {
+pub(crate) const fn rolled_past(edge: EdgeId) -> Warning {
     Warning {
         entity: Entity::Edge(edge),
         kind: WarningKind::PickNotHonoured {

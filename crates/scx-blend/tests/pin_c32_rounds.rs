@@ -16,8 +16,8 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, Size, SizeError,
     blend_with,
 };
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -1241,6 +1241,66 @@ fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
         for proofs in MODES {
             let got = round(&b, &[edge_at(&b, [-12.0, 0.0, 24.0])], 12.0, proofs);
             wrong.volume(&format!("boss at {off}, {proofs:?}"), &got, want, 2e-4);
+        }
+    }
+    wrong.done();
+}
+
+/// The far edge of the end face is there the boss's foot, where it goes round the axis: the round
+/// rolls past it. Asked to keep that edge, as by default (the owner's D134), the answer names the
+/// pick; asked to roll past, it is the same body with nothing to say. Beside the axis the foot is
+/// no far edge: the boss stands in the round's band.
+#[test]
+fn a_round_as_wide_as_the_bar_says_that_it_rolls_past_a_boss_s_foot() {
+    let mut wrong = Wrong::default();
+    for (off, foot) in [(0.0, 1.0), (0.0, 3.0), (0.5, 1.0), (5.0, 1.0)] {
+        let b = union(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0),
+            &cylinder([off, 0.0, 22.0], [0.0, 0.0, 1.0], foot, 5.0),
+        );
+        let low = |rho: f64| round_height(12.0, rho);
+        let want = summed(0.0, 12.0, |rho| 2.0 * PI * rho * (24.0 - low(rho)))
+            + over_disc(off, foot, |rho| 3.0 + low(rho));
+        if (off, foot) == (0.0, 1.0) {
+            assert!((want - 9057.277).abs() < 1e-3, "{want}");
+        }
+        let rim = edge_at(&b, [-12.0, 0.0, 24.0]);
+        for edge_overflow in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+            for proofs in MODES {
+                let what = format!("boss {foot} at {off}, {edge_overflow:?}, {proofs:?}");
+                let doc = Document::default();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: vec![rim],
+                    size: Size::Radius(mm(12.0)),
+                    section: Section::Circle,
+                };
+                let options = BlendOptions {
+                    edge_overflow,
+                    ..BlendOptions::default()
+                };
+                let got = blend_with(&b, &[ask], &options, cx).map(|d| d.done);
+                let said: Vec<Entity> = (got.iter())
+                    .flat_map(|d| &d.report.warnings)
+                    .filter(|w| {
+                        let why = NotHonoured::EdgeRolledPast;
+                        matches!(w.kind, WarningKind::PickNotHonoured { why: said } if said == why)
+                    })
+                    .map(|w| w.entity)
+                    .collect();
+                let past = off < foot && edge_overflow == EdgeOverflow::KeepEdges;
+                let names = if past {
+                    vec![Entity::Edge(rim)]
+                } else {
+                    vec![]
+                };
+                if said != names {
+                    wrong.say(format!("{what}: names {said:?}"));
+                }
+                wrong.volume(&what, &got.map(|d| d.body), want, 2e-4);
+            }
         }
     }
     wrong.done();

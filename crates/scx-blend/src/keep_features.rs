@@ -467,6 +467,9 @@ struct Slopes {
 /// The features `asks` keep on `body` (module docs), decided before the blend.
 pub(crate) struct Kept {
     features: Vec<Feature>,
+    /// The rims whose ball stands still on the bar's axis inside the foot of a boss that goes round
+    /// the axis: that foot is a far edge the round rolls past ([`goes_round`], row `PF9074`).
+    past: Vec<scx_brep::EdgeId>,
 }
 
 /// [`Kept`] for `asks` on `body`, `None` where no feature lies whole in a band of an asked
@@ -490,6 +493,7 @@ pub(crate) fn ahead(
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     // the edge whose band each feature was found in
     let mut of_edge: Vec<scx_brep::EdgeId> = Vec::new();
+    let mut past: Vec<scx_brep::EdgeId> = Vec::new();
     let mut budget = cx.budget();
     for ask in asks {
         for &edge in &ask.edges {
@@ -649,6 +653,7 @@ pub(crate) fn ahead(
                 _ => None,
             };
             for (support, foot) in faces.into_iter().zip(feet) {
+                let foot_at = foot;
                 let Some(face) = body.face(support) else {
                     continue;
                 };
@@ -681,7 +686,7 @@ pub(crate) fn ahead(
                         Some(band)
                     }
                 };
-                for l in face.loops() {
+                for (at, l) in face.loops().enumerate() {
                     if l.uses().any(|u| asked.contains(&u.edge().id())) {
                         continue;
                     }
@@ -853,6 +858,12 @@ pub(crate) fn ahead(
                     }
                     taken.extend(all().flat_map(|f| f.faces.iter().copied()));
                     of_edge.extend(all().map(|_| edge));
+                    if contact.is_none()
+                        && feature.column.is_some()
+                        && goes_round(&face, at, foot_at)
+                    {
+                        past.push(edge);
+                    }
                     features.push(feature);
                     features.extend(bores);
                 }
@@ -862,7 +873,7 @@ pub(crate) fn ahead(
     pair_mouths(&mut features);
     open_into_others(&mut features, &of_edge, body.resolution(), &mut budget, cx)?;
     Ok(Retried {
-        value: (!features.is_empty()).then_some(Kept { features }),
+        value: (!features.is_empty()).then_some(Kept { features, past }),
         retried,
     })
 }
@@ -1120,6 +1131,20 @@ impl Along {
         ((square(sa) && about(sb)) || (square(sb) && about(sa)))
             .then_some(Self::Ring { centre, axis })
     }
+}
+
+/// Whether loop `at` of the plane face `face` goes round its point `p`: read by itself, as a hole's
+/// loop bounds the plane outside it. A point it does not tell, on the loop, counts as inside it.
+fn goes_round(face: &scx_brep::Face<'_>, at: usize, p: Point3) -> bool {
+    let (Surface::Plane(plane), rec) = (face.surface(), face.record()) else {
+        return false;
+    };
+    let (o, f) = (p - plane.frame().origin(), plane.frame());
+    let uv = Point2::new(o.dot(*f.x()), o.dot(*f.y()));
+    rec.loops.get(at).is_some_and(|l| {
+        let alone = scx_brep::FaceRecord::new(rec.surface.clone(), rec.sides, vec![l.clone()]);
+        alone.contains_uv(uv) != Some(scx_brep::UvSide::Inside)
+    })
 }
 
 /// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
@@ -4863,6 +4888,12 @@ pub(crate) fn blend_kept(
         carry_made(&mut made, &mut shaped, &mapped, &less);
         changes = changes.then(mapped, &less, |o| o);
         at = less;
+    }
+    // asked to keep the far edge, the round rolled past it: the pick is named
+    if opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
+        for &e in &kept.past {
+            cx.scratch.note_warning(crate::insert::rolled_past(e));
+        }
     }
     let report = reported(&at, work);
     Ok(Blended::new(Done::new(at, changes, report), made, shaped))
