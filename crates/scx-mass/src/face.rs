@@ -459,9 +459,12 @@ fn strip_error(
             covered: true,
         });
     };
-    // perf: at most RECORD_POINTS points for a strip whose record nobody proved (row PF8739);
-    // not for a volume alone, which the operations read and whose record's proof none of them asks
-    if !proved && !clash {
+    // perf: at most RECORD_POINTS points for a strip whose record nobody proved (row PF8739): 1.03 of
+    // the STEP write's time at the median of 154 lab bodies, 1.01 of the total, 1.56 at most. Not on
+    // a net, which costs more and proves little (1.08 at the median for 4 more bodies), and not for a
+    // volume alone, which the operations read and whose record's proof none of them asks
+    let analytic = !matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+    if !proved && !clash && analytic {
         let aim = Aim::Against(wide);
         if let Some(gap) = proved_gap(surface, p, strip.edge, aim, RECORD_POINTS, meter)? {
             if gap.most <= wide {
@@ -546,8 +549,9 @@ const FINEST: f64 = 64.0;
 const GAP_POINTS_SPARED: u64 = 3584;
 
 /// The points a search is given to prove a record nobody has ([`strip_error`]): a closed form (an
-/// exact curve on its own surface) needs one a span, and a gap well within its record few more.
-const RECORD_POINTS: u64 = 64;
+/// exact curve on its own surface) needs one a span, and a gap well within its record few more. Of 154
+/// lab bodies 4 prove none more, 8 prove 32, 16 one more than that and 64 no other.
+const RECORD_POINTS: u64 = 8;
 
 /// Whether `surface` is read through a fitted net whose distance from its definition is a sampled
 /// estimate ([`NetProof::Deferred`]), which [`pcurve_edge_gap`] takes for a bound.
