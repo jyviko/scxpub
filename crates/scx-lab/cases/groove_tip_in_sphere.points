@@ -416,6 +416,8 @@ point cyl_tip_1_2_nurbs
   param zA 6.15
   pin {"area":5714.75883820049,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25102.076770035754}
   expect truth 25082.417393 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
+  twin scx PF6548 faces:7/10 right=analytic
+  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; each bevel is two faces, parted where it crosses the start of the rod's net, on the +y side; and the rod's side is two, parted under the rod by an edge of one wall's part that the union leaves (PF6548)
 
 point cyl_below_sstar
   note Rod, 5 degrees, zA 6.15, chamfer 1.41 just below s* 1.412942: option F truth (zzME, tests/data/chamfer_wrap) 25064.625573. The pin builds 25096.803669, cutting less than F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
@@ -447,6 +449,8 @@ point cyl_below_sstar_nurbs
   param zA 6.15
   pin {"area":5713.354611042208,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.80366891345}
   expect truth 25064.625573 tol 0.001 bug pin-groove-rim-chamfer-short-of-option-f
+  twin scx PF6548 faces:7/9 right=analytic
+  equivalence required the NURBS twin is the same solid, its volume the truth and its shape the same to the sampled distances; each bevel is two faces, parted where it crosses the start of the rod's net, on the +y side (PF6548)
 
 point cyl_above_sstar
   note Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).

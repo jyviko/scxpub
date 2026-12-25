@@ -1942,7 +1942,7 @@ fn a_ball_in_a_slit_rods_opening_stays_on_nets() {
         })
         .collect();
     let net = on_nets(&body);
-    let small = 4.0 / 3.0 * PI * 0.05_f64.powi(3);
+    let small = 4.0 / 3.0 * PI * 0.05 * 0.05 * 0.05;
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let out = chamfer_nets(&net, &edges, 1.0, (false, proofs)).unwrap();
         sound("a ball in the opening", &out);
