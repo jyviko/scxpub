@@ -55,25 +55,31 @@ fn turned(s: &Surface, t: &Torus) -> bool {
             == (t.major(), t.minor(), t.sense(), t.pole())
 }
 
-/// `united` with each face of `off` on the surface given with it, the same points; `None` where
-/// there is none.
+/// `united` with each of its faces on the host's torus on the host's own frame; `None` where no
+/// face's was turned.
 ///
 /// # Errors
 ///
-/// [`GrooveTipError::Seam`] where a face's curves are not written on that surface within what
+/// [`GrooveTipError::Seam`] where a face's curves are not written on that frame within what
 /// their edges record.
-pub(super) fn seated(
+fn seated(
     united: &Brep,
-    off: Vec<(FaceId, Surface)>,
+    host: &Surface,
+    t: &Torus,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, GrooveTipError> {
+    let off: Vec<FaceId> = united
+        .faces()
+        .filter(|f| turned(f.surface(), t))
+        .map(scx_brep::Face::id)
+        .collect();
     if off.is_empty() {
         return Ok(None);
     }
     let mut draft = united.edit();
-    for (f, surface) in off {
-        draft.edit_face(f, |r| r.surface = surface);
+    for f in off {
+        draft.edit_face(f, |r| r.surface = host.clone());
         let fitted = draft
             .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| cut_short(&e, budget, cx).unwrap_or(GrooveTipError::Seam))?;
@@ -245,12 +251,7 @@ pub(super) fn put_back(
         return Ok(None);
     };
     let own = seams(part, host);
-    let off = united
-        .faces()
-        .filter(|f| turned(f.surface(), t))
-        .map(|f| (f.id(), host.clone()))
-        .collect();
-    let mut done = seated(united, off, budget, cx)?;
+    let mut done = seated(united, host, t, budget, cx)?;
     if stand_ins(done.as_ref().map_or(united, |d| &d.body), host, &own).is_empty() {
         return Ok(done);
     }

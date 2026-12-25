@@ -538,24 +538,16 @@ impl Slit<'_> {
             done = done.then(seamed);
             super::host_seam::name(body, host, &mut done).map_err(|e| refused(e, tip, cx))?;
         }
-        // the walls on the part's own nets again, which were carried on for the cuts
-        let mut off = Vec::new();
-        for ((w, _), net) in self.walls.iter().zip(&nets) {
-            let (Some((net, owed)), Some(own)) = (net, body.face(*w)) else {
-                continue;
-            };
+        // A wall cut on its net carried on stays on it: a tilted slit's bevels meet beside the
+        // root, not on it, so the wall runs on past its own net's side there, where that net
+        // has no surface. Over the part's own net the carried one is that net, on the same
+        // parameters.
+        for (net, owed) in nets.iter().flatten() {
             for f in done.body.faces().filter(|f| f.surface() == net) {
-                off.push((f.id(), own.surface().clone()));
                 for &o in owed {
                     cx.scratch.owe(o, Some(Entity::Face(f.id())));
                 }
             }
-        }
-        let seated = super::host_seam::seated(&done.body, off, budget, cx)
-            .map_err(|e| refused(e, tip, cx))?;
-        if let Some(seated) = seated {
-            said = carried(&said, None, &seated.changes, &seated.body);
-            done = done.then(seated);
         }
         Ok(Some(Trimmed {
             done,
