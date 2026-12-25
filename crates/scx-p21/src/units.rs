@@ -247,6 +247,15 @@ fn si_prefix(p: Option<&Param>) -> f64 {
     p.and_then(prefix_factor).unwrap_or(1.0)
 }
 
+/// The factor of an SI prefix (`$`: 1) where it is stated: `None` for one STEP does not define.
+#[must_use]
+pub fn stated_prefix(p: Option<&Param>) -> Option<f64> {
+    match p {
+        None | Some(Param::Unset) => Some(1.0),
+        Some(p) => prefix_factor(p),
+    }
+}
+
 /// Whether unit `#id`'s `SI_UNIT` names a prefix (not `$`) that STEP does not define: one
 /// [`si_prefix`] reads as none.
 fn unknown_prefix(ex: &Exchange, id: u64) -> bool {

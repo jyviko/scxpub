@@ -715,6 +715,7 @@ fn leaf(name: &str) -> ProductTree {
         parts: vec![part(name, &[])],
         instances: vec![used(0, None, 0.0)],
         placed: vec![body(0)],
+        placed_layers: vec![],
     }
 }
 
@@ -726,6 +727,7 @@ fn uses(file: &str, times: usize) -> ProductTree {
             .chain((0..times).map(|_| used(1, Some(0), 1.0)))
             .collect(),
         placed: vec![],
+        placed_layers: vec![],
     }
 }
 
@@ -773,6 +775,7 @@ fn the_product_of_a_file_with_several_is_found_by_number_then_name() {
         parts: vec![part("nut", &[]), part("leaf", &[]), part("doc", &[])],
         instances: (0..3).map(|p| used(p, None, 0.0)).collect(),
         placed: vec![body(0), body(1)],
+        placed_layers: vec![],
     };
     let mut main = uses("lib.stp", 1);
     let j = join_trees(&[("a.stp", main.clone()), ("lib.stp", library.clone())]);
@@ -818,6 +821,7 @@ fn bodies_and_components_do_not_stand_twice() {
         parts: vec![part("root", &["x.stp"]), part("leaf", &[])],
         instances: vec![used(0, None, 0.0), used(1, Some(0), 1.0)],
         placed: vec![body(1)],
+        placed_layers: vec![],
     };
     let mut whole = main.clone();
     whole.parts[0].external_files.clear();
@@ -1221,6 +1225,7 @@ fn levels_are_counted_across_files() {
             .map(|k| used(k, k.checked_sub(1), 1.0))
             .collect(),
         placed: vec![body(levels)],
+        placed_layers: vec![],
     };
     let upper = |levels| {
         let mut upper = chain(levels, &["low.stp"]);

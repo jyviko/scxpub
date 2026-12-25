@@ -21,7 +21,7 @@ fn names<'a>(c: &'a Composites, t: &'a LaminateTable) -> Vec<&'a str> {
 }
 
 /// The surface area of a body built, mm².
-fn built_area(ex: &Exchange, body: &ImportedBody) -> f64 {
+pub(crate) fn built_area(ex: &Exchange, body: &ImportedBody) -> f64 {
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let mut cx = plain.cx(&doc);

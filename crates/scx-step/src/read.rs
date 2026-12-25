@@ -235,7 +235,7 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     // The layers of a composite part are products too, and no parts of it.
     let whole = product::read_assuming(ex, opts.assume_units)?;
     let without = composite::without_layers(ex, &whole);
-    let products = without.as_ref().map_or(&whole, |w| &w.0);
+    let products = without.as_ref().map_or(&whole, |w| &w.structure);
     let mut bodies = Vec::new();
     let mut layers = Vec::new();
     let mut number = 0;
@@ -463,13 +463,13 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         })
         .collect();
     let (mut tree, left_out) = products::tree(products, &lengths, BTreeMap::new())?;
-    if let Some((_, warning)) = &without {
+    if let Some(without) = &without {
         // A body a part lists is read in that part's representation, wherever it is placed.
         let entity = |r: usize| whole.representations.get(r).map(|r| r.entity);
         let read_in = own.iter().filter_map(|(b, &r)| Some((*b, entity(r)?)));
         let (was, _) = products::tree(&whole, &lengths, read_in.collect())?;
         products::number_as(&mut tree, was);
-        warnings.push(warning.clone());
+        warnings.push(without.warning.clone());
     }
     assumed.sort_by_key(|a: &AssumedUnits| a.representation);
     warnings.extend(left_out);
@@ -481,10 +481,12 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let taken = bodies.iter().chain(&layers).map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
+    let layered = without.map_or_default(|w| w.taken);
     warnings.extend(unused::warnings(
         ex,
         &taken,
         files.map(|f| f.document).chain(managed),
+        layered,
     ));
     Ok(Imported {
         bodies,

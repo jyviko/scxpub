@@ -2,6 +2,9 @@
 //! The entity kinds of STEP files, by what this crate does with them ([`super`]): the kinds no
 //! reader takes, in named groups, and the kinds a reader takes or that only serve others.
 //!
+//! What `composite::read` takes is told record by record and not by kind (`Kinds::layers`): the
+//! same kinds stand in tables it only lists.
+//!
 //! **A reader that takes a new kind moves its name from [`GROUPS`] to [`KNOWN`].** A group that
 //! is left empty goes. Every list is sorted, one name a line, and no name stands twice (the
 //! tests here). A kind in neither list is reported by its own name.

@@ -4,7 +4,7 @@
 //! made-up number, so here such a measure has no value.
 
 use scx_p21::exchange::{Exchange, Instance, Param};
-use scx_p21::units::UnitKind;
+use scx_p21::units::{UnitKind, stated_prefix};
 
 use super::orientation::item_name;
 
@@ -17,33 +17,6 @@ pub(super) struct NoValue;
 
 /// What a measure item states: `None` where it is no measure of the kind asked for.
 pub(super) type Stated<T> = Option<Result<T, NoValue>>;
-
-/// The factor of an SI prefix; `None` for one STEP does not define.
-fn prefix(p: Option<&Param>) -> Option<f64> {
-    let p = match p? {
-        Param::Unset => return Some(1.0),
-        p => p.as_enum()?,
-    };
-    Some(match p {
-        "EXA" => 1e18,
-        "PETA" => 1e15,
-        "TERA" => 1e12,
-        "GIGA" => 1e9,
-        "MEGA" => 1e6,
-        "KILO" => 1e3,
-        "HECTO" => 1e2,
-        "DECA" => 1e1,
-        "DECI" => 1e-1,
-        "CENTI" => 1e-2,
-        "MILLI" => 1e-3,
-        "MICRO" => 1e-6,
-        "NANO" => 1e-9,
-        "PICO" => 1e-12,
-        "FEMTO" => 1e-15,
-        "ATTO" => 1e-18,
-        _ => return None,
-    })
-}
 
 /// The kind and size of unit `#id` (millimetres, radians), where the file states them: an
 /// `SI_UNIT` of the kind's own base with a prefix STEP defines, or a conversion to one.
@@ -68,7 +41,7 @@ fn size(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
                 _ => return None,
             };
             // The prefix first: a thousandth of 1000 mm is 1, exactly.
-            let size = factor * (prefix(si.first())? * base);
+            let size = factor * (stated_prefix(si.first())? * base);
             return (size.is_finite() && size > 0.0).then_some((own, size));
         }
         let by = ex.get(e.record("CONVERSION_BASED_UNIT")?.get(1)?.as_ref_id()?)?;

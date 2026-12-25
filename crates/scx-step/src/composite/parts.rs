@@ -13,6 +13,16 @@ use super::graph::{Graph, Role, any_table, items, role};
 use super::read::parts_of;
 use crate::report::ImportWarning;
 
+/// A file's product structure without the layers of its composite parts.
+pub(crate) struct Parted {
+    pub structure: ProductStructure,
+    /// What is left out.
+    pub warning: ImportWarning,
+    /// The tables, their sequences, the definitions left out, the representations of all of these
+    /// and what those list (entity ids): what [`read`](super::read()) takes or says it does not.
+    pub taken: BTreeSet<u64>,
+}
+
 /// `ps` without the plies, cores, laminates and stock materials of the file's laminate tables,
 /// their occurrences and the faults of those. A product stays that is also a component of a part
 /// or, where laminates are made of one another in a loop, that nothing outside the loop uses.
@@ -22,10 +32,7 @@ use crate::report::ImportWarning;
 ///
 /// `None` for a file with no table that [`read`](super::read()) follows: the layers of one it
 /// only lists stay parts, or nothing would have them. The warning says what is left out.
-pub(crate) fn without_layers(
-    ex: &Exchange,
-    ps: &ProductStructure,
-) -> Option<(ProductStructure, ImportWarning)> {
+pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Parted> {
     if !any_table(ex) {
         return None;
     }
@@ -44,6 +51,19 @@ pub(crate) fn without_layers(
             .map(|i| i.entity)
     };
     let mut seen: BTreeSet<u64> = listed(false).collect();
+    let of_layers = found.layers.iter().chain(&found.structure);
+    let mut taken: BTreeSet<u64> = shown.clone();
+    for &d in of_layers.clone() {
+        taken.extend(graph.shapes_of(d).map(|s| s.1));
+        for p in graph.properties_of(d) {
+            taken.insert(p.representation);
+            taken.extend(graph.bases.get(&p.representation).into_iter().flatten());
+        }
+    }
+    let listed_by = |r: &u64| ex.get(*r).into_iter().flat_map(items);
+    let of_shapes: Vec<u64> = taken.iter().flat_map(listed_by).collect();
+    taken.extend(of_shapes);
+    taken.extend(of_layers);
     let warning = ImportWarning::PliesNotParts {
         tables: graph.followed().collect(),
         definitions: ps
@@ -54,7 +74,11 @@ pub(crate) fn without_layers(
             .collect(),
         bodies: listed(true).filter(|b| seen.insert(*b)).collect(),
     };
-    Some((w.filtered(ps.clone(), &found, &representations), warning))
+    Some(Parted {
+        structure: w.filtered(ps.clone(), &found, &representations),
+        warning,
+        taken,
+    })
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a

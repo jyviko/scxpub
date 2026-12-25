@@ -11,14 +11,16 @@
 //!   link), is not reported ([`KNOWN`], [`LINKS`]);
 //! - any other kind is reported by its own entity name.
 //!
-//! Four things the kind does not say are looked up. A body is unused where the read neither
+//! Five things the kind does not say are looked up. A body is unused where the read neither
 //! took nor skipped it (its representation belongs to no product). What a constructive
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
 //! document is used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
-//! [`Part::external_files`](crate::Part).
+//! [`Part::external_files`](crate::Part). A laminate table that is read, its layers, and what they
+//! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
+//! table only listed there is not.
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
@@ -167,6 +169,15 @@ const THROUGH: [&str; 33] = [
     "VIEW_VOLUME",
 ];
 
+/// The relationships [`composite::read`](crate::composite::read()) follows from a laminate table
+/// or a layer, and that are of no other use here.
+const JOINS: [&str; 4] = [
+    "DRAPED_ORIENTATION_ANGLE",
+    "LAID_ORIENTATION_ANGLE",
+    "MAKE_FROM_USAGE_OPTION",
+    "PLY_ORIENTATION_ANGLE",
+];
+
 /// The group of an unused record: a named one, or its kind's own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group<'a> {
@@ -195,15 +206,18 @@ impl<'a> Group<'a> {
 }
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped and
-/// `files` the documents it gave as a part's external files, or found those by: the named groups
-/// in the tables' order, then the other kinds by their first record; at most
-/// [`MAX_UNUSED`], and the totals where there are more.
+/// `files` the documents it gave as a part's external files, or found those by, and `layers` what
+/// the laminate tables that are read are made of (`Parted::taken`): the named groups in the
+/// tables' order, then the other kinds by their first record; at most [`MAX_UNUSED`], and the
+/// totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,
     taken: &BTreeSet<u64>,
     files: impl Iterator<Item = u64>,
+    layers: BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
+    kinds.layers = layers;
     kinds.documents.extend(files);
     let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
@@ -265,6 +279,8 @@ struct Kinds<'a> {
     mapped: BTreeSet<u64>,
     /// The documents that are read: for a standard by the PMI read, or as a part's external file.
     documents: BTreeSet<u64>,
+    /// The laminate tables that are read, their layers and what gives those.
+    layers: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -283,6 +299,7 @@ impl<'a> Kinds<'a> {
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
             documents: standard_documents(ex),
+            layers: BTreeSet::new(),
         };
         kinds.place();
         kinds
@@ -339,6 +356,9 @@ impl<'a> Kinds<'a> {
         if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
             return (!taken.contains(&id)).then_some(Group::Bodies);
         }
+        if !self.layers.is_empty() && (self.layers.contains(&id) || self.joins_layer(e)) {
+            return None;
+        }
         if let Some(placed) = self.placed.get(&id) {
             return Some(*placed);
         }
@@ -353,6 +373,14 @@ impl<'a> Kinds<'a> {
             }
         }
         other
+    }
+
+    /// Whether `e` says what a table or a layer is made from or into, or measures its angle.
+    fn joins_layer(&self, e: &Instance) -> bool {
+        JOINS.iter().any(|k| e.has(k))
+            && (e.records().iter().flat_map(|r| &r.params))
+                .filter_map(Param::as_ref_id)
+                .any(|id| self.layers.contains(&id))
     }
 
     /// Whether what holds `e` holds what `e` refers to: a kind no reader takes, geometry, or a
