@@ -161565,6 +161565,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - `tangent_along::stands_clear` proves the same contact against a plane (PF2714, PF7660). `scx_boolean::tangent_wall` is that proof for a cylinder or cone: `w² (rho² - R²)` is a polynomial over each Bézier patch of the round's
   net, its coefficients enclosed; they have one sign away from the rim, and at the rim the net leaves the wall within the pair's coincidence. The module text has the proof.
 - The weight there is read beside the rim. The least weight of the whole patch was taken first: a smooth round's weights fall steeply to its middle, and under Sample two tapered bosses and the rod's stayed refused.
+- The net must also be proved to leave the wall: all of its side across from the rim stands off by more than the coincidence. Without that a film a few 1e-6 mm thick, the wall and a net along it all over, was taken as a contact along the rim,
+  and `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid` refused what is no solid.
 - Volumes, both modes unless said: half a boss (draft 5) under a law 3.6, 6, 3.6 22707.6488, the pin 22707.64888; draft 0 24107.4508, the pin 24107.45088; whole boss, smooth foot, draft 5 45565.6399, the pin 45565.6406; on the
   rod 47008.9887 (Sample).
 - Not covered: the wall held as a NURBS net (PF8611: the twins stay refused), and a wall that is a sphere or a torus.
