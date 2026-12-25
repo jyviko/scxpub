@@ -2744,12 +2744,22 @@ fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
 
 /// Whether the stretches `old` and `new` of circles or ellipses overlap by more than `reach`,
 /// shown by two points of `old`: each has its nearest point of `new`'s whole curve on `new`
-/// itself, and the two are farther apart than `reach`, as are their feet. Tried are the ends,
-/// middle and quarter points of both, those of `new` by the points of `old` square across from them. Nothing is
-/// read from the way the feet run between witnesses: along an ellipse they can turn back.
+/// itself, within half of `reach`, and the two are farther apart than `reach`, as are their
+/// feet. Tried are the ends, middle and quarter points of both, those of `new` by the points of
+/// `old` square across from them. Nothing is read from the way the feet run between witnesses:
+/// along an ellipse they can turn back.
 fn overlap_witnessed(old: &Run, new: &Run, reach: f64) -> bool {
     let turn = core::f64::consts::TAU;
-    let on = |r: &Run, t: f64| (t - r.from).rem_euclid(turn) <= r.to - r.from;
+    // The point of the stretch `r` itself at the angle `t`, turns apart: taken at a parameter
+    // inside its interval and held against `at` in space, since on an interval many turns up
+    // the angles round together.
+    let on = |r: &Run, t: f64, at: Point3| {
+        let up = t + ((r.from - t) / turn).ceil() * turn;
+        [up, up - turn]
+            .map(|s| r.curve.point(s.clamp(r.from, r.to)))
+            .into_iter()
+            .find(|q| (*q - at).length() <= 0.5 * reach)
+    };
     let foot = |p: Point3| {
         let near = match &new.curve {
             Curve::Circle(c) => c.closest(p),
@@ -2761,13 +2771,15 @@ fn overlap_witnessed(old: &Run, new: &Run, reach: f64) -> bool {
             _ => None,
         }
     };
-    let tried = |r: &Run| [0.0, 0.25, 0.5, 0.75, 1.0].map(|k| r.from + k * (r.to - r.from));
+    let tried = |r: &Run| {
+        [0.0, 0.25, 0.5, 0.75, 1.0].map(|k| (r.from + k * (r.to - r.from)).clamp(r.from, r.to))
+    };
     // points of `old`, and the feet they have on `new`
     let mut seen: Vec<[Point3; 2]> = Vec::new();
     for t in tried(old) {
         let p = old.curve.point(t);
-        if let Some(f) = foot(p).filter(|f| on(new, f.at)) {
-            seen.push([p, f.point]);
+        if let Some(q) = foot(p).and_then(|f| on(new, f.at, f.point)) {
+            seen.push([p, q]);
         }
     }
     for t in tried(new) {
@@ -2776,14 +2788,16 @@ fn overlap_witnessed(old: &Run, new: &Run, reach: f64) -> bool {
             .into_iter()
             .flatten()
         {
-            let p = old.curve.point(a);
+            let Some(p) = on(old, a, old.curve.point(a)) else {
+                continue;
+            };
             // the far side of the curve is square across too, and not nearest
-            if on(old, a) && foot(p).is_some_and(|f| (f.point - b).length() <= 0.5 * reach) {
+            if foot(p).is_some_and(|f| (f.point - b).length() <= 0.5 * reach) {
                 seen.push([p, b]);
             }
         }
     }
-    // feet at an end of `new` are told to half the reach each
+    // each foot is told to half the reach
     seen.iter().enumerate().any(|(i, [p, b])| {
         seen.iter()
             .skip(i + 1)
@@ -3185,6 +3199,22 @@ mod pf8869 {
         assert!(!overlap_witnessed(&old, &cut(6.0, [2.977, 2.978]), REACH));
         // where its feet do lie it is seen
         assert!(overlap_witnessed(&old, &cut(6.0, [2.9, 3.1]), REACH));
+    }
+
+    /// An arc 2^40 turns up runs from -0.00027 to 0.00071: angles there are 0.001 apart, and
+    /// every difference from its start rounds to its length. The old feet lie past its end.
+    #[test]
+    fn an_arc_many_turns_up_is_read_where_it_runs() {
+        let t = fmath::powi(2.0, 40) * core::f64::consts::TAU;
+        let new = ring(1.0, 1.0, [t, t + 0.000_976_562_5]);
+        let past = ring(1.0, 0.0, [0.001_05, 0.001_25]);
+        assert!(!overlap_witnessed(&past, &new, REACH));
+        assert!(!overlap_witnessed(&new, &past, REACH));
+        // a few turns up nothing is lost
+        let up = 3.0 * core::f64::consts::TAU;
+        let near = ring(1.0, 1.0, [up + 1.0, up + 1.2]);
+        assert!(overlap_witnessed(&ring(1.0, 0.0, [0.9, 1.1]), &near, REACH));
+        assert!(overlap_witnessed(&near, &ring(1.0, 0.0, [0.9, 1.1]), REACH));
     }
 
     #[test]

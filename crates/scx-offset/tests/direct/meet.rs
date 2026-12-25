@@ -720,6 +720,7 @@ fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
     });
     // once: checking and measuring these bodies takes long
     let doc = Document::default();
+    check(Some(0.), -1., 5, 803.921_742, &mut PlainCx::new().cx(&doc));
     check(Some(0.), -4., 7, 402.120_057, &mut PlainCx::new().cx(&doc));
     check(Some(0.1), -4., 7, 362.976_532, &mut PlainCx::new().cx(&doc));
 }
