@@ -740,8 +740,10 @@ fn the_file_states_the_numbers_of_its_attributes() {
         let product = get(&ex, rid(&formation[2])).params();
         product[1].as_str().unwrap().to_owned()
     };
+    // the assembly states its number of children besides, in a property of its own (#482)
     let mut found: Vec<_> = stated(&ex)
         .into_iter()
+        .filter(|(name, ..)| name != "assembly validation property")
         .map(|(name, of, counts)| (name, product(of), counts))
         .collect();
     found.sort_by(|a, b| a.1.cmp(&b.1));

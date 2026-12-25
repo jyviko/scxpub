@@ -769,7 +769,8 @@ fn search(
 pub(crate) fn own_turn(body: &Brep, run: &Run, k: usize, v: VertexId, tv: f64) -> Option<OwnTurn> {
     let (s, &on) = (run.blend().supports().get(k)?, run.faces().get(k)?);
     let foot = s.surface().point(s.rail().point(tv));
-    OwnTurn::of(body, (run.sole(), v), run.blend(), (k, on), (foot, tv))
+    let e = run.along(body).ok()?;
+    OwnTurn::of(body, (&e, v), run.blend(), (k, on), (foot, tv))
 }
 
 /// Row `PF4949`: whether rail `k` of `run`, run out at end `end` (vertex `v`), meets end face

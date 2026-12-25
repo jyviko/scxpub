@@ -24,12 +24,14 @@
 //! turned for a side with `x` not positive. With the signs in the coefficients the sum keeps
 //! one sign whatever `q` is. So past the size at which it is used up no larger one leaves any.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, Size};
+
+use crate::link_edge::LinkEdge;
 
 /// The halvings that find the size whose ends leave the least rail, past a double's digits.
 const HALVINGS: usize = 64;
@@ -52,27 +54,25 @@ pub(crate) struct OwnTurn {
 }
 
 impl OwnTurn {
-    /// The own crossing of the rail of `blend`, a blend along edge `e` alone, on its support `k`,
-    /// face `on`, at the end `v`; `foot` is any point of that rail, where the spine's parameter is
+    /// The own crossing of the rail of `blend`, a blend along `e` alone (a pair is the one arc its
+    /// curve is, row `PF7118`), on its support `k`, face `on`, at the end `v`; `foot` is any point of that rail, where the spine's parameter is
     /// `t`. `None` outside the family (a circular edge, `on` a plane square to its axis, the
     /// other support turned about it, one size all along, a straight side edge that does not turn
     /// in from the arc's tangent or back along the arc within the tangency), and where the line does
     /// not reach the rail's circle.
     pub(crate) fn of(
         body: &Brep,
-        (e, v): (EdgeId, VertexId),
+        (e, v): (&LinkEdge<'_>, VertexId),
         blend: &Blend,
         (k, on): (usize, FaceId),
         (foot, t): (Point3, f64),
     ) -> Option<Self> {
-        let end = crate::runout::end_at(body, e, v)?;
-        let EdgeShape::Curve {
-            curve: curve @ Curve::Circle(arc),
-            interval,
-        } = body.edge(e)?.shape()
-        else {
+        let end = e.ends(body).ok()?.iter().position(|&x| x == v)?;
+        let (curve @ Curve::Circle(arc), over) = e.curve(body).ok()? else {
             return None;
         };
+        let e = e.at_vertex(body, v)?;
+        crate::runout::end_at(body, e, v)?;
         let (o, axis) = (arc.frame().origin(), Vec3::from(arc.frame().z()));
         let supports = blend.supports();
         let tol = body.resolution().approx().mm();
@@ -97,9 +97,9 @@ impl OwnTurn {
             w - axis * w.dot(axis)
         };
         let (vertex, way) = if end == 0 {
-            (interval.min(), -1.0)
+            (over[0], -1.0)
         } else {
-            (interval.max(), 1.0)
+            (over[1], 1.0)
         };
         let from = across(curve.point(vertex));
         let r = from.length();
