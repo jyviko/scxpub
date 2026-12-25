@@ -449,7 +449,7 @@ fn bores_of_nets_are_shelled_as_their_own_faces_are() {
     let one = cut(&block([0.0; 3], [40.0; 3]), &bore(16.0));
     // the bores r 3, 18 deep; the void a block 36 less the bores r 5 from its top down to 20
     let shell_of = |n: f64, shared: f64| {
-        40.0_f64.powi(3) - n * PI * 9.0 * 18.0 - 36.0_f64.powi(3) + (n * PI * 25.0 - shared) * 18.0
+        64_000.0 - n * PI * 9.0 * 18.0 - 46_656.0 + (n * PI * 25.0 - shared) * 18.0
     };
     let v = vol(&nets_shelled("one bore", &one, 2.0));
     let want = shell_of(1.0, 0.0);
