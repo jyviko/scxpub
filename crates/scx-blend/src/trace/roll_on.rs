@@ -1448,7 +1448,15 @@ pub(crate) fn chained(
                             break;
                         }
                     }
-                    found
+                    // row PF7802: the rails cross one seam each from the join's two sides, and
+                    // the link at the join rolls on onto this piece's faces from there
+                    found.or_else(|| {
+                        (runs.iter().enumerate()).position(|(i, r)| {
+                            i != k
+                                && !first.pieces().meets(r.pieces())
+                                && meets_crosswise(body, &m.run, r, at)
+                        })
+                    })
                 }
                 // row PF2075: round a closed chain of one edge the piece's link at the join
                 // is the run itself, past the edge's seam vertex; row PF2381: on the faces
@@ -1593,6 +1601,23 @@ fn meets_at(
             && !r.faces().contains(&at.onto)
             && leaves_before_join(body, r, kept, at.vertex)
     })
+}
+
+/// Row `PF7802` (the pin's #36947): whether a whole roll-on `piece` across both seams at the
+/// join `at.vertex` meets `next`'s own roll-on piece there. `piece`'s run leaves one of its faces
+/// short of the join onto `at.onto`, which `next` holds up to the join, and keeps the other;
+/// `next` leaves its own other face short of the join, and `piece`'s kept face lies across it. So
+/// both roll on onto the two faces that neither link holds together, and the two pieces meet at
+/// the join (checked once both are traced, `plan::unmet_pieces`). A small round along a chamfer
+/// that runs on into a leaning rounded end: the seams there cross the edge at a slant, one rail
+/// meets its seam before the join and the other past it.
+///
+/// The pin takes one section across both blends there, short of either's end row, each net held to
+/// it within the join's tolerance (`examine_n_fix_fillet_geoms`, solidcore-blend
+/// `fillet_geom/p1.rs`). Here the ball on the two faces between is traced.
+pub(crate) fn meets_crosswise(body: &Brep, piece: &Run, next: &Run, at: Crossing) -> bool {
+    let kept = *pick(&piece.faces(), 1 - at.rail);
+    !next.faces().contains(&kept) && leaves_before_join(body, next, at.onto, at.vertex)
 }
 
 /// Row `PF4478`: whether `run`'s rail on `kept` runs on to the join at `vertex` while its other

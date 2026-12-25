@@ -161578,8 +161578,28 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   `a_length_runs_on_through_a_seam_that_stands_off_the_support`, `a_length_does_not_jump_to_a_support_the_seam_is_not_on`,
   `a_seam_run_on_past_its_trim_is_read_while_the_support_holds_it`. The pin's top, one spline of two spans, is not a profile scx's
   sketch segments can say: a quintic Bezier flat to its fourth order stands for it.
-- Open: the pin's small round along the chamfer's upper edge (`examine_n_fix_fillet_geoms`, `holds_both`). It builds at lean 0, and
-  with the one-curve top is refused at -3 degrees (`Rib`, at r 0.2 `NoCrossing`); with two curves also at 0.5, 1 and 3 (`RollOn`, once `Loop`).
-  Both supports change at that joint, one at its seam 0.002 mm short of the join and the other at the join; `trace::centre::crossing_ball` takes a joint
-  whose links share one face.
+- The pin's small round along the chamfer's upper edge is slice 6, below.
 - sampled: the held length, `ChamferAlong`, as before. retries: none. slow-downs: one Newton solve more at each station of a led support.
+
+### PF7802 slice 6 as built (12-25): a small round along that chamfer's upper edge (pin #36947)
+
+- The round runs on round the end's round and down the upright, as the chamfer does. The seams of the top and of the chamfer cross its edge
+  at a slant, so both supports change at one joint. Lean past square: the straight link's rail on the chamfer crosses its
+  seam short of the join, and the next link's rail on the top crosses the other seam short of it from the other side. Each link rolls on onto the
+  two faces neither holds together. Refused (`RollOn`): the first link's piece found no link on its faces at the join.
+- `roll_on::meets_crosswise` reads that from the topology: the next link's rail on the face the first keeps leaves short of the
+  join, and it holds the face the first rolls onto. The two pieces are then one joint's (`Seam.meets`, row PF4478), checked there as before
+  (`unmet_pieces`).
+- The pin takes one section across both blends, short of either's end row, each net held to it within the join's tolerance
+  (`examine_n_fix_fillet_geoms`, `holds_both`). Here the ball on the two faces between is traced.
+- Lean back 3 degrees: the edge between the chamfer's two faces is a slight crease, about 1e-4 radians at the round's foot, and no smooth
+  seam. `centre::crossing_ball` takes a joint over it where the ball swings by at most the body's zone, the bound a closed chain has (PF2075,
+  `plan::swing_over`): 2.6e-6 at r 0.05. At 0.1 it swings 1.02e-5, and r 0.1 and 0.2 stay refused. Twice the zone was tried: the
+  body at 0.1 had an edge 1.05e-5 off its face, a finding.
+  Only a constant radius is admitted: a chord's width is less than its ball's radius (0.0765 for 0.1 at 135 degrees), and a law's
+  value may be a width, so those cross smooth seams alone, as before.
+- Test: `a_small_round_along_that_chamfer_runs_on_round_the_end`, two tops, leans -3, 0.5 and 3, r 0.05, 0.1 and 0.2 (leans 0
+  and 1 passed the same test once on CI and are left out for its time, 50 s with them).
+  `a_chord_s_width_is_not_the_ball_that_swings_over_the_crease`: lean -3 at that width, the angle at the crossing measured.
+- Open: lean -3 at r 0.1 and 0.2, which the pin's own test builds: one section lifted onto both nets would do it.
+- sampled: nothing new. retries: none.

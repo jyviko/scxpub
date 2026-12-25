@@ -845,7 +845,10 @@ fn roll_on(
                 stop,
             )?
         {
-            return Ok(chained_seams(pieces, next, k, piece, scale, false, rolled));
+            // row PF7802: the next link rolls on onto the last piece's faces from its own side
+            let meets = (pieces.last().zip(t.runs().get(next)))
+                .is_some_and(|((at, _, p), n)| crate::trace::meets_crosswise(body, p, n, *at));
+            return Ok(chained_seams(pieces, next, k, piece, scale, meets, rolled));
         }
         // anywhere else (and an across roll-on that is not built: its one piece is refused
         // by name as before, `GeomError::RollOn`) the piece runs on the next link's supports
@@ -955,16 +958,26 @@ fn crease_on_closed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<TraceError, TraceError> {
-    let r = read(body, l.edge(), l.at(), budget, stop)?;
-    let [a, b] = r.n;
-    let turn = fmath::atan2(a.cross(b).length(), a.dot(b));
     Ok(TraceError::CreaseOnClosed {
         edge: run.lead(),
         boundary: l.edge(),
         face: l.onto(),
-        gap: size * turn,
+        gap: swing_over(body, l, size, budget, stop)?,
         zone: body.resolution().zone().mm(),
     })
+}
+
+/// How far a ball of radius `size` swings over the edge a rail leaves its face across at `l`: its
+/// radius times the angle between the faces' normals there.
+pub(crate) fn swing_over(
+    body: &Brep,
+    l: &Leave,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let [a, b] = read(body, l.edge(), l.at(), budget, stop)?.n;
+    Ok(size * fmath::atan2(a.cross(b).length(), a.dot(b)))
 }
 
 /// The seams of a chained roll-on's `pieces` past run `k` (rows `BL16u`, `PF1929`), the first
