@@ -17,7 +17,7 @@
 // is the top rim alone (the bottom rim is the cylinder's own edge).
 
 // The default is a point both kernels build (the viewer draws and compares each published case at
-// its defaults); the design point is gated beside it.
+// its defaults); the design point, r 22, is gated beside it: solidcore refuses it since 0b976da3bc.
 describe("disc_rim_overflow", "Disc's top rim rounded past its thickness (overflow), with a through bite on the rim");
 
 let R    = param("R", 50.0, #{ min: 20.0, max: 80.0, unit: "mm" });
@@ -25,7 +25,7 @@ let h    = param("h", 20.0, #{ min: 5.0, max: 40.0, unit: "mm" });
 let b    = param("b", 10.0, #{ min: 0.0, max: 20.0, unit: "mm" });      // 0: no bite
 let at   = param("at", -8.34, #{ min: -180.0, max: 180.0, unit: "deg" });
 let turn2 = param("turn2", 0.0, #{ min: 0.0, max: 180.0, unit: "deg" }); // a second bite this far round from the first; 0: none
-let r    = param("r", 22.0, #{ min: 0.5, max: 40.0, unit: "mm" });
+let r    = param("r", 15.0, #{ min: 0.5, max: 40.0, unit: "mm" });
 let overflow = choice("overflow", "keep_edges", ["roll_past", "keep_edges"]);
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
 

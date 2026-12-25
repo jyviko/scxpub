@@ -718,7 +718,12 @@ fn overflowed_disc(big_r: f64, h: f64, r: f64, keep: bool) -> f64 {
 fn the_overflow_laws_have_their_closed_forms() {
     const DISC: &str = include_str!("../cases/disc_rim_overflow.rhai");
     for (law, keep) in [("roll_past", false), ("keep_edges", true)] {
-        let (v, _) = built(DISC, &[("b", Value::Num(0.0)), ("overflow", text(law))]);
+        let at = [
+            ("b", Value::Num(0.0)),
+            ("r", Value::Num(22.0)),
+            ("overflow", text(law)),
+        ];
+        let (v, _) = built(DISC, &at);
         let want = overflowed_disc(50.0, 20.0, 22.0, keep);
         assert!((v - want).abs() <= 1e-9 * want, "{law}: {v} {want}");
     }
