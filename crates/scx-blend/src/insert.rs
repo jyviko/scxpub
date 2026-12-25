@@ -973,7 +973,8 @@ pub enum InsertError {
     },
     /// Rounds of both bends that hang together, whose corners ask for orders that run in a
     /// circle, one of the corners not the pin's concave N x N corner, which one call would fill
-    /// (row `PF7198`). Decided from the plan before anything is built.
+    /// (row `PF7198`); or a round between chamfers at one corner that another corner needs built
+    /// ahead of them (row `PF8759`). Decided from the plan before anything is built.
     MixedOrder {
         /// The first such corner.
         vertex: VertexId,
@@ -1815,8 +1816,8 @@ impl fmt::Display for InsertError {
             ),
             Self::MixedOrder { .. } => write!(
                 f,
-                "rounds of both convexities hang together and no order of them is right at \
-                 every corner, the one at the vertex included (row PF7198)"
+                "blends that hang together ask at their corners for orders that no one order \
+                 meets, the corner at the vertex included (rows PF7198, PF8759)"
             ),
             Self::WrapOffRound { at, .. } => write!(
                 f,
@@ -12714,7 +12715,10 @@ fn saddle_first(
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
     // the chamfers a round runs into first, then the round on what they leave (row PF8759)
-    if let Some(bevels) = corner::bevel_rim::bevel_rim(body, plan, asks, opts) {
+    // perf: two passes where the one call built a patch: that patch was another solid
+    let bevels = corner::bevel_rim::bevel_rim(body, plan, asks, opts)
+        .map_err(|vertex| InsertError::MixedOrder { vertex })?;
+    if let Some(bevels) = bevels {
         return match saddle_passes(body, plan, asks, opts, &bevels, cx, budget)? {
             Passed::Built(done) => Ok(Some(*done)),
             Passed::NoMitre(_) => Err(InsertError::Full),
