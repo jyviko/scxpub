@@ -161557,3 +161557,17 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8759 as built (2026-12-25): a round among chamfers at a corner ends on them
+
+A box with leaning walls, its rim chamfered and its corner edges rounded in one blend. Each corner was set back and filled, and the fill bulged past the chamfers:
+at 25 degrees, chamfers 8, rounds 1, the body came out 31.952110 mm3 larger than with the chamfers alone, Full clean, where the rounds take 4.549298 off.
+
+- **Shape (ruled 12-25, coordinator).** The round ends on the chamfers: the body the same picks give one after the other, chamfers first. The pin takes one kind of blend a call, so it has no answer of its own.
+- **Route.** `corner::bevel_rim`, chosen from the plan before anything is built: the chamfers, and every pick joined to them away from these corners, then the round on what they leave of its edge
+  (`insert::saddle_passes`, no arc or mitre to run on along). Where that would take the round itself first there is no order, and the blend is refused (`MixedOrder`).
+- **The line to PF2442.** One round and two or more chamfers come here. Two or more rounds with a chamfer keep the pin's three-sided patch. The number of rounds decides and no size is read, so a size cannot
+  move a corner from one to the other. With rounds 0.5 and a chamfer 0.3 on a square corner that patch is about 0.0047 mm3 off the body in passes; at large chamfers it is far off, a row of its own.
+- **Kept as they were.** A setback asked at the corner, by style or distance; a round of a law; a corner of both convexities; one chamfer, one round and a sharp edge (refused, `ViaSetback`).
+- **Truth.** The length of each line along the corner edge from the wide face to the nearest of the narrow face and the chamfers, over the section between the ball's cylinder and the walls: a quadrature with no kernel in it.
+- Tests: `round_on_bevel`. sampled: none added. retries: none. slow-downs: two passes in place of one at these corners only.
