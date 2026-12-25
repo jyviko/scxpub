@@ -5421,6 +5421,8 @@ mod slant_shift_tests {
 
     /// The figure holds of points taken on a moved plane and a moved wall, and is reached where the
     /// plane is square to the axis or leans (row PF8537; [`forms_shift`] since row PF8483).
+    /// Moved by the coincidence: a figure is given only where it hardly changes over its own reach,
+    /// and at the steepest lean the ellipse turns on a sixth of the radius.
     #[test]
     fn a_leaning_plane_moves_its_ellipse_by_no_more() {
         let (axis, r) = (Vec3::new(0.0, 0.0, 1.0), 1.0_f64);
@@ -5442,7 +5444,7 @@ mod slant_shift_tests {
                 Curve::Ellipse(e.unwrap())
             };
             let over = Extent1d::new(0.0, TAU).unwrap();
-            for [flat, wall] in [[0.0, 1e-3], [1e-3, 0.0], [2e-4, 1e-3]] {
+            for [flat, wall] in [[0.0, 1e-5], [1e-5, 0.0], [2e-6, 1e-5]] {
                 let far = forms_shift([&plane, &round], &curve, over, [flat, wall]).unwrap();
                 let mut most = 0.0_f64;
                 for (e, d) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
@@ -5455,7 +5457,7 @@ mod slant_shift_tests {
                         };
                         let q = at(r + e * wall, d * flat, u);
                         let near = (-400..=400)
-                            .map(|j| (q - at(r, 0.0, u + f64::from(j) * 5e-5)).length())
+                            .map(|j| (q - at(r, 0.0, u + f64::from(j) * 5e-7)).length())
                             .fold(f64::INFINITY, f64::min);
                         // The samples' own rounding.
                         assert!(
