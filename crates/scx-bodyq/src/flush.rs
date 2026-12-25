@@ -30,7 +30,8 @@
 //!
 //! A pair the closed forms do not reach (NURBS, a slanted pcurve on a round face, an
 //! overlay the certified crossings cannot settle) is answered as [`Unsettled`], never
-//! guessed.
+//! guessed, unless the two faces are proved farther apart than the coincidence
+//! ([`faces_contact`]): boxes that meet say nothing of the faces in them.
 
 use core::f64::consts::{PI, TAU};
 
@@ -43,9 +44,9 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean};
-use scx_surface::{CREASE, Cone, Plane, Surface, plane_bound};
+use scx_surface::{Aim, CREASE, Cone, Plane, Short, Surface, plane_bound};
 
-use crate::contact::faces_within;
+use crate::contact::{ContactError, faces_contact, faces_within};
 use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::coincidence;
 use crate::reads::outward_normal;
@@ -233,7 +234,8 @@ impl core::fmt::Display for FlushDoubt {
 /// the faces overlap).
 ///
 /// The coincidence and the overlay's resolution are the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
-/// unit per pair of atoms the overlays cross, and nothing for a pair the closed forms reject.
+/// unit per pair of atoms the overlays cross, nothing for a pair the closed forms reject, and
+/// [`faces_contact`]'s search for a pair they do not settle.
 ///
 /// # Errors
 ///
@@ -263,7 +265,9 @@ pub fn flush_contact(
         let chart = match one_surface(a, fa, b, fb, within)? {
             Same::No => continue,
             Same::Doubt(why) => {
-                out.unsettled.push(doubt(why));
+                if !apart(a, ia, b, ib, within, budget, stop)? {
+                    out.unsettled.push(doubt(why));
+                }
                 continue;
             }
             Same::Yes(chart) => chart,
@@ -280,10 +284,40 @@ pub fn flush_contact(
                     area,
                 });
             }
-            Err(why) => out.unsettled.push(doubt(why)),
+            Err(why) => {
+                if !apart(a, ia, b, ib, within, budget, stop)? {
+                    out.unsettled.push(doubt(why));
+                }
+            }
         }
     }
     Ok(out)
+}
+
+/// Whether face `ia` of `a` and face `ib` of `b`, within their edges, are proved farther
+/// apart than `within`. A search that ends without that proof answers no.
+fn apart(
+    a: &Brep,
+    ia: FaceId,
+    b: &Brep,
+    ib: FaceId,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let aim = Aim::Decide {
+        allowance: within,
+        width: within,
+    };
+    match faces_contact(a, &[ia], b, &[ib], aim, budget, stop) {
+        Ok(found) => Ok(found.gap.lower() > within),
+        Err(ContactError::Short { reached, why }) => match why {
+            Short::Exhausted(e) => Err(e.into()),
+            Short::Stopped => Err(BodyqError::Cancelled),
+            _ => Ok(reached.gap.lower() > within),
+        },
+        Err(ContactError::Query(e)) => Err(e),
+    }
 }
 
 /// Whether two faces' surfaces are one surface turned over.

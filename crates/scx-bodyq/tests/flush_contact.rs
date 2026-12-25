@@ -396,6 +396,50 @@ fn a_face_on_a_nurbs_surface_is_unsettled() {
     );
 }
 
+/// A wedge's slanted wall held as a NURBS surface, and a box whose upright edge stands before
+/// it, inside the wall's box: apart from it the pair is not flush, though no closed form reads
+/// the surface; with the edge on the wall it stays unsettled.
+#[test]
+fn a_nurbs_face_proved_apart_from_a_face_in_its_box_is_not_flush() {
+    let corners = [(0.0, 0.0), (6.0, 0.0), (0.0, 6.0)].map(|(x, y)| Point2::new(x, y));
+    let outline = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let region = Region::new(outline, Vec::new(), doc().resolution()).unwrap();
+    let wedge = extrude(
+        &region,
+        &at(0.0, 0.0, 0.0),
+        Span::new(mm(0.0), mm(5.0)),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let slant = wedge
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let z = p.frame().z().as_vec();
+                z.x.abs() > 0.5 && z.y.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap();
+    let image = slant.surface().to_nurbs(&slant.uv_box().unwrap()).unwrap();
+    let slant = slant.id();
+    let mut draft = wedge.edit();
+    draft
+        .edit_face(slant, |r| r.surface = Surface::Nurbs(Arc::new(image)))
+        .unwrap();
+    let (wedge, _) = draft.finish(&doc()).unwrap();
+    // the wall is x + y = 6: the box's edge at (c, c) is (2 c - 6) / sqrt(2) before it
+    for (c, apart) in [(3.05, true), (3.0, false)] {
+        let post = boxed([c, c, 1.0], [2.0, 2.0, 3.0]);
+        let f = flush_contact(&wedge, &post, &mut budget(), &Stop::new()).unwrap();
+        assert!(f.flush.is_empty(), "{c}: {f:?}");
+        assert_eq!(f.unsettled.is_empty(), apart, "{c}: {f:?}");
+    }
+}
+
 /// Pin #33702 (`issue_33609_flush_contact_requires_face_overlap`): faces on one plane turned
 /// over each other are flush only over a positive area. On a 10 mm cube's top: boxes 10 and
 /// 100 to the side, one touching along an edge and one at a corner, a box standing in a
