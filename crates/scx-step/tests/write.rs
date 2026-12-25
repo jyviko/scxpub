@@ -1092,8 +1092,10 @@ fn figures_on_sampled_gaps_are_written_and_the_file_says_so() {
 #[test]
 fn figures_whose_sampled_gaps_are_just_past_the_accuracy_are_left_out() {
     let accuracy = 1e-6;
+    // A centroid's error is held against the body's size (row PF8662).
     let reached = |v: &scx_step::write::Validation| {
-        (v.volume_error / v.volume.unwrap()).max(v.area_error / v.area)
+        let scalars = (v.volume_error / v.volume.unwrap()).max(v.area_error / v.area);
+        scalars.max(v.centroid_error / v.size)
     };
     let (mut offset, mut written) = (1e-4, 0);
     let past = loop {
