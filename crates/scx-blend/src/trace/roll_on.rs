@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use super::neighbour::side_across;
-use super::{FOCAL, Run, TraceEnd, Tracer, Valley, curvature_toward, placeholder};
+use super::{AfterExit, FOCAL, Run, TraceEnd, Tracer, Valley, curvature_toward, placeholder};
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -1127,7 +1127,11 @@ fn march_piece(
         ring_rail: ring.then_some(swap),
         planned: None,
         far_edge: [None; 2],
-        free_end: free,
+        after_exit: if free {
+            AfterExit::Marches
+        } else {
+            AfterExit::RollsOn
+        },
         creased: None,
     };
 

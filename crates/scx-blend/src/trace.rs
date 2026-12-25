@@ -4945,6 +4945,23 @@ mod sampled {
     }
 }
 
+/// What carries the other rail on past the exit of a rail measured over the face it rolled off
+/// ([`Tracer::led_off`]): a roll-on past that exit, and the leg ends there, or the same march,
+/// the rail running on over its support as any other does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterExit {
+    /// A roll-on.
+    RollsOn,
+    /// The march: a roll-on piece's to a free end (row `PF953`), whole once both rails have left
+    /// their faces.
+    Marches,
+    /// The edge's own run, a side rolled over all along it ([`crate::tangent_roll`],
+    /// [`neighbour::on_neighbour`]): toward an open end the march, where the rail leaves across
+    /// a sharp edge (the end face's), which none rolls over; a roll-on otherwise
+    /// ([`Tracer::rolls_on_past`]).
+    ByEdge,
+}
+
 struct Tracer<'a> {
     body: &'a Brep,
     edge: LinkEdge<'a>,
@@ -4965,11 +4982,9 @@ struct Tracer<'a> {
     /// The rails that lie on their faces' far edges along their whole length
     /// ([`along_far_edge`]): on their faces at every station.
     far_edge: [Option<FarEdge>; 2],
-    /// Whether the march is a roll-on piece's to a free end (row `PF953`), whole once both
-    /// rails have left their faces: no roll-on past the first exit carries the other rail on,
-    /// so a rail measured over the face it rolled off does not end the leg at its exit
-    /// ([`Tracer::led_off`]) but runs on over its support as any other does.
-    free_end: bool,
+    /// What carries the other rail on past the exit of a rail measured over the face it rolled
+    /// off ([`Tracer::led_off`]).
+    after_exit: AfterExit,
     /// Per support, the axis and length of the seam its face's surface was unrolled
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
@@ -6414,6 +6429,8 @@ fn run<R: Reach>(
     // beyond the smooth far edge of the face it rolls off, whose surface the seed is read on;
     // the ball stays in the material, so its side flips where the two faces' surfaces face
     // the material oppositely
+    // the edge's own faces, which the asked sizes name
+    let own_faces = reading.faces;
     let mut reading = reading;
     let mut sides = sides;
     let mut rolled = [false; 2];
@@ -6845,7 +6862,7 @@ fn run<R: Reach>(
     let held_law = asked.held_law(section);
     if cusp.is_none()
         && curved.is_none()
-        && let Some(held) = asked.held(e.named(), reading.faces).map_err(size_err)?
+        && let Some(held) = asked.held(e.named(), own_faces).map_err(size_err)?
         && if held_law {
             at_held.is_some()
         } else {
@@ -7105,7 +7122,7 @@ fn run<R: Reach>(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         far_edge: [None; 2],
-        free_end: false,
+        after_exit: AfterExit::ByEdge,
         unrolled,
         swapped,
         ruled,
@@ -14602,6 +14619,32 @@ impl<'a> Tracer<'a> {
         self.led_off(j) || self.ring_rail == Some(j)
     }
 
+    /// Whether a roll-on follows the exit of rail `j`, measured over the face it rolled off, at
+    /// the station `st` of a march toward `join` ([`AfterExit`]).
+    fn rolls_on_past(
+        &self,
+        j: usize,
+        st: &Station,
+        join: Option<VertexId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        match self.after_exit {
+            AfterExit::RollsOn => return Ok(true),
+            AfterExit::Marches => return Ok(false),
+            AfterExit::ByEdge if join.is_some() => return Ok(true),
+            AfterExit::ByEdge => {}
+        }
+        let (Some(&face), Some(&foot)) = (self.faces.get(j), st.feet().get(j)) else {
+            return Ok(true);
+        };
+        budget.charge(1)?;
+        match edge_within(self.body, face, foot, self.tol, budget, stop)? {
+            Some(x) => crate::chain::smooth_seam(self.body, x, budget, stop),
+            None => Ok(true),
+        }
+    }
+
     /// The blend a march reads its chords on ([`Tracer::chords_clear`]): the whole supports.
     /// `None` where it reads none: no chord can meet its faces ([`Blend::held_along`]), or this
     /// is a roll-on piece, whose chords its caller reads, which knows the face rolled off.
@@ -14713,8 +14756,8 @@ impl<'a> Tracer<'a> {
 
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces, or until a rail measured over the face it rolled off leaves its face
-    /// ([`Tracer::led_off`]; not toward a free end). The valleys' change-overs it passes are its leg's
-    /// (`Leg::valleys`, row PF5338).
+    /// ([`Tracer::led_off`]) and a roll-on follows ([`AfterExit`]). The valleys' change-overs it
+    /// passes are its leg's (`Leg::valleys`, row PF5338).
     ///
     /// Row PF6877 (t2 1262W, 1268E): where the march comes to the bound of the
     /// shorter reach and what lies past it is proved ([`Tracer::proved`]), the leg so far is kept in
@@ -15525,9 +15568,9 @@ impl<'a> Tracer<'a> {
                 // row PF5212: a rail measured over the face it rolled off (a roll-on piece of a
                 // chamfer held from the edge) has no section past its exit: the leg ends there,
                 // as the pin splits its trace at each tangent crossing and retraces the part
-                // past it (`ProcessRollOver`), but at a free end, which has no such part. So does a
-                // piece round a closed edge (row PF8638)
-                if here.ends_off(j) && !here.free_end {
+                // past it (`ProcessRollOver`), but where no such part follows. So does a piece
+                // round a closed edge (row PF8638)
+                if here.ends_off(j) && here.rolls_on_past(j, &st, join, budget, stop)? {
                     open = [false, false];
                 }
                 leg.spans.push(cut);
@@ -18397,7 +18440,7 @@ mod tests {
                 ring_rail: None,
                 planned: None,
                 far_edge: [None; 2],
-                free_end: false,
+                after_exit: AfterExit::RollsOn,
                 creased: None,
             }
         };
@@ -19841,7 +19884,7 @@ mod tests {
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: AfterExit::RollsOn,
             creased: None,
         }
     }
@@ -21630,7 +21673,7 @@ mod tests {
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: AfterExit::RollsOn,
             creased: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under

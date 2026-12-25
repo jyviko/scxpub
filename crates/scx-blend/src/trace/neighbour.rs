@@ -344,7 +344,7 @@ pub(super) fn on_neighbour(
             ring_rail: None,
             planned: None,
             far_edge: [None; 2],
-            free_end: false,
+            after_exit: tracer.after_exit,
             creased: tracer.creased,
         };
         let reading = Reading {

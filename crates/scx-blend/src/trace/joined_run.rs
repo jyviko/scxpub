@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use super::{NextOn, Run, Tracer, join_link, own_closes, placeholder, valleys_on};
+use super::{AfterExit, NextOn, Run, Tracer, join_link, own_closes, placeholder, valleys_on};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -348,7 +348,7 @@ fn march_joined(
         ring_rail: None,
         planned: None,
         far_edge: [None; 2],
-        free_end: false,
+        after_exit: AfterExit::RollsOn,
         creased: None,
     };
     // each rail's control at the span's end the march leaves from

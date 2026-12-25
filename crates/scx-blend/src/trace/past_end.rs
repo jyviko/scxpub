@@ -30,7 +30,7 @@
 //! [`trace_past`]: super::trace_past
 
 use super::room::EndCut;
-use super::{Run, Tracer, own_closes, placeholder, valleys_on};
+use super::{AfterExit, Run, Tracer, own_closes, placeholder, valleys_on};
 use scx_brep::Brep;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -158,7 +158,7 @@ fn march_past(
         ring_rail: None,
         planned: planned.filter(|_| held),
         far_edge: [None; 2],
-        free_end: false,
+        after_exit: AfterExit::RollsOn,
         creased: None,
     };
     // each rail's control at the span's end the march leaves from
