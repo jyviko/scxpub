@@ -81,8 +81,8 @@ use scx_brep::op::{
 };
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
-    FaceRecord, FinishCause, GeometryCause, LineageError, LoopRecord, Origin, Refusal, TableFull,
-    UseGeom, VertexId, VertexRecord, between_samples, between_sections, undecided,
+    FaceRecord, FinishCause, GeometryCause, LineageError, LoopRecord, Origin, Origins, Refusal,
+    TableFull, UseGeom, VertexId, VertexRecord, between_samples, between_sections, undecided,
 };
 use scx_curve::{
     AngleAxis, Circle, Curve, Curve2, CurveError, EndSupport, Inversion, Line, Line2,
@@ -1457,6 +1457,15 @@ pub enum InsertError {
         /// Its two side faces, `A` and `B`.
         sides: [FaceId; 2],
     },
+    /// Two picks' chamfers meet past the flat of an earlier one, which goes and is made again
+    /// (row `PF8950`), but a third pick is an edge that goes with it. Without that a notch would stay
+    /// open in the floor, so the picks are not built together.
+    FlatPicked {
+        /// The flat.
+        face: FaceId,
+        /// The pick that goes with it.
+        edge: EdgeId,
+    },
     /// The draft does not finish; and the ball's face it fails on, where that is one, with the
     /// pole there if the draft shows it (row `PF7287`, [`crate::DraftFault`]).
     Finish(Box<FinishCause>, Option<Box<DraftFault>>),
@@ -1659,6 +1668,7 @@ impl InsertError {
             }
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
             | Self::FlatCornerNoEdge { .. }
+            | Self::FlatPicked { .. }
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
             | Self::SeamUndecided { .. }
@@ -1731,6 +1741,7 @@ impl InsertError {
             Self::FlatCorner { .. } => "blend_flat_corner",
             Self::CornerFace { .. } => "blend_corner_face",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
+            Self::FlatPicked { .. } => "blend_flat_picked",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
@@ -2148,6 +2159,10 @@ impl fmt::Display for InsertError {
             Self::FlatCornerNoEdge { .. } => write!(
                 f,
                 "the narrow flat whose two asked edges are one corner was deleted, but its two side faces do not meet in one edge (row PF3962)"
+            ),
+            Self::FlatPicked { .. } => write!(
+                f,
+                "a picked edge is one of an earlier chamfer's flat, which the chamfers of two other picks meet past: blend that edge after them (row PF8950)"
             ),
             Self::SeamAcross { cause, .. } => write!(
                 f,
@@ -4723,6 +4738,70 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
     Ok(Blended::new(done, made, corners))
 }
 
+/// Row `PF8950`: chamfers beside the flat of an earlier one that they meet past
+/// ([`crate::flat_corner::earlier`]): the flat goes, its corner is chamfered again as it stood
+/// beside the picks, and the flat keeps its name on the face made in its place.
+///
+/// # Errors
+///
+/// A pick that goes with the flat ([`InsertError::FlatPicked`]), the deletion's refusal, or the
+/// blend's.
+// perf: the flat's deletion ahead of the blend, and one more edge in it, only where such a flat is
+// found (a wrong body on main)
+fn past_flat(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    found: &crate::flat_corner::EarlierFlat,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let gone = |edge: EdgeId| InsertError::FlatPicked {
+        face: found.flat,
+        edge,
+    };
+    if let Some(edge) = found.picked {
+        return Err(gone(edge));
+    }
+    let deleted = scx_local::delete_faces(body, &[found.flat], cx)
+        .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
+    let healed = deleted.body;
+    // every pick is still the edge it was: live, whole, and none joined to it
+    let edges = &deleted.changes.edges;
+    let same = |e: EdgeId| edges.kept(e) == [e] && !edges.merged.iter().any(|m| m.survivor == e);
+    if let Some(&lost) = asks.iter().flat_map(|a| &a.edges).find(|&&e| !same(e)) {
+        return Err(gone(lost));
+    }
+    let Some(corner) = crate::flat_corner::corner_edge(&healed, found.sides) else {
+        return Err(InsertError::FlatCornerNoEdge {
+            face: found.flat,
+            sides: found.sides,
+        });
+    };
+    let mut on = asks.to_vec();
+    on.push(BlendAsk {
+        edges: vec![corner],
+        size: found.size.clone(),
+        section: scx_surface::blend::Section::Chord,
+    });
+    let Blended { done, made, fills } = blend_asked(&healed, &on, opts, cx)?;
+    let (again, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|m| m.ask == asks.len());
+    let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
+    let remade = |f: FaceId| again.iter().any(|m| m.face == f);
+    if changes.faces.created.iter().any(|(f, _)| remade(*f)) {
+        for (f, from) in &mut changes.faces.created {
+            if remade(*f) {
+                *from = Origins::new(vec![Origin::Face(found.flat)]);
+            }
+        }
+        changes.faces.removed.retain(|f| *f != found.flat);
+    }
+    Ok(Blended::new(
+        Done::new(done.body, changes, deleted.report.kind().then(done.report)),
+        made,
+        fills,
+    ))
+}
+
 /// The blend of `asks` with the narrow flat `found` deleted and its corner rounded or
 /// chamfered in its two edges' place ([`crate::flat_corner`], rows `PF3962`, `PF4027`-`PF4029`):
 /// the flat reported gone with its record, a smaller round's pick named.
@@ -4980,6 +5059,14 @@ fn blend_asked(
     // `PF3962`), decided from closed forms before anything is read
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
         return flat_corner(body, asks, opts, &found, cx);
+    }
+    // the flat of an earlier chamfer between two chamfers that meet past it (row `PF8950`)
+    if mitres_free(opts)
+        && let Some(found) =
+            crate::flat_corner::earlier(body, asks, cx.doc.resolution(), &mut cx.budget(), cx.stop)
+                .map_err(InsertError::Plan)?
+    {
+        return past_flat(body, asks, opts, &found, cx);
     }
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
@@ -37202,7 +37289,9 @@ impl scx_brep::Located for InsertError {
             Self::RestUnsettled { face, edge, of, .. } => {
                 [face.loci(), edge.loci(), of.loci()].concat()
             }
-            Self::StripLift { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::StripLift { face, edge } | Self::FlatPicked { face, edge } => {
+                [face.loci(), edge.loci()].concat()
+            }
             Self::BandSample { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
@@ -37295,7 +37384,9 @@ impl InsertError {
             Self::RestUnsettled { face, edge, of, .. } => {
                 [face.loci(), edge.loci(), of.loci()].concat()
             }
-            Self::StripLift { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::StripLift { face, edge } | Self::FlatPicked { face, edge } => {
+                [face.loci(), edge.loci()].concat()
+            }
             Self::AtPole { face, vertex, .. } => [face.loci(), vertex.loci()].concat(),
             Self::BesidePole { face, vertex, .. } => [face.loci(), vertex.loci()].concat(),
             Self::Kept { face, .. }

@@ -166289,3 +166289,24 @@ occurrence (maxwxyz). Research 74, "Materials that are products, and on one occu
   smaller earlier figures, with the search and without, beside one on the net and one at its very end;
   `left_off_tests::an_edge_past_the_end_of_a_net_is_not_held_by_its_use` does so for `left_off`. `covered::tests` asks the outline for curves over
   the net, on a side, past a side, past a corner and beside a side, of nets bowed, turned about and folded.
+## PF8950 as built (2026-12-25): chamfers of the pin's c32 group, first slice
+
+Bodies of the pin's chamfer cures built from plain values and asked of scx first
+(`crates/scx-blend/tests/chamfer_limits.rs`).
+
+- **Right before, now tested.** #37592, #37989, #38057, #38206, #38368, #39358, #36030, #31756's chamfers and #37514's pins.
+  The first five cure the pin's fall back to one pair of offsets for a whole edge; scx holds each foot at every
+  station (PF1992). #38057's volumes differ on purpose: 24.0139 along the faces (integrated apart from the
+  kernel), 25.834 by the pin's touching ball (docs/12 `chamfer-section-chord-setback`).
+- **#35064, #39488.** `taken_whole::mitred` lets chamfers between planes meet three at a corner, and
+  `at_thickness` reads a plate's corner chamfered by exactly its thickness. The far edge
+  counts only inward of the pick and along the rail's own run. Both go to the route that cuts each
+  chamfer alone and intersects (`Taken::AtLimit`), as the pin's `at_limit_apart` does. Past the limit they are refused.
+  The faces' own limits (PF8426) decide first: a small plate's top passed is refused, one closed goes at its bound.
+- **#38369.** Two chamfers beside the flat of an earlier one left a notch in the floor, unsaid: 2/3 mm^3 on the
+  stepped block. `flat_corner::earlier` ports the pin's `fill_past_flat::plan`; instead of joining the pin's tetrahedron on,
+  the flat goes and its corner is chamfered again beside the picks (one mitre, one code path), its name kept.
+  So picks larger than the earlier chamfer, which the pin's piece does not fit, close as well (main refused them).
+  A third pick on the flat's top edge or its edge on the side would go with it, and without the cure the notch stays
+  open (0.666667 mm^3, probed): refused, `InsertError::FlatPicked`. On its floor or wall edge: as before (refused on the stepped block).
+- No sampled site, no retry. Costs one deletion and one more edge where such a flat is found.
