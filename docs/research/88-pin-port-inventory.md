@@ -165170,3 +165170,29 @@ the pair was refused in both modes.
 - Control: the body at `y = 17.000001` with the hole's wall moved `1.2e-3` and the loose record on its
   edges, ends and uses. The wall then meets the round along two curves that cross the rim at
   `x = +-0.092`, and the check still finds them on both faces of the round.
+
+## PF8400 as built (2026-12-25): a post a hair off a plate stays apart in either order, however loose its rim
+
+- **What was wrong.** A 10 x 10 x 3 post 8e-5 over a plate, its vertices or edges recorded to 1e-4: the plate first was united with it, the
+  gap filled and 8.0e-3 stated; the post first was refused `NonManifold`. Stage 2 took the post's bottom rim for lying on the plate, by the
+  records, and cut the plate along it. Stage 4 read the two planes apart, by the faces' own accuracies. The two sheets inside the cut were
+  then one place to neither, and which was kept went by the order of the operands.
+- **The rule** (`scx-boolean` `clear.rs`, `Clear`). Where either face of a pair has a vertex or an edge recorded past the face's own accuracy,
+  a face is clear of a plane face if all of it, and all of every face at its rim, is proved farther from that plane than the faces' own
+  accuracies reach, on one side of it, and one of those faces is wholly within the records' reach. No vertex or edge of the one then touches one of the other, and stage 4 reads the pair at the
+  faces' own accuracies. Both faces are enclosed along the plane's normal over what they cover in uv,
+  every rounding counted: a net past its knots as it goes on there, and the plane's own face too, so a frame that starts far off proves nothing. A pair not proved is read as before.
+- **Why a face within the records' reach.** Without that condition a turned block's corner beside a loose corner (#24029, PF1770, PF7494) no longer merged: six tests
+  of `pf48_49`, `reach_cap` and `loose_corner_side` failed. Such a block stands at an angle and has no face that close.
+- **Either order.** The rule asks both faces of the pair and holds if either is clear, so it cannot tell which operand came first.
+- **What a user sees.** A gap past the resolution (1e-5) is kept: the union is two bodies, with nothing removed and no warning, the same as for
+  exact records. A gap within it is closed as before.
+- **Changed.** PF7597's expectation in `removed_features` (one body, 8.0e-3 stated) is now two bodies and nothing removed.
+- **The pin** draws in the records of both operands before the Boolean (`distinct_parallel_planes`, `tighten_for_clearance`); it answers two
+  bodies in both orders on all 80 unions tried (box and round post, gaps 1.2e-5 to 1.2e-4) and 64 of 64 turned or tilted.
+- **Not covered.** A post sunk into the plate by less than its records: its sides do pass through the plate's top, so the pair is read as before.
+  The union is right, but for the NURBS twins with only their vertices loose: those give two overlapping lumps and say nothing, as they did
+  before. The common part is refused `ThinnerThanResolution`, and the plate less the post keeps no pocket and states 8.0e-3.
+  A plug a hair off the wall of its hole, its rims loose, is refused `NonManifold`: the rule needs a plane.
+- Tests: `clear` (2: a net's heights past its knots, a plane whose frame starts 2^35 off), `loose_rims_apart` (7), `removed_features::a_gap_past_the_resolution_is_not_closed_at_a_corners_own_record`. sampled: none. retries: none.
+  slow-downs: for a pair with such a record and a plane face, one enclosure of each face round the other. pin-shape: none.

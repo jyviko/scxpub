@@ -2662,7 +2662,8 @@ pub(crate) fn coincident_corners(
         if !matches!(
             kinds,
             (Surface::Plane(_), Surface::Plane(_)) | (Surface::Cone(_), Surface::Cone(_))
-        ) {
+        ) || touched.clear().faces(fa, fb)
+        {
             continue;
         }
         let (Some(ua), Some(ub)) = (face_a.uv_box(), face_b.uv_box()) else {

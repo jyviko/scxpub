@@ -8486,7 +8486,10 @@ fn pairs<'o>(
         let [pa_acc, pb_acc] = {
             let pair =
                 crate::contact::pair_accuracy(ops, [(face_a, pa), (face_b, pb)], budget, stop)?;
-            if crate::planes::parted(ops, [face_a, face_b], [&ua, &ub], pair)? {
+            // PF8400: so are two of which one is proved clear of the other.
+            if touched.clear().faces(fa, fb)
+                || crate::planes::parted(ops, [face_a, face_b], [&ua, &ub], pair)?
+            {
                 [face_a.accuracy(), face_b.accuracy()]
             } else {
                 pair

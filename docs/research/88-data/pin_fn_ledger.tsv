@@ -44261,7 +44261,7 @@ solidcore::boolean::merge::p1::temporary_shift_of_box	solidcore-kernel	boolean/m
 solidcore::boolean::merge::p3::DependencyMerge::fresh_copy	solidcore-kernel	boolean/merge/p3.rs	121	8	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::boolean::merge::p3::DependencyMerge::unstarted_copy	solidcore-kernel	boolean/merge/p3.rs	290	8	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::boolean::merge::p4::touches_tangentially	solidcore-kernel	boolean/merge/p4.rs	2471	114	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::boolean::operand_tolerances::distinct_parallel_planes	solidcore-kernel	boolean/operand_tolerances.rs	174	44	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore::boolean::operand_tolerances::distinct_parallel_planes	solidcore-kernel	boolean/operand_tolerances.rs	174	44	boolean	replaced	scx_boolean::clear::Clear (operands not retoleranced)	MEASURED	PI-ledger	PF8400: a face proved clear of a plane face, with the faces round it, makes no contact by its rim's records; no operand is retoleranced | was: new at pin 0711cd35e3 (repin-c28)
 solidcore::boolean::operand_tolerances::has_sub_default_finer	solidcore-kernel	boolean/operand_tolerances.rs	448	14	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::boolean::operand_tolerances::tighten_coarse_to_sub_default_finer	solidcore-kernel	boolean/operand_tolerances.rs	475	21	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::boolean::topology_intersector::curved_strip::run_junction	solidcore-kernel	boolean/topology_intersector/curved_strip.rs	371	18	boolean	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)

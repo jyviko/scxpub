@@ -52,6 +52,7 @@ mod boolean;
 mod build;
 mod cells;
 mod classify;
+mod clear;
 mod contact;
 mod coplanar_circles;
 mod corner_crossing;

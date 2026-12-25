@@ -751,11 +751,13 @@ fn a_strip_saved_before_debts_were_stays_unproved() {
     }
 }
 
-/// PF7597: a post stands 8e-5 over a plate, its corners recorded to 1e-4, so the two are one place
-/// at that and united. The gap closed is 100 mm² by 8e-5, eight times what the resolution allows for.
-/// Plate first: with the post first the union is refused (`NonManifold`), row PF8400.
+/// PF8400: a post stands 8e-5 over a plate, its corners recorded to 1e-4. The record is an
+/// allowance for the corners, not a contact: the two planes are 8e-5 apart, eight times the
+/// resolution, so the union is the two bodies as they are, in either order, and nothing is closed or
+/// recorded. Until PF8400 the plate first was united with the post, the gap closed and 8.0e-3
+/// (100 mm² by 8e-5) stated for it (PF7597), and the post first was refused `NonManifold`.
 #[test]
-fn a_gap_closed_at_a_corners_own_record_is_bounded_at_its_height() {
+fn a_gap_past_the_resolution_is_not_closed_at_a_corners_own_record() {
     use scx_num::cert::Recorded;
     use scx_num::units::Accuracy;
     let doc = Document::default();
@@ -770,13 +772,12 @@ fn a_gap_closed_at_a_corners_own_record_is_bounded_at_its_height() {
             }));
         }
         let post = post.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        covers(
-            &run(&plate, &post, BooleanOp::Union),
-            Removal::Closed,
-            100.0 * g * (1.0 - 1e-9),
-            1.01 * held / g,
-            &format!("gap {g} held to {held}"),
-        );
+        for (a, b) in [(&plate, &post), (&post, &plate)] {
+            let done = run(a, b, BooleanOp::Union);
+            assert_eq!(done.body.lumps().count(), 2, "gap {g} held to {held}");
+            assert_eq!(done.body.removed(), [], "gap {g} held to {held}");
+            assert!((volume(&done.body) - 5100.0).abs() < 1e-7);
+        }
     }
 }
 
