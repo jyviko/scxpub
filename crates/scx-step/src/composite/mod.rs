@@ -202,8 +202,9 @@ pub struct Material {
     pub definition: u64,
     /// The `PRODUCT`'s id.
     pub id: String,
-    /// The name it states as a property of its own, else the `PRODUCT`'s name, or its id where
-    /// that is blank.
+    /// The `PRODUCT`'s name, or its id where that is blank. Where both are, or where this is a ply
+    /// that is its own material (made from nothing, and nothing from it), the name it states as a
+    /// property, if any.
     pub name: String,
     /// The file gives a name here of more than 4,096 bytes
     /// ([`Stated::name_too_long`](crate::material::Stated::name_too_long)): `name` is then the
