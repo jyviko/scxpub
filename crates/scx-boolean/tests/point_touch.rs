@@ -15,8 +15,8 @@
 //! the union as two solids sharing one vertex: the rim cut there and an isolated vertex inside
 //! the top (9 faces, 16 edges, 11 vertices, check clean), as for a touch inside two faces
 //! (BO25). scx now builds the same: the rim cut at the point and a lone vertex (a point loop on
-//! a collapsed edge) in the top, Full clean. An exact contact removes nothing, so there is no
-//! warning. The other operations keep one side (the block, the cylinder, nothing), as the pin.
+//! a collapsed edge) in the top, Full clean. An exact contact removes nothing: the one warning
+//! says where the two touch (`Pinched`, PF8581). The other operations keep one side (the block, the cylinder, nothing), as the pin.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -102,14 +102,19 @@ fn volume(b: &Brep) -> f64 {
 /// cannot tell apart (`dipped`: every dip these tests make, from `1.6e-11` under, is past the
 /// made bodies' own accuracies, rounding at the block's size, about `1e-14`) is a lens thinner
 /// than the resolution, gone: the result names it (`FeatureRemoved`) and records one removal.
-/// A rim exactly on or over the top removes nothing and warns of nothing.
+/// A rim exactly on or over the top removes nothing. Either way two solids left meeting at the
+/// touch alone say so once (`Pinched`, PF8581); two that meet along an edge, or one, do not.
 fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
+    let list = &done.report.warnings;
+    let touch = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
+    let solids = done.body.regions().filter(|g| g.is_solid()).count();
+    assert_eq!(
+        list.iter().filter(touch).count(),
+        usize::from(solids == 2 && done.body.edges().all(|e| e.fins().len() <= 2)),
+        "{tag}: {list:?}"
+    );
     if dipped {
-        assert!(
-            crate::x::removed_named(done) > 0,
-            "{tag}: {:?}",
-            done.report.warnings
-        );
+        assert!(crate::x::removed_named(done) > 0, "{tag}: {list:?}");
         assert_eq!(
             done.body.removed().len(),
             1,
@@ -118,9 +123,8 @@ fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
         );
     } else {
         assert!(
-            done.report.warnings.iter().all(|w| not_joined(w).is_some()),
-            "{tag}: {:?}",
-            done.report.warnings
+            list.iter().all(|w| touch(&w) || not_joined(w).is_some()),
+            "{tag}: {list:?}"
         );
         assert!(done.body.removed().is_empty(), "{tag}");
     }
@@ -498,7 +502,7 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
             .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             let b = &done.body;
             assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
-            assert!(done.report.warnings.is_empty(), "{tag}");
+            crate::x::touch_named_alone(&done, &tag);
             assert!(b.removed().is_empty(), "{tag}");
             assert_eq!(
                 [b.faces().len(), b.edges().len(), b.vertices().count()],
@@ -975,7 +979,7 @@ fn a_cylinder_whose_cap_rim_touches_a_boxs_top_edge_unites_at_one_vertex() {
                 (v - want).abs() <= 1e-12 * want,
                 "{tag}: {v} against {want}"
             );
-            assert!(done.report.warnings.is_empty(), "{tag}");
+            crate::x::touch_named_alone(&done, &tag);
             let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full)
                 .unwrap();
             assert!(r.undecided.is_empty(), "{tag}: {r:?}");
@@ -1241,10 +1245,12 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
             if d > 0.0 {
                 assert!(crate::x::removed_named(&done) > 0, "{tag}");
                 assert!(
-                    done.report.warnings.iter().all(|w| w.kind
-                        == WarningKind::FeatureRemoved {
+                    done.report.warnings.iter().all(|w| matches!(
+                        w.kind,
+                        WarningKind::FeatureRemoved {
                             how: scx_brep::op::Removal::Collapsed
-                        }),
+                        } | WarningKind::Pinched { .. }
+                    )),
                     "{tag}: {:?}",
                     done.report.warnings
                 );
@@ -1258,7 +1264,7 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
                 let lens = 2.5 * 2.5 * fmath::acos(h / 2.5) - h * (2.5 * 2.5 - h * h).sqrt();
                 assert!(b.removed()[0].area >= lens, "{tag}: {:?}", b.removed());
             } else {
-                assert!(done.report.warnings.is_empty(), "{tag}");
+                crate::x::touch_named_alone(&done, &tag);
                 assert!(b.removed().is_empty(), "{tag}");
             }
         }

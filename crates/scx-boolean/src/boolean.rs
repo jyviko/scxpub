@@ -416,7 +416,7 @@ pub(crate) fn run(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    staged(a, b, rule, facts, cx).map(|(done, _)| done)
+    staged(a, b, rule, facts, cx).map(|(done, _)| done.say_pinched(&[a, b]))
 }
 
 /// [`run`] with what stages 1 to 4 found, for a caller that reads the meet as well as the

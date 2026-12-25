@@ -72,6 +72,8 @@ pub struct Merged<'a> {
 /// What the merge holds beside its last stages.
 #[derive(Debug)]
 struct Fold<'a> {
+    /// The operands as the caller gave them, for what the result alone has (row PF8581).
+    operands: Vec<&'a Brep>,
     /// The walls body of the operands before the last (operand 0 itself for two).
     left: Held<'a>,
     /// The last operand (an empty body for one operand).
@@ -288,6 +290,7 @@ pub(crate) fn merge_for<'a>(
         wires,
         meet: met,
         fold: Fold {
+            operands: operands.to_vec(),
             left,
             tool,
             cells,
@@ -458,8 +461,14 @@ impl Fold<'_> {
     ) -> Result<Selected, BooleanError> {
         // stage 2's decisions, noted at body level where the selection refuses (row PF3627)
         let taken: Vec<_> = self.sampled.iter().chain(&meet.sampled).cloned().collect();
-        self.selected(meet, rule, cells, prove, across, cx)
-            .map_err(|e| note_taken(cx, &taken, e))
+        let (mut done, regions, proof) = self
+            .selected(meet, rule, cells, prove, across, cx)
+            .map_err(|e| note_taken(cx, &taken, e))?;
+        // The cells keep every wall between them, so nothing there is read as a touch.
+        if !cells {
+            done = done.say_pinched(&self.operands);
+        }
+        Ok((done, regions, proof))
     }
 
     /// [`Fold::built`] before a refusal's notes.
