@@ -150942,7 +150942,7 @@ both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6,
   which one ball touching all three faces there reaches the shared face's border. A concave edge's round and a convex one's stand on opposite sides of that face:
   equal radii there are two balls. Such a pair names none now. The leaning step (-30 degrees, the plate 0.71 deep, caps 0.5) with the concave edge at 0.6 to 1.0 was told 0.5145,
   refused at that size with the caps as asked; it built only with the caps scaled down too. solidcore's function reads such a pair as well (read, not run).
-- **hell.sc's F21** (three edges at 6.1 along the D59 chamfer, Sample) builds: 57 faces, 21.0315642 removed against the integral's 21.0315712. E136 alone is refused still, and
+- **A saved part's rim** (three edges at 6.1 along the D59 chamfer, Sample) builds: 57 faces, 21.0315642 removed against the integral's 21.0315712. E136 alone is refused still, and
   the text says that its round ends at a blended face it cannot be cut by yet, where it named "operand 1" of an internal call.
 - Tests: `rail_leaves_both_ends` (a plate's rim beside a rounded hole, its front link on the hole's round but for 0.3 at each end, against an integral);
   `trace` `a_station_refused_past_a_middle_that_starts_is_not_started_elsewhere`; the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
