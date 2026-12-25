@@ -468,6 +468,9 @@ pub(crate) struct FaceFace {
     /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
     /// each and records it as removed.
     pub(crate) dips: Vec<DipLens>,
+    /// The points taken out with a seam inside a held touch (PF8231, [`crate::seam_strip`]): no
+    /// contact of the touch kept, and the ends of its mouth's closing arcs where it is opened.
+    pub(crate) left_over: Vec<Point>,
     /// The deepest points of plane-torus pairs overlapping under the resolution whose touch
     /// the plane face's extent clipped out while its lens still reaches into the face
     /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
@@ -8618,6 +8621,7 @@ fn pairs<'o>(
         if let Some(SharedCrescent::Along(line)) = crescent {
             out.crescents.insert([fa, fb], (line, reach));
         }
+        let over = touched.over_seams(ops, [face_a, face_b], reach);
         // The decision site CoincideBudget (PF4645): two nets certified one surface within the
         // pin's budget of exact work under Sample; its mark is recorded on what the pair builds.
         let mut closed = ops
@@ -8629,7 +8633,7 @@ fn pairs<'o>(
                 pb_acc,
                 touched.rims(ops, Side::A, face_a, face_b),
                 lens,
-                touched.over_seams(ops, [face_a, face_b], reach).beyond(),
+                over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
@@ -8668,6 +8672,7 @@ fn pairs<'o>(
                 found.links.as_ref(),
                 [face_a, face_b],
                 [&ua, &ub],
+                &over,
                 reach,
                 closed,
                 budget,

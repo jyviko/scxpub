@@ -159561,8 +159561,6 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
   `a_narrow_chord_is_met_though_the_line_is_read_at_the_sweep_s_end`, `a_step_across_a_touch_line_leaves_both_crossings`,
   `a_leaning_rim_is_one_only_where_nothing_else_meets_the_strip`, `a_leaning_rim_covers_no_window_in_either_face`, `a_round_rim_is_one_over_a_seam_in_the_strip`,
   `the_touch_line_stands_to_either_side_of_a_wide_hole`, `a_leaning_side_is_come_into_in_one_edge_or_in_many`, `a_face_only_ends_where_its_rims_are_left`, `a_point_in_a_hole_is_clear_only_for_a_strip_inside_it`, `a_doubtful_foot_is_on_a_straight_edge_only_where_it_is_so_all_the_same`.
-- Not cured: a union's mouth (`crate::mouth`) opened where the plane's seam lies inside it. It opens on the one face that holds the line, and the piece past the seam gets none:
-  a cylinder and a block touching from outside, the side parted 0.001 beside the line, is `Defect(Build)` (PF8231). The pin builds it, 13 faces and 23 edges.
 - Not proved: for a net, `swept::farthest` finds the dip of a tangent run past the other surface from samples. Where it misses one the tangent ruling stands though the faces hold less of it
   than of the crossing. So an `Empty` of a net's pair that rests on that extremum is a sampled answer, not a certified one (PF8379).
 - sampled: none new. retries: none.
@@ -166633,3 +166631,23 @@ one, with the side face's cut back beside it.
 - Tests: `arc_upright_turn::a_torus_deeper_by_less_than_the_zone_still_runs_on`,
   `curved_setback::two_rounds_beside_a_flat_that_hardly_leans_end_apart`.
 - sampled: none new. retries: none. slow-downs: none; a thin cut no longer solves the turn twice.
+
+
+## PF8231 as built (2026-12-24): a touch beside a seam of the plane's side
+
+- A cylinder and a block touching from outside, the block's side parted by a seam within the coincidence of the cylinder (0.001 mm from the line on a radius of 1), was `Defect(Build)`
+  united, in both orders. The seam lies on the wall beside the line and was read as a second contact, so the walls joined along the strip between the two, the line was no sole
+  link (`mouth::sole_links`), and the mouth was opened on the one piece that holds the line, stopping at the seam. The pin builds it: 13 faces, 23 edges, volume 2700 + 8 pi.
+- First pass: `seam_strip::touch_strip` already drops a cylinder's own seam inside a held touch (PF3445, PF3885). It now takes an edge that only parts a face's surface too
+  (`parting`, by `mouth::split_of`), on the plane as on the cylinder, and `on_ruling` reads a cylinder on a plane. The touch keeps its one line, as with the seam anywhere else.
+  The points where the dropped seam passed the cylinder's rims go with it (`left_over`), so that the two solids share the line alone: 23 edges, not 27.
+- Where the line is no sole link (the cylinder standing on a foot of the block) the mouth is opened on both pieces: `mouth::open_past_seam` finds, for a pair that answers empty, the
+  touch on a face past a seam (`over_seam.rs`, PF8112) and opens this pair as that one is.
+- A block less a cone or a cylinder that touches its parted side from inside: the opening ran from one flank to the seam only and now runs to the other flank (31 edges, not 29).
+- Tests: `beside_ruling.rs`, seams on both sides of the line, inside the mouth and out of it, three depths, both orders, both modes, the cylinder's seam on the line and off it.
+- Open: a hole of radius 0.02 or 0.5 on the line and a seam 0.001 beside it. The hole parts the touch in two runs, `touch_strip` does not drop the seam there, and the union is
+  refused `NonManifold`, or (radius 0.02, the cylinder's own seam on the line) built with an edge whose radial order is undecided: both as on main
+  (`a_hole_and_a_seam_beside_the_line_build_no_wrong_body`). The side whole or parted elsewhere gives two solids.
+- Open: a side that ends in a corner beside its touch line (PF8417); main refuses it too. The block less the cylinder, nothing cut, comes back without the seam
+  (9 faces, 19 edges; the pin 10 and 20).
+- sampled: none new. retries: none.

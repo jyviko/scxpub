@@ -12,6 +12,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -136,11 +137,250 @@ fn a_seam_beside_a_generator_cuts_no_sliver() {
             assert_eq!(none.body.faces().count(), 0, "{tag}");
             let less = boolean(&tool, &body, BooleanOp::Subtract, &mut cx)
                 .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
-            let edges = if inward { 29 } else { 19 };
+            // Inward the wall is open along the line from one flank to the other. A seam clear of
+            // it leaves 28 edges; this one is in two pieces, and its ends part the two arcs that
+            // close the opening. Outward nothing is cut, and the seam is taken out (20 with it).
+            let edges = if inward { 31 } else { 19 };
             assert_eq!(less.body.edges().count(), edges, "{tag}: a sliver");
             let left = if inward { 2700.0 - whole } else { 2700.0 };
             let got = volume_of(&tool, &body, BooleanOp::Subtract, &tag);
             assert!((got - left).abs() <= 1e-4, "{tag}: {got} not {left}");
+        }
+    }
+}
+
+/// `a` united with `b` under `proofs`: its faces, edges, solids and volume, the contract held (solids may share a
+/// line) and nothing found by the Full check.
+fn united(a: &Brep, b: &Brep, proofs: Proofs, tag: &str) -> ([usize; 3], f64) {
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, BooleanOp::Union, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    scx_check::contract(&done.body, &mut cx, Contacts::Radial)
+        .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+    let full = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(full.list.is_empty(), "{tag}: {:?}", full.list);
+    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let volume = scx_mass::volume(&done.body, acc, &mut Scratch::new(), &mut budget, &stop)
+        .unwrap()
+        .value;
+    let solids = done.body.regions().filter(|r| r.is_solid()).count();
+    let counts = [done.body.faces().count(), done.body.edges().count(), solids];
+    (counts, volume)
+}
+
+/// `body` with every face parted at `y = at`.
+fn parted(body: &Brep, at: f64) -> Brep {
+    let doc = Document::default();
+    let by = Frame::new(Point3::new(0.0, at, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let by = scx_surface::Surface::Plane(scx_surface::Plane::new(by));
+    let (settings, mut scratch) = (Settings::new(), Scratch::new());
+    let stop = scx_num::budget::Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    scx_boolean::split_faces(body, &faces, &[scx_boolean::Tool::Surface(&by)], &mut cx)
+        .unwrap()
+        .body
+}
+
+/// A cylinder of radius 1 beside a block's side `x = 1 - inside`, the side parted by a seam near
+/// the line they touch at (PF8231). The two share that line alone, wherever the seam stands: two
+/// solids, the parted block's 10 faces and the cylinder's 3. The cylinder's own seam stands on the
+/// line, or a quarter turn off it: 20 edges and 3 either way.
+#[test]
+fn a_cylinder_touches_a_parted_side_as_it_does_a_whole_one() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    for (x, own_seam) in [(Vec3::X, true), (Vec3::Y, false)] {
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let rod = cylinder(&up, mm(1.0), mm(8.0), &doc).unwrap().body;
+        for inside in [0.0, 2e-6, 5e-6] {
+            let o = Point3::new(1.0 - inside, -7.0, -6.0);
+            let size = [mm(9.0), mm(15.0), mm(20.0)];
+            let tool = block(&Frame::new(o, Vec3::Z, Vec3::X).unwrap(), size, &doc)
+                .unwrap()
+                .body;
+            for seam in [5.0, 0.003, 0.001, -0.001, -0.003, 0.02] {
+                let tool = parted(&tool, seam);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for (a, b, order) in [(&tool, &rod, "block first"), (&rod, &tool, "rod first")]
+                    {
+                        let tag = format!(
+                            "own seam {own_seam} in {inside:e} seam {seam} {proofs:?} {order}"
+                        );
+                        let (counts, volume) = united(a, b, proofs, &tag);
+                        assert_eq!(counts, [13, 23, 2], "{tag}");
+                        let want = 2700.0 + 8.0 * PI;
+                        assert!((volume - want).abs() < 1e-6, "{tag}: {volume} not {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same, the block standing on a foot that carries the cylinder too: the line is no sole link,
+/// the crevice either side of it is closed, and it is closed past the seam as it is on a whole
+/// side.
+#[test]
+fn a_crevice_beside_a_parted_side_is_closed_past_the_seam() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let made = |o: Point3, size: [f64; 3]| {
+        block(
+            &Frame::new(o, Vec3::Z, Vec3::X).unwrap(),
+            size.map(mm),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let join = |a: &Brep, b: &Brep| {
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let stop = scx_num::budget::Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(a, b, BooleanOp::Union, &mut cx).unwrap().body
+    };
+    for (x, own_seam) in [(Vec3::X, true), (Vec3::Y, false)] {
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let rod = cylinder(&up, mm(1.0), mm(8.0), &doc).unwrap().body;
+        for inside in [0.0, 2e-6, 5e-6] {
+            let side = 1.0 - inside;
+            let foot = made(Point3::new(-3.0, -7.0, -6.0), [15.0, 15.0, 6.0]);
+            let wall = made(Point3::new(side, -7.0, -6.0), [9.0, 15.0, 20.0]);
+            let whole = join(&foot, &wall);
+            let base = 15.0 * 15.0 * 6.0 + 9.0 * 15.0 * 14.0;
+            let mut of_whole = None;
+            for seam in [None, Some(5.0), Some(0.003), Some(0.001), Some(-0.001)] {
+                let tool = seam.map_or_else(|| whole.clone(), |y| parted(&whole, y));
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for (a, b, order) in [(&tool, &rod, "block first"), (&rod, &tool, "rod first")]
+                    {
+                        let tag = format!(
+                            "foot, own seam {own_seam} in {inside:e} seam {seam:?} {proofs:?} {order}"
+                        );
+                        let (counts, volume) = united(a, b, proofs, &tag);
+                        assert_eq!(counts[2], 1, "{tag}");
+                        let want = *of_whole.get_or_insert(volume);
+                        assert!((volume - want).abs() < 1e-6, "{tag}: {volume} not {want}");
+                    }
+                }
+            }
+            let want = of_whole.unwrap();
+            assert!((want - base - 8.0 * PI).abs() < 1e-5, "{inside:e}: {want}");
+        }
+    }
+}
+
+/// The touch interrupted: a round hole in the block's side, on the line (PF8112). The closed body and
+/// its volume, whether the side is parted or not.
+///
+/// Radius 0.02: the line stands to either side of the hole, two solids. (A seam beside the line there
+/// is [`a_hole_and_a_seam_beside_the_line_build_no_wrong_body`].) Radius 0.0005, the rim all within
+/// the coincidence of the cylinder: a side a hair inside the wall is cut on its flanks. (With the
+/// side on the wall exactly, no flank to cut, the order of the faces round the line is undecided, as
+/// it was.)
+#[test]
+fn a_cylinder_touches_a_side_past_a_hole_on_the_line() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let deep = 0.5;
+    let seams = [None, Some(5.0), Some(0.001), Some(-0.001)];
+    for (r, depths, seams) in [
+        (0.02, &[0.0, 2e-6, 5e-6][..], &seams[..2]),
+        (5e-4, &[2e-6, 5e-6][..], &seams[..]),
+    ] {
+        for (x, own_seam) in [(Vec3::X, true), (Vec3::Y, false)] {
+            let up = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+            let rod = cylinder(&up, mm(1.0), mm(8.0), &doc).unwrap().body;
+            for &inside in depths {
+                let side = 1.0 - inside;
+                let at = Frame::new(Point3::new(side, -7.0, -6.0), Vec3::Z, Vec3::X).unwrap();
+                let whole = block(&at, [mm(9.0), mm(15.0), mm(20.0)], &doc)
+                    .unwrap()
+                    .body;
+                let into = Point3::new(side - 0.5, 0.0, 4.0);
+                let into = Frame::new(into, Vec3::X, Vec3::Y).unwrap();
+                let drill = cylinder(&into, mm(r), mm(0.5 + deep), &doc).unwrap().body;
+                let (settings, mut scratch) = (Settings::new(), Scratch::new());
+                let stop = scx_num::budget::Stop::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let whole = boolean(&whole, &drill, BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body;
+                for &seam in seams {
+                    let tool = seam.map_or_else(|| whole.clone(), |y| parted(&whole, y));
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        for (a, b, order) in
+                            [(&tool, &rod, "block first"), (&rod, &tool, "rod first")]
+                        {
+                            let tag = format!(
+                                "hole {r}, own seam {own_seam} in {inside:e} seam {seam:?} \
+                                 {proofs:?} {order}"
+                            );
+                            let (counts, volume) = united(a, b, proofs, &tag);
+                            if r > 0.01 {
+                                assert_eq!(counts[2], 2, "{tag}: {counts:?}");
+                            }
+                            let want = 2700.0 + PI * (8.0 - r * r * deep);
+                            assert!((volume - want).abs() < 1e-6, "{tag}: {volume} not {want}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A hole wider than the coincidence on the line, and a seam beside the line within it: refused, as
+/// before, or a body of the right volume in which the Full check finds nothing. (Read as crossings on
+/// one piece and as the touch on the other, it was built with vertices within the coincidence of each
+/// other.)
+#[test]
+fn a_hole_and_a_seam_beside_the_line_build_no_wrong_body() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let (settings, mut scratch) = (Settings::new(), Scratch::new());
+    let stop = scx_num::budget::Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for (r, x, inside) in [
+        (0.02, Vec3::X, 2e-6),
+        (0.02, Vec3::Y, 5e-6),
+        (0.5, Vec3::X, 5e-6),
+        (0.5, Vec3::Y, 2e-6),
+    ] {
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let rod = cylinder(&up, mm(1.0), mm(8.0), &doc).unwrap().body;
+        let at = Frame::new(Point3::new(1.0 - inside, -7.0, -6.0), Vec3::Z, Vec3::X).unwrap();
+        let whole = block(&at, [mm(9.0), mm(15.0), mm(20.0)], &doc)
+            .unwrap()
+            .body;
+        let into = Frame::new(Point3::new(0.5 - inside, 0.0, 4.0), Vec3::X, Vec3::Y).unwrap();
+        let drill = cylinder(&into, mm(r), mm(1.0), &doc).unwrap().body;
+        let whole = boolean(&whole, &drill, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        for seam in [0.001, -0.001] {
+            let tool = parted(&whole, seam);
+            for (a, b) in [(&tool, &rod), (&rod, &tool)] {
+                let Ok(done) = boolean(a, b, BooleanOp::Union, &mut cx) else {
+                    continue;
+                };
+                let tag = format!("hole {r} in {inside:e} seam {seam}");
+                let full = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(full.list.is_empty(), "{tag}: {:?}", full.list);
+                let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+                let mut budget = scx_num::budget::Budget::unlimited();
+                let volume =
+                    scx_mass::volume(&done.body, acc, &mut Scratch::new(), &mut budget, &stop)
+                        .unwrap()
+                        .value;
+                let want = 2700.0 + PI * (8.0 - r * r * 0.5);
+                assert!((volume - want).abs() < 1e-6, "{tag}: {volume} not {want}");
+            }
         }
     }
 }

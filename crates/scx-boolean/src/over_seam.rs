@@ -837,6 +837,16 @@ impl<'a> OverSeams<'a> {
         ]))
     }
 
+    /// The faces `side`'s goes on into, each with its extent.
+    pub(crate) fn mates(&self, side: Side) -> impl Iterator<Item = (FaceId, Extent2d)> + '_ {
+        let held = self.0.as_ref().map(|[a, b]| match side {
+            Side::A => a,
+            Side::B => b,
+        });
+        held.into_iter()
+            .flat_map(|h| h.mates.iter().map(|&(id, _, uv)| (id, uv)))
+    }
+
     /// As the closed form takes them.
     pub(crate) fn beyond(&self) -> Beyond<'_> {
         self.0
