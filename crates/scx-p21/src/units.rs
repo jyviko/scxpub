@@ -271,6 +271,15 @@ fn si_prefix(p: Option<&Param>) -> Option<f64> {
     }
 }
 
+/// The factor of an SI prefix (`$`: 1) where it is stated: `None` for one STEP does not define.
+#[must_use]
+pub fn stated_prefix(p: Option<&Param>) -> Option<f64> {
+    match p {
+        None | Some(Param::Unset) => Some(1.0),
+        Some(p) => prefix_factor(p),
+    }
+}
+
 /// What the base unit of an `SI_UNIT` measures, and its size in this reader's units; `None` for a
 /// base it does not know (a steradian, a gram, ...).
 fn si_base(si: &[Param]) -> Option<(UnitKind, f64)> {

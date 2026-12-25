@@ -166148,3 +166148,19 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
   | `scx-surface` `blend::net` extension, `blend::corrected` | right: the spans are certified on the rows given; the moves are charged |
 - **Tests**, `two_point.rs`: `what_a_trace_states_covers_the_curve_it_returns`, `what_a_trace_states_covers_its_given_ends`,
   `what_a_trace_states_covers_an_end_rounded_onto_one_side`.
+## PF8669 as built (2026-12-25): laminate tables, plies and fibre directions of a composite part are read (PR #457, #435, maxwxyz)
+
+- `scx_step::composite::read`: the four laminate tables of CAx-IF "Composite Materials" 4.4 with their sequences in order, plies, cores and
+  laminates with material, thickness, angle, pieces and shapes, the base surface, and the four basis directions. Data only; the pin has none.
+- The layers hang on the records an assembly is built of, so an import took them for parts. They are left out of the product tree
+  (`composite/parts.rs`), their bodies are `Imported::layers` / `Import::layers`, and `ImportWarning::PliesNotParts` names tables,
+  definitions and bodies. A layer that is also a component of a part, or that a table only listed uses, stays a part.
+- **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others;
+  `Imported::numbered` and `Import::all_built` find by it. The next lists of this kind (construction geometry) share the one counter.
+- Tables under the names before AP209 edition 2 and smeared materials are listed, not read; their layers stay parts.
+- What the reader takes or names itself is not named as unused content (`Parted::taken`): the import runs the reader's own walk with no geometry
+  read. A supplier's item or a value range beside a ply's thickness is still named, and so are a table
+  that is only listed and a relationship a limit keeps the walk from following. `scx_p21::units::stated_prefix` is the one table of SI prefixes.
+- Limits of 1,000,000 links, steps, items and values read again, each counted apart; what they leave out is said (`TooMany`).
+- Tests: `scx-step` `tests/composite/`. `land.rs`: an assembly scx writes, a plate in it twice, reads back the same with a laminate on the plate.
+- Open: no file of another program was at hand; nothing shows the data yet; writing is #463.

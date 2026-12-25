@@ -185,6 +185,10 @@ pub struct PlacedBody {
     pub mapped_by: Vec<u64>,
     /// Where it is.
     pub world: World,
+    /// Its place in [`ProductTree::placed`] as it would be with the bodies of
+    /// [`ProductTree::placed_layers`] among the others, as they once were; past all of those
+    /// for one that was not placed then, and for those of [`ProductTree::alternatives`].
+    pub number: usize,
 }
 
 /// The product structure of a file: its parts, the assembly expanded into instances, and every
@@ -213,6 +217,10 @@ pub struct ProductTree {
     pub meshes: Vec<PlacedMesh>,
     /// The shapes these are from, in the order met.
     pub shapes: Vec<PartShape>,
+    /// The bodies of the layers of composite parts that a plain relationship says are of an
+    /// instance's shape, by which they were bodies of it once: their placements, in the same
+    /// order.
+    pub placed_layers: Vec<PlacedBody>,
 }
 
 impl ProductTree {
@@ -252,10 +260,12 @@ pub(crate) struct Lengths {
 /// (in id order) that lists it, a mesh in those of the representation `meshes` gives it, so an
 /// instance placed through another representation with a different length unit is scaled by the
 /// ratio. `holders` tells which of the meshes are items that a solid or set placed with them
-/// has. The shapes in `alternatives` are kept apart from the parts' main ones.
+/// has. `read_in` has the representation of each body that is read in another than the first.
+/// The shapes in `alternatives` are kept apart from the parts' main ones.
 pub(crate) fn tree<'a>(
     ps: &'a ProductStructure,
     lengths: &Lengths,
+    mut read_in: BTreeMap<u64, u64>,
     meshes: &BTreeMap<u64, u64>,
     holders: &mut Holders,
     alternatives: Alternatives,
@@ -293,7 +303,6 @@ pub(crate) fn tree<'a>(
     };
     let plain = plain_links(ps);
     let alternatives = &shapes::kept_apart(ps, &plain, alternatives);
-    let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {
             if matches!(item.kind, ItemKind::Body(_)) {
@@ -401,6 +410,9 @@ pub(crate) fn tree<'a>(
             world,
         });
     }
+    for (number, p) in placed.iter_mut().chain(&mut others).enumerate() {
+        p.number = number;
+    }
     if !others.is_empty() {
         reach.say(ImportWarning::AlternativeBodies {
             placed: others.len(),
@@ -411,6 +423,7 @@ pub(crate) fn tree<'a>(
             parts,
             instances,
             placed,
+            placed_layers: Vec::new(),
             alternatives: others,
             meshes: reach.meshes,
             shapes: reach.shapes.met,
@@ -482,6 +495,53 @@ pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
         }
     }
     plain
+}
+
+/// Numbers the bodies `tree` places as `whole` does, the tree of the same file with the layers of
+/// its composite parts for parts, and adds those only `whole` places in one of its instances.
+pub(crate) fn number_as(tree: &mut ProductTree, whole: ProductTree) {
+    let definition = |t: &ProductTree, part: usize| t.parts.get(part).map(|p| p.definition);
+    // Each instance of `whole` by its part, the occurrence that places it and its parent.
+    let mut of: BTreeMap<_, usize> = BTreeMap::new();
+    for (at, i) in whole.instances.iter().enumerate() {
+        let by = i.by.as_ref().map(|u| u.entity);
+        of.insert((i.parent, by, definition(&whole, i.part)), at);
+    }
+    let mut then: Vec<Option<usize>> = Vec::with_capacity(tree.instances.len());
+    let mut now: BTreeMap<usize, usize> = BTreeMap::new();
+    for (at, i) in tree.instances.iter().enumerate() {
+        let parent = i.parent.map(|p| then.get(p).copied().flatten());
+        let by = i.by.as_ref().map(|u| u.entity);
+        let same = match parent {
+            Some(None) => None,
+            Some(parent) => of.get(&(parent, by, definition(tree, i.part))),
+            None => of.get(&(None, by, definition(tree, i.part))),
+        }
+        .copied();
+        if let Some(same) = same {
+            now.insert(same, at);
+        }
+        then.push(same);
+    }
+    let mut past = whole.placed.len();
+    let mut before: BTreeMap<(usize, u64, Vec<u64>), PlacedBody> = BTreeMap::new();
+    for mut p in whole.placed {
+        if let Some(&instance) = now.get(&p.instance) {
+            p.instance = instance;
+            before.insert((instance, p.body, p.mapped_by.clone()), p);
+        }
+    }
+    for p in &mut tree.placed {
+        let was = before.remove(&(p.instance, p.body, p.mapped_by.clone()));
+        p.number = was.map_or(past, |w| w.number);
+        past += usize::from(p.number == past);
+    }
+    for p in &mut tree.alternatives {
+        p.number = past;
+        past += 1;
+    }
+    tree.placed_layers = before.into_values().collect();
+    tree.placed_layers.sort_by_key(|p| p.number);
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
@@ -1096,6 +1156,7 @@ impl Walk<'_> {
                             r.entity,
                             world,
                         ),
+                        number: 0,
                     });
                 }
                 ItemKind::Mapped { map, target } => {

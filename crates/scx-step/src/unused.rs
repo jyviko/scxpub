@@ -20,7 +20,9 @@
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
 //! document is used where the PMI read takes a part's dimensioning standard from it, or where it
 //! is a part's file, or the managed document that gave it, in
-//! [`Part::external_files`](crate::Part).
+//! [`Part::external_files`](crate::Part). A laminate table that is read, its layers, and what they
+//! are given by are used ([`composite::read`](crate::composite::read()) takes it or says so); a
+//! table only listed there is not.
 //!
 //! **A record is counted once, as the outermost thing it belongs to** among those counted here, of
 //! whatever group. A
@@ -197,8 +199,9 @@ impl<'a> Group<'a> {
 }
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped,
-/// `files` the documents it gave as a part's external files, or found those by, and `meshes` its
-/// meshes with all they have, and the marks of the alternative shapes: the named groups
+/// `files` the documents it gave as a part's external files, or found those by, `meshes` its
+/// meshes with all they have, and the marks of the alternative shapes, and `layers` what the
+/// composite read takes or names of the laminate tables (`Parted::taken`): the named groups
 /// in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
 pub(crate) fn warnings(
@@ -206,8 +209,10 @@ pub(crate) fn warnings(
     taken: &BTreeSet<u64>,
     files: impl Iterator<Item = u64>,
     meshes: &BTreeSet<u64>,
+    layers: BTreeSet<u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
+    kinds.layers = layers;
     kinds.documents.extend(files);
     let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
@@ -272,6 +277,8 @@ struct Kinds<'a> {
     mapped: BTreeSet<u64>,
     /// The documents that are read: for a standard by the PMI read, or as a part's external file.
     documents: BTreeSet<u64>,
+    /// The laminate tables that are read, their layers and what gives those.
+    layers: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -290,6 +297,7 @@ impl<'a> Kinds<'a> {
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
             documents: standard_documents(ex),
+            layers: BTreeSet::new(),
         };
         kinds.place();
         kinds
@@ -345,6 +353,9 @@ impl<'a> Kinds<'a> {
     fn group(&self, id: u64, e: &'a Instance, taken: &BTreeSet<u64>) -> Option<Group<'a>> {
         if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
             return (!taken.contains(&id)).then_some(Group::Bodies);
+        }
+        if self.layers.contains(&id) {
+            return None;
         }
         if let Some(placed) = self.placed.get(&id) {
             return Some(*placed);
