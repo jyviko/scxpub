@@ -693,17 +693,18 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         // the pin's body misses a truth derived from neither kernel (`pin_wrong`)
         (
             "groove_tip_in_sphere",
-            &[
-                "torus_tilt_wrap_nurbs",
-                "torus_tilt_between_nurbs",
-                "cyl_tilt_chamfer_nurbs",
-            ],
+            &["cyl_tilt_chamfer_nurbs"],
             Passing::Neither,
         ),
-        // the same where scx's body is at the truth (PF1992)
+        // the same where scx's body is at the truth (PF1992, PF7393)
         (
             "groove_tip_in_sphere",
-            &["narrow_chamfer_nurbs", "shallow_chamfer_nurbs"],
+            &[
+                "narrow_chamfer_nurbs",
+                "shallow_chamfer_nurbs",
+                "torus_tilt_wrap_nurbs",
+                "torus_tilt_between_nurbs",
+            ],
             Passing::Scx,
         ),
         // the pin's seam rounds lie up to 3.7e-5 inside the rolling ball, past its body's

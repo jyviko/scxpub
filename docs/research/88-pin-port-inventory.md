@@ -162023,7 +162023,7 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 | 9 | 69086.3031847 | -1.1e-6 | -0.001504 |
 
 - At half 5, zA 6.15 (`torus_tip_1_2`, `torus_wrap`) option F is met on nets under Prove, asked at 1.2 and 1.5, below and past `s*`. Under Sample it
-  is refused from 0.6 up (PF8770), as it was before this row: on the bevel's rail the boolean's refit misses its 5e-6 bar by up to 0.26e-6. The two lab
+  is refused from 0.6 up (PF8770, cured below), as it was before this row: on the bevel's rail the boolean's refit misses its 5e-6 bar by up to 0.26e-6. The two lab
   twins stay `known` there.
 - Not changed: `trace::seam_at_turn`, `trace/joined_run.rs` and `unroll::at_cut` still read a closed net by the one-axis test. No refusal
   that only nets have was found there.
@@ -162033,7 +162033,7 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - Open: with the ring's start cutting that rim (at -2 degrees), a round on the net is refused (PF8771), as it was before this row; its chamfer builds.
   Built on an older base the round had the torus's volume, and the full check left ring against round undecided near the start (PF8270): no test
   or lab point reaches that pair until PF8771.
-- Tests: `groove_on_host.rs` (PF8770's and PF8771's are there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
+- Tests: `groove_on_host.rs` (PF8771's is there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
 - sampled: the walls' extensions owe what `extend_sides` owes (`Owed::SurfaceClosure`), on the wall's face. retries: none. pin-shape: none,
   the pin takes its general blend here. solidcore bugs: none new (pin-groove-rim-chamfer-short-of-option-f).
 - slow-downs: a groove on nets now runs option F, with two extensions and two body edits besides; not measured.
@@ -162054,3 +162054,26 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - Under Prove all 14 of PF7314's sizes have the torus's volumes (`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_proved`). Under Sample nine
   of them need PF8770 (below).
 - pin-shape: none, the pin takes its general blend here and cuts short of option F (pin-groove-rim-chamfer-short-of-option-f).
+
+## PF8770 as built (2026-12-25): a crossing that runs past a side fitted to it
+
+- Before: under Sample the slit torus's net twins were refused where the bevel is cut by the ring's net (`Uncertified`). The bevel's rail is fitted
+  to its crossing with the ring, so that crossing can stand past the bevel's side by up to the coincidence. A loose branch is refitted with its
+  pcurves held to the surfaces' domains, as the pin clamps its points. At the failing spans the held images read 5.0000015e-6 to 5.29e-6 against
+  the bar of 5e-6, however short the span; as solved, the ones read stand 1e-14 off.
+- Now the refit of a loose branch may leave a held image as far as the zone (`refit_keeping`, `held`). It asks this only of a span with an end whose
+  held images already read past the bar (`held_off`), told before its samples: where the crossing runs on past the side, no halving brings it back. The span as solved keeps
+  the bar, and a span over it so is halved or refused as before.
+- A span could pass before with such an end, where the stretch past the side is short: the samples do not read the ends. It still passes, but its
+  edge now records no less than the branch's certificate. Not looked for in other bodies.
+- The distances are in space, of each image from the curve and of the two from each other. The edge records them, and no less than the branch's own
+  certificate stated (2.2e-5 to 2.7e-5 here): the refit does not make it look tighter.
+- The refit into the pin's Hermite form (PF4809) keeps the bar: it has the march's own spans to fall back on.
+- With it 13 of the 14 turned twins build under Sample. Of the nine that were refused, five were traced to this (tilt 2 at 0.6 and 0.9, tilt 15 at
+  0.6, 1.2 and 1.5); the other four were only seen to build with it.
+- The proving check leaves the two bevels' pair open on three of the 13, and its sampled arm finds nothing there: tilt 2 at 1.41 and 1.4125, which are
+  proved with PF8080's cure (tried on a merge), and tilt 15 at 1.41, which is not (PF8736, the same place as on the torus).
+- Open: tilt 2 at 1.412966, `Unresolved` at 8.4e-6 where the two chamfers have just passed each other (PF8842; an ignored test, no lab point has that
+  size). And where the branch's own bound of 2.2e-5 comes from.
+- Test: `a_crossing_past_a_side_is_held_within_the_zone`, just under and just over the bar and the zone.
+- retries: none. perf: at such a span only, seven more readings of both images.

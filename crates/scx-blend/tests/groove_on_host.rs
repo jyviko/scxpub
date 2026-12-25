@@ -809,7 +809,6 @@ fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
 /// One pair, the two bevels, is left open at three sizes, as on the torus: at 2 degrees a debt of
 /// row `PF8080`, at 15 degrees and 1.41 of row `PF8736`.
 #[test]
-#[ignore = "PF8770: under Sample the ring's net against a bevel is not refitted, so the cut refuses"]
 fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
     let built: Vec<_> = (TURNED.into_iter())
         .filter(|&(tilt, s, _)| (tilt, s) != NEARLY_CLOSED)
@@ -1283,7 +1282,6 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
 
 /// As above, under Sample.
 #[test]
-#[ignore = "PF8770: under Sample the ring's net against a bevel is not refitted, so the cut refuses"]
 fn a_slit_torus_s_nurbs_twin_is_chamfered_past_the_closing_size_under_sample() {
     twin_past_closing(Proofs::Sample);
 }
@@ -1416,8 +1414,8 @@ fn a_slit_torus_on_nets_is_chamfered_at_option_f() {
 }
 
 /// The same for the wider slit, and the narrow one either side of `s*` (1.412942), past which
-/// each bevel runs on round the tube. Those are asked under Prove: Sample refuses them (row
-/// `PF8770`, the test on the twin past the closing size).
+/// each bevel runs on round the tube. Those are asked under Prove here, under Sample (row `PF8770`)
+/// by the test on the twin past the closing size.
 #[test]
 fn a_slit_torus_on_nets_is_chamfered_at_option_f_at_either_width() {
     for (z_a, half, s, proofs, want) in [
