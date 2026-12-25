@@ -161557,3 +161557,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8793 as built (2026-12-25)
+
+- **The cost.** PF7300's search for contacts along a wall's rulings (`scx-ssi`, `extruded/near.rs`) looks for
+  the turns of the generator's height over each plane near the wall. Over a plane square to the rulings that
+  height is flat, and in a turned body flat only to rounding: the search ran through its 4000 pieces and
+  answered none. A pocket's side moved to an elliptic hole, turned: four such searches, 2.56 G instructions a
+  call for 0.12 G before PF7300, in the direct and the local move, the face offset and the Boolean alike.
+- **The cure** (`only_spots`). A ruling that climbs at least half its length is within the tolerance over at
+  most four times it. Where the generator's control points stand within one tolerance of height and two of its
+  points over the range asked are four apart, no stretch is longer than the wall is wide there, and none is said:
+  answered before the search. Asked with room for rounding: 0.6 of the length, and eight tolerances. 0.12 G again. A wall narrower than that is searched as before.
+- **Left.** A generator flat over a plane that its rulings run along too is still searched to the end.
