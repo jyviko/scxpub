@@ -245,7 +245,7 @@ fn whole(
                 // one not decided is kept, and refused by name where it is made again
                 Ok(matches!(blend.section(), Section::Circle)
                     && Left::of_round(surface, b, along.mm())
-                        .is_some_and(|left| left.radius(0.0, tol) == Some(0.0)))
+                        .is_some_and(|left| left.radius(0.0) == Some(0.0)))
             }
             Definition::Revolution(_) => everywhere(surface, along, tol, budget, stop),
             _ => Ok(false),

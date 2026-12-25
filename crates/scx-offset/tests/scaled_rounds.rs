@@ -19,7 +19,7 @@ use scx_local::blend::{Recognised, identify};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface};
 
@@ -53,8 +53,12 @@ fn sharp(k: f64) -> Brep {
 
 /// [`sharp`] with the edge through `(10, 0, 20) k` blended.
 fn made(k: f64, size: Size, section: Section) -> Brep {
-    let b = sharp(k);
     let mid = Point3::new(10. * k, 0., 20. * k);
+    blended(&sharp(k), mid, k, size, section)
+}
+
+/// `b` with its edge whose ends have the middle `mid` blended, `k` the size of its lengths.
+fn blended(b: &Brep, mid: Point3, k: f64, size: Size, section: Section) -> Brep {
     let edge = b
         .edges()
         .find(|e| {
@@ -68,7 +72,31 @@ fn made(k: f64, size: Size, section: Section) -> Brep {
         size,
         section,
     };
-    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+    with_cx(|cx| blend(b, &[ask], cx)).unwrap().done.body
+}
+
+/// The frustum's part past the plane `y = c z`, which holds its apex and so cuts its side in two
+/// straight edges, at 30 degrees for `c^2 = 3 / 17`; the edge at `x > 0` rounded 0.125.
+fn wedge() -> Brep {
+    let c = (3.0_f64 / 17.0).sqrt();
+    let b = with_cx(|cx| {
+        let base = Frame::new(Point3::new(0., 0., 10.), Vec3::Z, Vec3::X).unwrap();
+        let whole = scx_make::cone(&base, [mm(5.), mm(15.)], mm(20.), cx)
+            .unwrap()
+            .body;
+        // from the plane towards `-y`, its own `y` up the plane from below the frustum
+        let up = Vec3::new(0., c, 1.) * (1.0 + c * c).sqrt().recip();
+        let corner = Point3::ORIGIN - Vec3::X * 40.0 - up * 5.0;
+        let at = Frame::new(corner, Vec3::new(0., -1., c), Vec3::X).unwrap();
+        let away = scx_make::block(&at, [80., 60., 40.].map(mm), cx)
+            .unwrap()
+            .body;
+        boolean(&whole, &away, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let mid = Point3::new(20.0 * (0.25 - c * c).sqrt(), 20.0 * c, 20.0);
+    blended(&b, mid, 1.0, Size::Radius(mm(0.125)), Section::Circle)
 }
 
 fn round(k: f64) -> Brep {
@@ -228,38 +256,62 @@ fn a_round_scaled_about_any_centre_or_turned_is_still_its_faces_round() {
     all_right(found);
 }
 
-/// A wall of the very radius the round shows leaves its edge sharp, also where the scale is
-/// composed with a turn and so known only to its rounding (1281Q). The volume is the half
-/// frustum's inside its two moved faces, a circle's segment integrated over the height.
+/// What is wrong with `made` as the body with its edge left sharp, of volume `want` in lengths
+/// `k` times as small.
+fn not_sharp(made: Result<Brep, OffsetError>, k: f64, want: f64) -> Option<String> {
+    let o = match made {
+        Err(e) => return Some(format!("{e:?}")),
+        Ok(o) => o,
+    };
+    let v = vol(&o) / (k * k * k);
+    let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+    let round = |s: &Surface| matches!(s, Surface::Procedural(_));
+    let left = o.faces().filter(|f| round(f.surface())).count();
+    let ok = (v - want).abs() < 1e-6 && left == 0 && report.list.is_empty();
+    (!ok).then(|| format!("volume {v}, {left} rounds, {report:?}"))
+}
+
+/// A wall of the very radius the round shows leaves its edge sharp. Where the scale is composed
+/// with a turn it is known only to its rounding (1281Q): there that wall is refused by name, and
+/// one a part in 10^12 thicker leaves the edge sharp. Nothing is taken for sharp because little
+/// could be left (1284J): on the wedge of 30 degrees the edge is 2.86 radii past the round. The
+/// volumes are the frustum's part inside its two moved faces, a circle's segment integrated
+/// over the height.
 #[test]
 fn a_wall_of_the_scaled_rounds_radius_leaves_a_sharp_edge() {
-    const SHARP: f64 = 2_385.754_433_657;
-    let b = round(1.0);
+    // the half frustum, rounded 1; the wedge ([`wedge`]), rounded 0.125
+    // (a radius whose product with each scale is a double: the wall is it exactly)
+    let bodies = [
+        ("half", round(1.0), 1.0, 2_385.754_433_657),
+        ("wedge", wedge(), 0.125, 196.132_163_898),
+    ];
     let turn =
         Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, -2.0, 0.5), 0.7).unwrap();
-    let turned = mapped(&b, &turn);
     let mut found = Vec::new();
-    for (what, whole, k) in [
-        ("as made", &b, 1.0),
-        ("scaled", &b, 1.4),
-        ("turned, scaled", &turned, 1.4),
-        ("turned, scaled", &turned, 1.1),
-        ("turned, mirrored", &turned, -1.4),
-    ] {
-        let s = scaled(whole, k, [2., 3., 4.]);
-        let k = k.abs();
-        let bad = match offset(&s, &three(&s), -k) {
-            Err(e) => Some(format!("{e:?}")),
-            Ok(o) => {
-                let v = vol(&o) / (k * k * k);
-                let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
-                let round = |s: &Surface| matches!(s, Surface::Procedural(_));
-                let left = o.faces().filter(|f| round(f.surface())).count();
-                let ok = (v - SHARP).abs() < 1e-6 && left == 0 && report.list.is_empty();
-                (!ok).then(|| format!("volume {v}, {left} rounds, {report:?}"))
-            }
-        };
-        found.push((format!("{what} {k}"), bad));
+    for (name, b, r, want) in &bodies {
+        for k in [1.0, 1.4] {
+            let s = scaled(b, k, [2., 3., 4.]);
+            let bad = not_sharp(offset(&s, &three(&s), -(k * r)), k, *want);
+            found.push((format!("{name} {k}"), bad));
+        }
+        let turned = mapped(b, &turn);
+        for k in [1.4, 1.1, -1.4] {
+            let s = scaled(&turned, k, [2., 3., 4.]);
+            let (faces, k) = (three(&s), k.abs());
+            let bad = match offset(&s, &faces, -(k * r)) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                    face,
+                    why: BlendWhy::NotExact,
+                })) if face == faces[0] => None,
+                other => Some(format!("{:?}", other.map(|o| vol(&o)))),
+            };
+            found.push((format!("{name} turned, {k}"), bad));
+            let past = offset(&s, &faces, -(k * r) * (1.0 + 1e-12));
+            found.push((
+                format!("{name} turned, {k}, a hair past"),
+                not_sharp(past, k, *want),
+            ));
+        }
     }
     all_right(found);
 }

@@ -566,9 +566,8 @@ fn picked(
     let Some(left) = left else {
         return Ok(None);
     };
-    let res = body.resolution();
     let radius = left
-        .radius(res.zone().mm(), res.xsect().mm())
+        .radius(body.resolution().zone().mm())
         .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
     *linked = chain;
     Ok(Some(Carried {
@@ -873,10 +872,9 @@ fn law_round(
     else {
         return Err(bad());
     };
-    let resolution = body.resolution().xsect().mm();
     let by = toward * along.mm();
     // the pieces over shares of the law's run, each Bernstein value less the wall; none where
-    // one is not told from zero ([`Left::value`])
+    // one's sign is not decided ([`Left::value`])
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
     let n = pieces.len();
     let shares = |by: f64| -> Option<Vec<Piece>> {
@@ -888,7 +886,7 @@ fn law_round(
                 let b = pieces
                     .get(j + 1)
                     .map_or(1.0, |(_, l)| (l.origin() - t0) / (t1 - t0));
-                let left = |&v: &f64| Left::of(v, (k, bounds), by).value(resolution);
+                let left = |&v: &f64| Left::of(v, (k, bounds), by).value();
                 Some(Piece {
                     a,
                     b: if j + 1 == n { 1.0 } else { b },
@@ -1545,7 +1543,7 @@ fn exact_radius(
             .first()
             .map_or(d, |m| m.2);
         let r1 = Left::of_round(face.surface(), b, along.mm())
-            .and_then(|left| left.radius(0.0, body.resolution().xsect().mm()))
+            .and_then(|left| left.radius(0.0))
             .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
         return Ok((r1 > 0.0).then(|| Length::from_mm(r1)));
     }
@@ -2827,7 +2825,7 @@ mod pf8767 {
         let Definition::Blend(b) = p.definition() else {
             panic!("another kind")
         };
-        Left::of_round(s, b, along)?.radius(0.0, 1e-5)
+        Left::of_round(s, b, along)?.radius(0.0)
     }
 
     /// The radius a round has after an offset goes by the face's own normal where it stands: the

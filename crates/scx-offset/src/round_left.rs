@@ -8,13 +8,13 @@
 //! rounded before the subtraction, so the product is kept whole ([`two_prod`]) and the signs are
 //! read exactly. The scale itself is as the map states it, or known within bounds
 //! ([`BlendSurface::scale_bounds`]: a scale composed with a turn). Where the sign differs over
-//! those bounds, a rest whose greatest, enclosed outward, is within the tolerance the offset states
-//! (the body's section tolerance) is none: the sharp edge stands for it within that. Any other is
-//! not decided, and the caller declines.
+//! those bounds the rest is not decided, however small it is, and the caller declines. That it is
+//! within a tolerance bounds the radius and not the solid: the sharp edge of a wedge of included
+//! angle `a` stands `r (1 / sin(a / 2) - 1)` past a round `r`, 2.86 of them at 30 degrees, and no
+//! reader here bounds that angle.
 
 use scx_num::eft::two_prod;
 use scx_num::expansion::Expansion;
-use scx_num::interval::Ivl;
 use scx_surface::blend::Size;
 use scx_surface::{BlendSurface, Surface};
 
@@ -55,25 +55,21 @@ impl Left {
     }
 
     /// The radius left, `0` where it is none: zero or less, or less than `least`. `None` where
-    /// the scale's bounds do not decide that and what could be left is over `resolution`.
-    pub(crate) fn radius(&self, least: f64, resolution: f64) -> Option<f64> {
+    /// the scale's bounds do not decide that.
+    pub(crate) fn radius(&self, least: f64) -> Option<f64> {
         let none = |sign: i32| sign < 0 || (sign == 0 && least == 0.0);
         let [_, lo, hi] = self.at;
         match (none(self.sign(lo, least)), none(self.sign(hi, least))) {
             (true, true) => Some(0.0),
             (false, false) => Some(self.mm().max(least)),
-            _ => (self.rest(hi).hi <= resolution).then_some(0.0),
+            _ => None,
         }
     }
 
-    /// What is left with its sign, `0` where its sign is not decided within `resolution`;
-    /// `None` where it is not decided at all.
-    pub(crate) fn value(&self, resolution: f64) -> Option<f64> {
+    /// What is left with its sign; `None` where the scale's bounds do not decide the sign.
+    pub(crate) fn value(&self) -> Option<f64> {
         let [_, lo, hi] = self.at;
-        if self.sign(lo, 0.0) == self.sign(hi, 0.0) {
-            return Some(self.mm());
-        }
-        (self.rest(hi).hi <= resolution && self.rest(lo).lo >= -resolution).then_some(0.0)
+        (self.sign(lo, 0.0) == self.sign(hi, 0.0)).then(|| self.mm())
     }
 
     /// The double by the rest at the scale read: the subtraction first, exact where the two are
@@ -89,13 +85,6 @@ impl Left {
             .add(&Expansion::difference(e, least))
             .sign()
     }
-
-    /// `p + e - by`, enclosed outward.
-    fn rest(&self, (p, e): (f64, f64)) -> Ivl {
-        Expansion::difference(p, self.by)
-            .add(&Expansion::of(e))
-            .enclosure()
-    }
 }
 
 #[cfg(test)]
@@ -104,13 +93,11 @@ mod tests {
 
     use super::*;
 
-    const RES: f64 = 1e-5;
-
     fn two(n: i32) -> f64 {
         scx_num::fmath::powi(2.0, n)
     }
 
-    /// The hair of 1281Q's two examples at sizes where it is over the resolution, and 1278A's:
+    /// The hair of 1281Q's two examples on large bodies, and 1278A's:
     /// each leaves a round.
     #[test]
     fn a_small_rest_of_a_large_radius_counts() {
@@ -122,39 +109,42 @@ mod tests {
             (two(27), 0.5, two(26) - two(-14), two(-14)),
         ] {
             let left = Left::of(r, exact(k), by);
-            assert_eq!(left.radius(0.0, RES), Some(rest));
-            assert_eq!(left.value(RES), Some(rest));
+            assert_eq!(left.radius(0.0), Some(rest));
+            assert_eq!(left.value(), Some(rest));
         }
-        assert_eq!(Left::plain(1.0, 1.0).radius(0.0, RES), Some(0.0));
-        assert_eq!(Left::plain(1.0, -1.0).radius(0.0, RES), Some(2.0));
-        assert_eq!(Left::plain(1.0, 3.0).radius(0.0, RES), Some(0.0));
-        assert_eq!(Left::plain(1.0, 3.0).value(RES), Some(-2.0));
+        assert_eq!(Left::plain(1.0, 1.0).radius(0.0), Some(0.0));
+        assert_eq!(Left::plain(1.0, -1.0).radius(0.0), Some(2.0));
+        assert_eq!(Left::plain(1.0, 3.0).radius(0.0), Some(0.0));
+        assert_eq!(Left::plain(1.0, 3.0).value(), Some(-2.0));
     }
 
     /// A least radius is met exactly at it, and not a hair under.
     #[test]
     fn a_least_radius_is_told_from_a_hair_under_it() {
         let least = two(-17);
-        let left = |by: f64| Left::of(1.0, (1.25, [1.25, 1.25]), by).radius(least, RES);
+        let left = |by: f64| Left::of(1.0, (1.25, [1.25, 1.25]), by).radius(least);
         assert_eq!(left(1.25 - least), Some(least));
         assert_eq!(left((1.25 - least).next_up()), Some(0.0));
     }
 
-    /// A scale known within bounds: a wall of the radius itself leaves nothing at an ordinary
-    /// size, where what could be left is far under the resolution, and is not decided on a body
-    /// so large that it is over.
+    /// A scale known within bounds: a wall of the radius itself is not decided at any size, not
+    /// even where all that could be left is under the section tolerance (1284J: at an included
+    /// angle of 30 degrees the sharp edge is 2.86 such radii away). Clear of the bounds it is.
     #[test]
-    fn a_rest_the_scale_does_not_decide_is_none_within_the_resolution_or_declined() {
+    fn a_rest_the_scale_does_not_decide_is_declined() {
         let k = 1.4;
         let scale = (k, [k * (1.0 - two(-46)), k * (1.0 + two(-46))]);
         let at = |r: f64, by: f64| Left::of(r, scale, by);
-        assert_eq!(at(1.0, k).radius(0.0, RES), Some(0.0));
-        assert_eq!(at(1.0, k).value(RES), Some(0.0));
-        assert_eq!(at(1.0, k - RES).radius(RES, 2.0 * RES), Some(0.0));
-        assert_eq!(at(two(36), k * two(36)).radius(0.0, RES), None);
-        assert_eq!(at(two(36), k * two(36)).value(RES), None);
-        // clear of the bounds it is decided at any size
-        assert!(at(two(36), two(36)).radius(0.0, RES).unwrap() > 0.0);
-        assert_eq!(at(two(36), two(37)).radius(0.0, RES), Some(0.0));
+        // the greatest rest is 2^-46 of it: 2e-14, then 5.3e-6 (its edge 1.5e-5 away), then 1e-3
+        for r in [1.0, two(28), two(36)] {
+            assert_eq!(at(r, k * r).radius(0.0), None);
+            assert_eq!(at(r, k * r).value(), None);
+            assert!(at(r, k * r * (1.0 - two(-44))).radius(0.0).unwrap() > 0.0);
+            assert_eq!(at(r, k * r * (1.0 + two(-44))).radius(0.0), Some(0.0));
+        }
+        // so too about a least radius
+        let least = two(-17);
+        assert_eq!(at(1.0, k - least).radius(least), None);
+        assert_eq!(at(1.0, k - 0.5 * least).radius(least), Some(0.0));
     }
 }
