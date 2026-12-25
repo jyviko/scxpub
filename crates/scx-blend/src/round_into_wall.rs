@@ -305,8 +305,7 @@ impl EndWall {
             let outline = self.past_outline();
             let (from, way) = self.beyond;
             let from = seen(&column.frame, from);
-            let way = seen(&column.frame, column.frame.origin() + way)
-                - seen(&column.frame, column.frame.origin());
+            let way = way_seen(&column.frame, way);
             let (Some(wall), Some(way)) = (made(outline, &[]), way.normalized().map(Vec2::from))
             else {
                 return Ok(None);
@@ -1459,6 +1458,12 @@ fn leaning_walls(
     ))
 }
 
+/// The direction `way` in the plane of `frame`, by its own parts along the axes: no point far out is
+/// made of it, which would lose its last bits.
+fn way_seen(frame: &Frame, way: Vec3) -> Vec2 {
+    Vec2::new(way.dot(frame.x().into()), way.dot(frame.y().into()))
+}
+
 /// The convex `outline` of lines in `frame`, less what lies along the direction of `until` past its
 /// distance from its point. `None` where that leaves no region, to `tol`.
 fn short_of_station(
@@ -1468,7 +1473,7 @@ fn short_of_station(
     tol: f64,
 ) -> Option<Vec<Segment>> {
     let from = seen(frame, from);
-    let along = seen(frame, frame.origin() + along) - seen(frame, frame.origin());
+    let along = way_seen(frame, along);
     let past = |p: Point2| (p - from).dot(along) - until;
     let mut kept: Vec<Point2> = Vec::with_capacity(outline.len() + 1);
     for s in outline {
@@ -4531,7 +4536,7 @@ mod tests {
     use super::{
         BodyqError, Boxed, Carried, Cut, Gave, Hull, InsertError, Near, Over, Rim, Segment,
         beyond_open_run, closes_to_point, faces_of, given, leaning_walls, less_others, lowest_over,
-        lowest_pick, nearest_by, straightened, within,
+        lowest_pick, nearest_by, short_of_station, straightened, within,
     };
     use crate::past_opening::prism;
     use scx_bodyq::{BodyqDefect, BodyqUnsupported};
@@ -4562,6 +4567,35 @@ mod tests {
         }
         asked[i].1 -= 1;
         made
+    }
+
+    /// t2's 1291F: a cut 1000 along an oblique way falls where it does with the frame 2^30 out. Made
+    /// of a point out there the way lost its last bits, and the cut fell nine zones late.
+    #[test]
+    fn a_station_far_from_the_origin_is_the_same_station() {
+        let at = |x: f64, y: f64| Point2::new(0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y);
+        let corners = [
+            at(0.0, -5.0),
+            at(2000.0, -5.0),
+            at(2000.0, 5.0),
+            at(0.0, 5.0),
+        ];
+        let outline: Vec<Segment> = (0..4)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let far = f64::from(1_u32 << 30);
+        for origin in [Point3::ORIGIN, Point3::new(far, far, 0.0)] {
+            let frame =
+                Frame::new(origin, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let until = (origin, Vec3::new(0.6, 0.8, 0.0), 1000.0);
+            let kept = short_of_station(&outline, &frame, until, 5e-6).unwrap();
+            assert_eq!(kept.len(), 4);
+            let last = kept
+                .iter()
+                .map(|s| 0.6 * s.start().x + 0.8 * s.start().y)
+                .fold(f64::MIN, f64::max);
+            assert!((last - 1000.0).abs() < 1e-9, "{origin:?}: {last}");
+        }
     }
 
     /// t2's review 1222zB: a step 2 high standing 0.5 back, its top edge and the slab's before it

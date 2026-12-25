@@ -593,30 +593,40 @@ fn round_takes(t: f64, s: f64, to: f64, r: f64) -> f64 {
 
 /// The bottom's edge beside the shelf rounded by `r`, against its closed section.
 fn rounded(t: f64, s: f64, r: f64, way: f64) -> Result<(), String> {
-    let what = format!("t {t} s {s} way {way} round {r}");
     let body = shelved(t, s, 40.0, way);
     let out = round(&body, &[edge_at(&body, [way * 50.0, 0.0, 0.0])], r)
-        .map_err(|e| format!("{what}: {e:?}"))?;
-    sound(&what, &out);
-    let (got, want) = (vol(&body) - vol(&out), round_takes(t, s, 40.0, r));
+        .map_err(|e| format!("t {t} s {s} way {way} round {r}: {e:?}"))?;
+    round_holds((&body, &out), (t, s, 40.0, way), r)
+}
+
+/// Whether `out` is `body` with the round of `r` beside its shelf, by its volume and by points on
+/// either side of the shelf's plane, of its end and of the arc.
+fn round_holds(
+    (body, out): (&Brep, &Brep),
+    (t, s, to, way): (f64, f64, f64, f64),
+    r: f64,
+) -> Result<(), String> {
+    let what = format!("t {t} s {s} to {to} way {way} round {r}");
+    sound(&what, out);
+    let (got, want) = (vol(body) - vol(out), round_takes(t, s, to, r));
     if (got - want).abs() >= 1e-4 {
         return Err(format!("{what}: takes {got}, not {want}"));
     }
     for (x, y) in [
         (1.0, 0.02),
-        (20.0, 0.1),
-        (39.9, 0.2),
-        (40.1, 0.2),
+        (0.5 * to, 0.1),
+        (to - 0.1, 0.2),
+        (to + 0.1, 0.2),
         (59.0, 0.1),
     ] {
         for z in [0.02, 0.1, 0.3] {
             let (y, z) = (y * r, z * r);
             let past = scx_num::fmath::hypot(r - y, r - z) - r;
-            let above = if x < 40.0 { z + s * y - t * x } else { -1.0 };
+            let above = if x < to { z + s * y - t * x } else { -1.0 };
             if past.abs() < 1e-3 || above.abs() < 1e-3 {
                 continue;
             }
-            let inside = classify(&out, [way * x, y, z]) == Where::Inside;
+            let inside = classify(out, [way * x, y, z]) == Where::Inside;
             if inside != (past < 0.0 || above > 0.0) {
                 return Err(format!("{what}: the point ({x}, {y}, {z}) is wrong"));
             }
@@ -663,6 +673,33 @@ fn a_round_as_high_as_the_shelf_s_foot_ends_is_no_special_size() {
                 0.01, 0.02, 0.5,
             ] {
                 wrong.extend(rounded(t, s, 40.0 * t + off, 1.0).err());
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A round just past the height the shelf's foot ends at, where the shelf's edge on the bottom leaves the
+/// picked edge's line at a little under and a little over 10 degrees, the angle at which an end is
+/// no smooth one and a round too large is not sent to the wall for it: the same material is
+/// kept on either side, or the round is refused.
+#[test]
+fn a_round_past_the_foot_s_end_keeps_the_same_either_side_of_a_smooth_end() {
+    let mut wrong = Vec::new();
+    for degrees in [9.0_f64, 9.9, 9.99, 10.01, 10.1, 11.0] {
+        for s in [1.0, 2.0] {
+            let t = s * scx_num::fmath::tan(degrees.to_radians());
+            for to in [14.0, 40.0] {
+                for way in [1.0, -1.0] {
+                    let body = shelved(t, s, to, way);
+                    let edge = [edge_at(&body, [way * 50.0, 0.0, 0.0])];
+                    for over in [1e-3, 0.02, 0.3] {
+                        let r = t * to + over;
+                        if let Ok(out) = round(&body, &edge, r) {
+                            wrong.extend(round_holds((&body, &out), (t, s, to, way), r).err());
+                        }
+                    }
+                }
             }
         }
     }
