@@ -1633,6 +1633,43 @@ impl Placed {
     }
 }
 
+/// Whether `run` of `trace` is traced past a face that another continues smoothly, one no link
+/// of the chain runs along (a link's own face is that link's to follow): there the foot rolls on
+/// onto that face, which the sheet on the first face's surface, run on past it, does not follow
+/// (row PF8635: a hole's rim in the flat of a plate, its chamfer 12 past the flat onto the round
+/// beside it, came out the cone of the flat run on, 125 of 19072 too large).
+fn past_a_smooth_seam(
+    body: &Brep,
+    trace: &crate::Trace,
+    run: &crate::Run,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let scale = run.blend().size().length().mm();
+    for (&f, past) in run.faces().iter().zip(run.past()) {
+        if !past {
+            continue;
+        }
+        let edges = (body.face(f).into_iter())
+            .flat_map(scx_brep::Face::loops)
+            .flat_map(|lp| lp.uses().map(|u| u.record().edge));
+        for e in edges {
+            // the face's own seam leads back to it
+            let in_chain = |g: FaceId| trace.runs().iter().any(|r| r.faces().contains(&g));
+            if !(body.edge(e)).is_some_and(|x| x.fins().any(|fin| !in_chain(fin.face))) {
+                continue;
+            }
+            match crate::sides(body, e, scale, budget, cx.stop) {
+                Err(crate::TraceError::Smooth { .. }) => return Ok(true),
+                Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                _ => {}
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The sheet of `plan`'s one chain (the module docs).
 pub(crate) fn sheet_of(
     body: &Brep,
@@ -1653,6 +1690,9 @@ pub(crate) fn sheet_of(
         let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
         };
+        if past_a_smooth_seam(body, trace, run, budget, cx)? {
+            return Ok(None);
+        }
         let [lo, hi] = match crate::trace::station_reach(body, run) {
             Ok(over) => over,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),

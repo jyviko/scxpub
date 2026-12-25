@@ -379,7 +379,7 @@ point chamfer_large_12
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point chamfer_large_12_nurbs
-  note NURBS twin of chamfer_large_12 (hx 20, chamfer 12, expected to build, PF6119): the pin refuses TooLarge; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115). Owed: a NURBS route here (PF6237).
+  note NURBS twin of chamfer_large_12 (hx 20, chamfer 12, expected to build, PF6119): the pin refuses TooLarge, scx blend_unrolled at node 8 (promotion disabled, PF6194). Owed: a NURBS route here (PF6237). Truth 19071.615069 (D59 sections in planes through the hole's axis, outside either kernel); 19197.036, the flat top's cone run on, is wrong.
   row PF6237
   mode sample
   param R 10.0
