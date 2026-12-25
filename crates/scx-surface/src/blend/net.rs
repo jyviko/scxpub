@@ -2956,8 +2956,8 @@ const MEET_ZERO: f64 = 1e-12;
 /// ([`meet_at_ends`]).
 const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 
-/// The last places of a point's coordinates, per unit of `1 + |p|`: control points within it of
-/// one another are one point ([`meet_within`]).
+/// The last places of a coordinate `x`, per unit of `1 + |x|`: control points within it of one
+/// another in every coordinate are one point ([`meet_within`]).
 const ONE_POINT: f64 = 16.0 * f64::EPSILON;
 
 /// [`meet_at_ends`] on one row of homogeneous control points.
@@ -2979,9 +2979,10 @@ fn meet_at_closing_end(q: &mut [Hom<f64>], tolerance: f64) {
 /// The row `q` moved to its feet's midpoint where they are apart by more than the effective
 /// zero, less than `tolerance` and, if `rounding`, no more than the rounding of their point.
 ///
-/// A row whose control points agree to the last places of their coordinates ([`ONE_POINT`]) is one
-/// point, stored as one: every control point the first foot's, its weight with it (row
-/// `PF8632`). The solve leaves such a row a few `1e-16` mm wide with weights a few `1e-15`
+/// A row whose control points agree to the last places of each of their coordinates
+/// ([`ONE_POINT`]), every one of them nearer the first foot than `tolerance`, is one point, stored
+/// as one: every control point the first foot's, its weight with it (row `PF8632`). Each
+/// coordinate is held to its own places, so one far from zero hides no width in another. The solve leaves such a row a few `1e-16` mm wide with weights a few `1e-15`
 /// apart, and a side that is one point only to rounding proves nothing about the surface beside
 /// it ([`scx_nurbs_surface::NurbsSurface::one_point_exactly`]).
 fn meet_within(q: &mut [Hom<f64>], tolerance: f64, rounding: bool) {
@@ -2996,10 +2997,15 @@ fn meet_within(q: &mut [Hom<f64>], tolerance: f64, rounding: bool) {
     // a weight past rounding of the first's is the row's own, and stays
     let [.., first] = one;
     let alike = |w: f64| (w - first).abs() <= MEET_ROUNDING * first;
-    let places = ONE_POINT * (1.0 + (a - Point3::ORIGIN).length());
-    if q.iter()
-        .all(|h| a.distance(point(h)) <= places && alike(h[3]))
-    {
+    let same = |x: f64, to: f64| (x - to).abs() <= ONE_POINT * (1.0 + to.abs());
+    if q.iter().all(|h| {
+        let p = point(h);
+        same(p.x, a.x)
+            && same(p.y, a.y)
+            && same(p.z, a.z)
+            && a.distance(p) < tolerance
+            && alike(h[3])
+    }) {
         q.fill(one);
         return;
     }

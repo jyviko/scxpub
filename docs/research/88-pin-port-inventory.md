@@ -163769,7 +163769,7 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
 - **Only for a side that is one point as numbers** (`one_point_exactly`, on the stored `w P` and `w`; t2 1279Y): a side off one point by `d` may turn back beside it, as `(35 + u, v (1 - u - d u), 0)` does.
   The nets within the zone may move the point too, and the bound of `Q` counts that.
 - **The net's end row** (12-25, area-lab-law-bend-8). The last row of each of these rounds was off one point by 6.3e-16 mm (weights 1 and 1 + 3.3e-15), a rounding of
-  the net's making. `meet_within` now stores a row whose control points agree to their last places (16 eps of the coordinates) as exactly one: its first control point and
+  the net's making. `meet_within` now stores a row whose control points agree to their last places (16 eps of each coordinate by itself, and all within the net's tolerance of the first) as exactly one: its first control point and
   weight throughout. Wider rows are treated as before. The elbow whose trims such a move once lost (PF2122) builds as it did (scx-blend `elbow`, 15 tests).
 - A side that is one point is read as a point also where its leaving directions happen to lie in one plane to rounding, which a round's tip does but for rounding: of the four
   rounds one read as a smooth pole, and its factor proved nothing.

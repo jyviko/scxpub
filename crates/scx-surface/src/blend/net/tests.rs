@@ -31,7 +31,7 @@ use super::{
     BlendNet, Folding, Hom, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
     SpanProof, Undecided,
     forward::{End, keep_forward, regular},
-    meet_at_end,
+    meet_at_end, meet_within,
 };
 use crate::{Cylinder, Plane, Surface};
 
@@ -3524,6 +3524,42 @@ fn a_row_that_is_one_point_to_its_last_places_is_one_exactly() {
         let mut q = kept.clone();
         meet_at_end(&mut q, 1e-5);
         assert_eq!(q, kept);
+    }
+}
+
+/// Row `PF8632`: a row with a width of its own keeps it wherever the part stands. Six times the
+/// tolerance wide in `y`, it stays as solved at `x` = 0 and at 2^35, where `16 eps |p|` is 1.2e-4;
+/// so does one apart by last places of its `x` alone that are past the tolerance (2^-17 there),
+/// at a foot or at the middle control point. Either foot first, at an end and at a closing end.
+#[test]
+fn a_wide_row_far_from_the_origin_is_not_one_point() {
+    let far = fmath::powi(2.0, 35);
+    let (y, x) = (fmath::powi(2.0, -15), fmath::powi(2.0, -16));
+    let rows = [
+        [[0.0, 0.0], [0.0, y], [0.0, 2.0 * y]],
+        [[far, 0.0], [far, y], [far, 2.0 * y]],
+        [[far, 0.0], [far, 0.0], [far + x, 0.0]],
+        [[far, 0.0], [far + x, 0.0], [far, 0.0]],
+    ];
+    for row in rows {
+        for back in [false, true] {
+            let mut row: Vec<Hom<f64>> = row.iter().map(|&[x, y]| [x, y, 0.0, 1.0]).collect();
+            if back {
+                row.reverse();
+            }
+            for rounding in [true, false] {
+                let mut q = row.clone();
+                meet_within(&mut q, 1e-5, rounding);
+                assert_eq!(q, row, "{back} {rounding}");
+            }
+        }
+    }
+    // one last place apart, within the tolerance, it is one point there too
+    let near = far + fmath::powi(2.0, -17);
+    for rounding in [true, false] {
+        let mut q: Vec<Hom<f64>> = vec![[far, 1.0, 0.0, 1.0], [near, 1.0, 0.0, 1.0]];
+        meet_within(&mut q, 1e-5, rounding);
+        assert_eq!(q, vec![[far, 1.0, 0.0, 1.0]; 2], "{rounding}");
     }
 }
 
