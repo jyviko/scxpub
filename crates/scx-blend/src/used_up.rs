@@ -26,7 +26,8 @@
 //!
 //! **Nets.** A face of these written as a net is read as the plane, cylinder or cone it is proved
 //! to be over the whole face ([`read_as`]), so the blend and every length above are the closed forms'; the cut
-//! is made of the part as it is written. A net that is none of these leaves the pick to the routes after this one.
+//! is made of the part as it is written. Where the walls at the picked edge all read as planes the crease trim
+//! answers, as for planes ([`Column::curved`]). A net that is none of these leaves the pick to the routes after this one.
 //!
 //! **Left to the outline** ([`EdgeOverflow::KeepEdges`]): the round of one picked edge whose top has an edge facing it.
 //! That edge may be the one to keep, which the outline's routes decide; `F` narrowing to a corner has none.
@@ -406,7 +407,8 @@ impl Column {
             &mut nets,
             budget,
             cx,
-        )? || !self.bitten(body, &nets)
+        )? || !self.curved(body, &nets)
+            || !self.bitten(body, &nets)
         {
             return Ok(None);
         }
@@ -456,6 +458,25 @@ impl Column {
         let at = plane.frame().origin();
         let up = crate::cliff::outward_on(body, self.top, s, at)?;
         Some(Down { at, down: -up })
+    }
+
+    /// Whether the picked wall, or a wall at one of the picked edge's ends, is curved as it is read:
+    /// an edge between two nets that bow by less than the tolerance can be an arc, and between
+    /// planes the crease trim answers.
+    fn curved(&self, body: &Brep, nets: &Nets) -> bool {
+        let Some(edge) = body.edge(self.edge) else {
+            return false;
+        };
+        let at_an_end = |o: EdgeId| {
+            body.edge(o)
+                .is_some_and(|o| o.ends().iter().any(|v| edge.ends().contains(v)))
+        };
+        self.others
+            .iter()
+            .filter(|(o, _)| at_an_end(*o))
+            .map(|(_, side)| *side)
+            .chain([self.wall])
+            .any(|f| !matches!(nets.surface(body, f), None | Some(Surface::Plane(_))))
     }
 
     /// Whether each curved wall at the picked edge's ends is hollow and meets the picked wall at a

@@ -564,3 +564,33 @@ fn a_tab_on_a_leaning_wall_is_never_cut_off() {
         }
     }
 }
+
+/// A slab 30 x 10 with hollow bites at both ends of its side, the side's top edge rounded by 12:
+/// asked to roll past the edge below it, the round takes the side whole. Volumes by quadrature.
+#[test]
+fn a_side_with_an_edge_facing_the_pick_is_rolled_past() {
+    let slab = block([0.0, -20.0, 0.0], [30.0, 40.0, 10.0]);
+    let body = [20.0, -20.0].iter().fold(slab, |b, y| {
+        cut(&b, &cylinder([-1.0, *y, 5.0], [1.0, 0.0, 0.0], 10.0, 40.0))
+    });
+    let pick = edge_at(&body, [30.0, 0.0, 10.0]);
+    let opts = BlendOptions {
+        edge_overflow: scx_blend::EdgeOverflow::RollPast,
+        ..Default::default()
+    };
+    for of in [&body, &nets(&body)] {
+        for (ask, gone) in [
+            (round_ask as Ask, 649.212_337),
+            (chamfer_ask, 1_460.743_932),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let got = with_proofs(proofs, |cx| {
+                    scx_blend::blend_with(of, &[ask(vec![pick], 12.0)], &opts, cx)
+                })
+                .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+                let left = vol(of) - vol(&got.done.body);
+                assert!((left - gone).abs() < 1e-4, "{proofs:?}: {left} not {gone}");
+            }
+        }
+    }
+}

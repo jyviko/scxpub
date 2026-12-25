@@ -163616,6 +163616,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   Putting the part on those surfaces first (`flat::put_on`) was tried and dropped: it refuses an edge that records a proved non-zero distance, which
   every traced edge of a taper or a slanted bore under a round rim does. Cut as written, 180 blends on nets (36 parts, 5 blends, both modes) give
   what the closed forms give, built or refused. With promotion off, as the lab blends its twins, nothing is read and the old refusal stands.
+  Where the walls at the picked edge all read as planes the crease trim answers, as for planes: an edge between two nets bowed by 1e-5 is an arc.
+- One picked round under `EdgeOverflow::KeepEdges` whose top has an edge facing the picked one (no corner shared) is left to the outline's routes,
+  which keep that edge or refuse by name. Found by `net_runoff`: a side 10 deep under a round of 12 was rolled past where the edge was to be kept.
 - Still refused: a neck that opens inside the blend's solid, or a blend that reaches the part's far end.
 - Pin functions ported: none. Sampled: none new. Retries: none.
-- Tests: `face_used_up.rs`, five of them for this row, volumes by quadrature, both modes, on the closed forms and on nets (the tab only as built).
+- Tests: `face_used_up.rs`, six of them for this row, volumes by quadrature, both modes, on the closed forms and on nets (the tab only as built).
