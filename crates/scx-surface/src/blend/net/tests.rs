@@ -637,7 +637,9 @@ fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
             for i in 1..16 {
                 let t = lo + (hi - lo) * f64::from(i) / 16.0;
                 let st = super::station::solve(&b, t).unwrap();
-                let exact = super::section_controls(&b, n.layout, &st.near(), &mut memo).unwrap();
+                let exact =
+                    super::section_controls(&b, n.layout, &st.near(), Approach::Above, &mut memo)
+                        .unwrap();
                 for k in 0..=8 {
                     let tau = f64::from(k) / 8.0;
                     let p = super::eval_layout(n.layout, &exact, tau).unwrap();
@@ -2446,6 +2448,64 @@ fn a_bend_near_the_end_of_the_range_is_a_bend() {
     assert!(c.is_none(), "{c:?}");
 }
 
+/// The rolling ball of the linear law `law` over the spine that runs straight, `x = t`, to 10 and
+/// bends, `y = 0.04 (t - 10)^2`, past it, between `z = 0` and `y = 0`; the same `backwards`.
+fn round_on_a_bend(law: [f64; 2], backwards: bool) -> Blend {
+    let mut p = vec![
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        [20.0, 4.0, 0.0],
+    ];
+    let mut law = law;
+    if backwards {
+        p.reverse();
+        law.reverse();
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 10.0, 20.0, 20.0, 20.0]).unwrap();
+    let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, p, None).unwrap()));
+    let law = Law::new(Measure::Radius, LawRound::RollingBall, &law, 0.0, 0.05).unwrap();
+    let on = |z: Vec3| Support::new(Arc::new(plane(Point3::ORIGIN, z)), Side::Front, edge_rail());
+    Blend::new(
+        [on(Vec3::new(0.0, 0.0, 1.0)), on(Vec3::new(0.0, 1.0, 0.0))],
+        spine,
+        Size::Law(law),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Truth row (PF6966): the touch circle jumps where the spine of
+/// `a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides` starts to bend, its centre by
+/// 0.031 and the middle of its arc by 0.0129, its feet and the ball's centre staying: the balls are not one round across it, whichever way the radius goes. A
+/// law whose circle turns by less than the accuracy is, and so is either part by itself.
+#[test]
+fn a_round_does_not_run_over_a_jump_of_its_touch_circle() {
+    for law in [[2.0, 3.0], [3.0, 2.0]] {
+        for backwards in [false, true] {
+            let b = round_on_a_bend(law, backwards);
+            let folds = |a: f64, z: f64| {
+                b.balls_fold(run(a, z), AIM, [false; 2], &Stop::new())
+                    .unwrap()
+            };
+            let over = folds(2.0, 13.0);
+            assert!(
+                matches!(over, Folding::Undecided { radius } if (radius - 2.5).abs() < 1e-9),
+                "{law:?} {backwards}: {over:?}"
+            );
+            assert_eq!(folds(2.0, 10.0), Folding::Clear, "{law:?} {backwards}");
+            assert_eq!(folds(10.0, 13.0), Folding::Clear, "{law:?} {backwards}");
+        }
+    }
+    let slight = round_on_a_bend([2.0, 2.0 + 1e-7], false);
+    assert_eq!(
+        slight
+            .balls_fold(run(2.0, 13.0), AIM, [false; 2], &Stop::new())
+            .unwrap(),
+        Folding::Clear
+    );
+}
+
 /// Truth row (PF6407, t2 1222aQ): a touch circle at a spine's knot where the spine starts to
 /// bend is its own side's. The spine is `x = t` to 10 and `y = 0.04 (t - 10)^2` past it, the
 /// supports `z = 0` and `y = 0`, the radius 2.5 there and growing by `r' = 0.05`. The centre's
@@ -2454,31 +2514,7 @@ fn a_bend_near_the_end_of_the_range_is_a_bend() {
 /// round ending at its high parameter reads it from below and one starting there from above.
 #[test]
 fn a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides() {
-    let points = [
-        [0.0, 0.0, 0.0],
-        [5.0, 0.0, 0.0],
-        [15.0, 0.0, 0.0],
-        [20.0, 4.0, 0.0],
-    ];
-    let blend = |backwards: bool| {
-        let (mut p, mut law) = (points.to_vec(), vec![2.0, 3.0]);
-        if backwards {
-            p.reverse();
-            law.reverse();
-        }
-        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 10.0, 20.0, 20.0, 20.0]).unwrap();
-        let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, p, None).unwrap()));
-        let law = Law::new(Measure::Radius, LawRound::RollingBall, &law, 0.0, 0.05).unwrap();
-        let on =
-            |z: Vec3| Support::new(Arc::new(plane(Point3::ORIGIN, z)), Side::Front, edge_rail());
-        Blend::new(
-            [on(Vec3::new(0.0, 0.0, 1.0)), on(Vec3::new(0.0, 1.0, 0.0))],
-            spine,
-            Size::Law(law),
-            Section::Circle,
-        )
-        .unwrap()
-    };
+    let blend = |backwards: bool| round_on_a_bend([2.0, 3.0], backwards);
     let (r, dr) = (2.5, 0.05);
     let want = |along: f64| {
         let d = Vec3::new(along, dr, dr);
@@ -2506,6 +2542,90 @@ fn a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides() {
             (got - radius).abs() <= 1e-9,
             "{backwards} {side:?}: {got} vs {radius}"
         );
+    }
+}
+
+/// Truth row (PF6966): a net that ends at the knot of
+/// `a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides` ends on the circle of its own
+/// side, in every mode. Its last row read from the knot's far side is the next round's circle,
+/// 0.0129 away half way round, and the spans beside it halve toward the knot to the floor.
+#[test]
+fn a_net_ends_on_its_own_sides_touch_circle_at_a_spines_knot() {
+    let (r, dr) = (2.5, 0.05);
+    for backwards in [false, true] {
+        for from_below in [true, false] {
+            let b = round_on_a_bend([2.0, 3.0], backwards);
+            let turns = from_below == backwards;
+            let along = if from_below {
+                run(if backwards { 7.0 } else { 2.0 }, 10.0)
+            } else {
+                run(10.0, if backwards { 18.0 } else { 13.0 })
+            };
+            let d = Vec3::new(if turns { 1.0 - 0.08 * r } else { 1.0 }, dr, dr);
+            let m = Vec3::new(0.0, 0.0, -r);
+            let off = d * (m.dot(d) / d.dot(d));
+            let (centre, radius) = (Point3::new(10.0, r, r) + off, (m - off).length());
+            let proved = net(&b, along, 1e-6);
+            let sampled = b
+                .to_nurbs_sampled(
+                    along,
+                    &[],
+                    &[],
+                    1e-6,
+                    NetFit::Exact,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+            for n in [&proved, &sampled] {
+                let dom = n.net().domain();
+                let u = if from_below {
+                    dom.x_interval().max()
+                } else {
+                    dom.x_interval().min()
+                };
+                for k in 0..=8 {
+                    let v = dom.y_interval().min() + dom.y_interval().length() * f64::from(k) / 8.0;
+                    let p = Point3::from_array(n.net().point([u, v], ABOVE).unwrap()) - centre;
+                    let apart = (p.length() - radius).abs().max(p.dot(d).abs());
+                    assert!(apart <= 1e-9, "{backwards} {from_below} {v}: {apart}");
+                }
+                let least = (n.spans().iter())
+                    .map(|s| s.along().length())
+                    .fold(f64::INFINITY, f64::min);
+                assert!(least > 0.1, "{backwards} {from_below}: a span of {least}");
+            }
+        }
+    }
+}
+
+/// A span's control points that make no net are refused by what is wrong with them.
+#[test]
+fn a_spans_fault_is_named() {
+    use super::{SpanCause, coefs_fault};
+    let row = |w: f64| vec![[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, w]];
+    assert_eq!(coefs_fault(&[row(1.0), row(0.5)]), None);
+    assert_eq!(
+        coefs_fault(&[row(1.0), row(-0.5)]),
+        Some(SpanCause::Weight(-0.5))
+    );
+    assert_eq!(coefs_fault(&[row(f64::NAN)]), Some(SpanCause::NotFinite));
+}
+
+/// The sections a sampled span end is differenced from are refused where one has other control
+/// points than the rest: a touch circle of five beside a great circle of three was read as if the
+/// missing two stood at nought (row PF6966). Every section of one blend now has as many, so no
+/// blend reaches the refusal.
+#[test]
+fn sections_of_other_lengths_have_no_difference() {
+    use super::{NetError, SpanCause, rows_alike};
+    let row = |n: usize| vec![[0.0, 0.0, 0.0, 1.0]; n];
+    let (q, t) = (row(5), [0.5, 0.75]);
+    assert_eq!(rows_alike(&q, [&row(5), &row(5)], t), Ok(()));
+    assert_eq!(rows_alike(&q, [], t), Ok(()));
+    for beside in [[&row(5), &row(3)], [&row(6), &row(5)]] {
+        let cause = SpanCause::Shape;
+        assert_eq!(rows_alike(&q, beside, t), Err(NetError::Span { t, cause }));
     }
 }
 
@@ -3501,6 +3621,7 @@ fn rail_knot(t: f64, rails: [[f64; 3]; 2]) -> super::Knot {
         },
         q,
         before: None,
+        q_below: None,
     }
 }
 
@@ -4483,7 +4604,9 @@ fn a_sampled_net_is_cut_where_a_foot_crosses_a_walls_knot_line() {
                     // a foot on the line itself: no box about it lies in one piece
                     continue;
                 };
-                let exact = super::section_controls(&b, n.layout, &st.near(), &mut memo).unwrap();
+                let exact =
+                    super::section_controls(&b, n.layout, &st.near(), Approach::Above, &mut memo)
+                        .unwrap();
                 for k in 0..=8 {
                     let tau = f64::from(k) / 8.0;
                     let p = super::eval_layout(n.layout, &exact, tau).unwrap();
@@ -4566,7 +4689,8 @@ fn a_net_over_a_jump_stops_halving_and_states_its_gap() {
             let Ok(st) = super::station_as(&b, t, super::How::Sampled) else {
                 continue;
             };
-            let exact = super::section_controls(&b, n.layout, &st, &mut memo).unwrap();
+            let exact =
+                super::section_controls(&b, n.layout, &st, Approach::Above, &mut memo).unwrap();
             for k in 0..=11 {
                 let tau = f64::from(k) / 11.0;
                 let p = super::eval_layout(n.layout, &exact, tau).unwrap();

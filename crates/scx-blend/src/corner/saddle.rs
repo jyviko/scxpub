@@ -2025,6 +2025,7 @@ mod tests {
             slight: false,
             owed: None,
             contact: None,
+            beside: None,
         }
     }
 

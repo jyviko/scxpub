@@ -30,7 +30,13 @@
 //! corner ball's zone (where its circles lie apart) or the pieces' crossing (where they run
 //! past each other) joins them ([`crate::law_corner`]).
 //!
-//! Asks with no law of several pieces or edges cost one scan of the asks and nothing else.
+//! A touch circle also differs where the edge's own curvature jumps, inside one edge (a spline
+//! that runs straight and then bends, as [`crate::law_corner`]'s line into an arc): the ball's
+//! centre goes on at another speed, so the radius changes at another rate along its way. The
+//! edge is cut there too ([`bends`], row `PF6966`), and the pieces meet as at the law's corners.
+//!
+//! Asks with no law of several pieces or edges, or on such an edge, cost one scan of the asks
+//! and of their edges' curves and nothing else.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,9 +85,95 @@ pub(crate) struct Cut {
     pub not_mapped: Vec<(EdgeId, LawUnmapped)>,
 }
 
+/// A knot inside an edge where its curve is not smooth to the second order.
+#[derive(Debug, Clone, Copy)]
+struct Bend {
+    /// The parameter.
+    t: f64,
+    /// How far the unit tangent turns there (its chord).
+    turn: f64,
+    /// How far the curvature jumps there.
+    jump: f64,
+}
+
+/// The [`Bend`]s of `edge` where the curvature jumps: a NURBS curve's knots that leave it no
+/// second derivative. Empty for every other curve.
+fn bends(body: &Brep, edge: EdgeId) -> Vec<Bend> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(edge).map(scx_brep::Edge::shape)
+    else {
+        return Vec::new();
+    };
+    let Curve::Nurbs(n) = curve else {
+        return Vec::new();
+    };
+    let knots = n.knot_vector();
+    // the unit tangent and the curvature on one side
+    let read = |t: f64, side: Approach| {
+        let [d1, d2] = curve.jet::<2>(t, side).d;
+        let speed2 = d1.dot(d1);
+        (
+            d1 * (1.0 / d1.length()),
+            (d2 - d1 * (d1.dot(d2) / speed2)) * (1.0 / speed2),
+        )
+    };
+    (knots.breakpoints())
+        .filter(|&(t, times)| {
+            times + 1 >= knots.degree() && interval.min() < t && t < interval.max()
+        })
+        .map(|(t, _)| {
+            let (below, above) = (read(t, Approach::Below), read(t, Approach::Above));
+            Bend {
+                t,
+                turn: (above.0 - below.0).length(),
+                jump: (above.1 - below.1).length(),
+            }
+        })
+        .filter(|b| b.jump > 0.0)
+        .collect()
+}
+
+/// Whether the touch circle of `law`'s ball on `edge` turns at the bend `at` by enough to part
+/// the round there: `r` the radius and `r'` its rate along the edge, the centre stands about `r`
+/// off the edge, so its speed jumps by `r jump`, its direction against the feet by `r' r jump` and
+/// the circle's middle by `r` times that. The estimate is out by what the faces' angle and the
+/// edge's bend make of it, so a sixteenth of the accuracy `tol` is asked: a cut too many meets
+/// in one circle, and one too few is still read by [`scx_surface::blend::Blend::balls_fold`],
+/// which refuses it.
+///
+/// Not where the tangent itself turns by enough to move the ball, `r turn` past `tol`: the two
+/// sides then have two balls and no corner ball to share.
+///
+/// `law` is placed on `edge` with the piece that holds the bend.
+fn parts(law: &crate::EdgeLaw, body: &Brep, edge: EdgeId, at: Bend, tol: f64) -> bool {
+    let read = || -> Option<[f64; 2]> {
+        let g = body.edge(edge)?;
+        let EdgeShape::Curve { curve, interval } = g.shape() else {
+            return None;
+        };
+        // over a stretch beside the bend, inside its piece of the law
+        let past = at.t + 1e-10 * interval.length();
+        let on = law.on(edge, curve, [at.t, past], g.ends()).ok()?;
+        // both read from above, so their quotient is the rate along the length on either side
+        let speed = curve.jet::<1>(at.t, Approach::Above).d[0].length();
+        let r = on.at(at.t);
+        Some([r * r * (on.rate(at.t) / speed).abs() * at.jump, r * at.turn])
+    };
+    read().is_some_and(|[by, moved]| by > tol / 16.0 && moved <= tol)
+}
+
+/// A place an edge is cut at: its parameter, and the law's pieces that hold the edge above it
+/// and below it (one piece at a [`Bend`], two at a break).
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    t: f64,
+    above: usize,
+    below: usize,
+}
+
 /// [`Cut`] of `body` for `asks`; `None` where no ask's law has more than one piece or edge, nor
 /// varies on an edge that is no line or circle (its arc-length map is then made here, once, and
-/// placed; row `PF5833`).
+/// placed; row `PF5833`). An edge whose curvature jumps is cut there too, where a rolling ball's
+/// touch circle jumps with it ([`bends`]).
 ///
 /// # Errors
 ///
@@ -115,6 +207,7 @@ pub(crate) fn cut(
             cause: TraceError::Size { edge, cause },
         })
     };
+    let tol = cx.doc.resolution().approx().mm();
     let mut draft = body.clone().into_draft();
     let mut out = asks.to_vec();
     let mut back = BTreeMap::new();
@@ -184,33 +277,57 @@ pub(crate) fn cut(
             let Some((first, inner)) = inner_breaks(law, [s0, s1], unsure) else {
                 return Err(breaks());
             };
-            // each break's parameter, in the law's order, with the piece that starts there
-            let mut at: Vec<(f64, usize)> = inner
+            let up = length > 0.0;
+            // each break's parameter, with the pieces either side of it: the one starting there
+            // lies above it where the law runs up the parameter, below it where it runs down
+            let mut at: Vec<Place> = inner
+                .clone()
                 .map(|j| {
                     let u = tf + law.breaks().get(j).copied().unwrap_or(f64::NAN) * length;
-                    (map.as_ref().map_or(u, |m| m.inverse(u)), j)
+                    let t = map.as_ref().map_or(u, |m| m.inverse(u));
+                    let (above, below) = if up { (j, j - 1) } else { (j - 1, j) };
+                    Place { t, above, below }
                 })
                 .collect();
             if !apart(body, e, [lo, hi], &at) {
                 return Err(breaks());
             }
-            // cut from the top of the parameter down: `e` keeps the bottom each time. The
-            // stretch above a cut lies on the piece starting there where the law runs up the
-            // parameter, on the one ending there where it runs down
-            let up = length > 0.0;
-            at.sort_by(|a, b| b.0.total_cmp(&a.0));
+            // the ball's round with a section of its own circle: the others' sections do not
+            // turn with the centre's way
+            if law.round() == LawRound::RollingBall && ask.section == Section::Circle {
+                for bend in bends(body, e) {
+                    let u = map.as_ref().map_or(bend.t, |m| m.map(bend.t));
+                    let past =
+                        |&j: &usize| (law.breaks().get(j)).is_some_and(|&b| b <= (u - tf) / length);
+                    let j = first + inner.clone().filter(past).count();
+                    let whole = [tf, tf + length];
+                    let here = crate::EdgeLaw::clone(law).placed_along(e, whole, map.clone(), j);
+                    if !parts(&here, body, e, bend, tol) {
+                        continue;
+                    }
+                    at.push(Place {
+                        t: bend.t,
+                        above: j,
+                        below: j,
+                    });
+                    // on a break or an end of the edge already
+                    if !apart(body, e, [lo, hi], &at) {
+                        at.pop();
+                    }
+                }
+            }
+            // cut from the top of the parameter down: `e` keeps the bottom each time
+            at.sort_by(|a, b| b.t.total_cmp(&a.t));
             let mut cut = Vec::with_capacity(at.len() + 1);
-            let mut bottom = if up { first } else { first + at.len() };
-            for &(t, j) in &at {
-                let (_, new) = draft.split_edge(e, t).map_err(|c| match c {
+            for p in &at {
+                let (_, new) = draft.split_edge(e, p.t).map_err(|c| match c {
                     SplitError::Full(_) => InsertError::Full,
                     _ => breaks(),
                 })?;
                 back.insert(new, e);
-                cut.push((new, if up { j } else { j - 1 }));
-                bottom = if up { first } else { j };
+                cut.push((new, p.above));
             }
-            cut.push((e, bottom));
+            cut.push((e, at.last().map_or(first, |p| p.below)));
             for &(piece, j) in &cut {
                 placed_law = placed_law.placed_along(piece, [tf, tf + length], map.clone(), j);
             }
@@ -1276,12 +1393,12 @@ fn inner_breaks(
 /// each lies inside it, no two one parameter, and each piece reaches farther from its start than
 /// the zone of the body's resolution at its middle or its end, so that it is an edge of the body
 /// and not one point of it.
-fn apart(body: &Brep, e: EdgeId, [lo, hi]: [f64; 2], at: &[(f64, usize)]) -> bool {
+fn apart(body: &Brep, e: EdgeId, [lo, hi]: [f64; 2], at: &[Place]) -> bool {
     let Some(EdgeShape::Curve { curve, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
         return false;
     };
     let least = body.resolution().zone().mm();
-    let mut ts: Vec<f64> = at.iter().map(|a| a.0).collect();
+    let mut ts: Vec<f64> = at.iter().map(|a| a.t).collect();
     ts.push(hi);
     ts.sort_by(f64::total_cmp);
     let mut from = lo;

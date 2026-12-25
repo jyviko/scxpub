@@ -221,6 +221,7 @@ mod l_prism_turn;
 mod ladder_fold;
 mod law;
 mod law_arc_length;
+mod law_bend;
 mod law_chain;
 mod law_ends;
 mod law_half_rod_mesh;

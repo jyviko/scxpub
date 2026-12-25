@@ -166008,3 +166008,105 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+## PF6966 as built (12-24, area-lab-law-bend-5): a ball of changing size along an edge that starts to bend
+
+One smooth edge may run straight and then bend (a spline whose curvature jumps at a knot). A ball whose radius changes
+along it touches the round before the jump and the round after it on two circles through the same two feet: its centre goes
+on at another speed, so the radius changes at another rate along the centre's way. Under Sample scx
+refused all ten tried (a net with no weights); under Prove it built all ten as one face over the jump, though four of those faces
+fold (the Full check names the four; the operation returned them all the same). The pin builds four.
+
+**What the two circles do.** From the exact balls, with no kernel. The front is `y = 0.01 (x - 20)^2` to x = 20, then
+`0.05 (x - 20)^2` to 28, bending into the material or out of it, the law even in the edge's length (PF5833). The distance is between the circles' middles.
+
+| bend | radius | circles | crease | faces in scx | faces in the pin | pin's face off the exact round |
+|---|---|---|---|---|---|---|
+| in | 2 to 3 | 0.0119 mm apart | none | 9 | 7 | 1.5e-5 mm |
+| in | 3 to 2 | 0.0081 mm past each other | 0.18 deg | 8 | refuses | |
+| in | 1 to 5 | 0.111 mm apart | none | 9 | refuses | |
+| in | 5 to 1 | 0.029 mm past each other | 0.67 deg | 8 | refuses | |
+| in | 2 to 2.05 | 0.0003 mm apart | none | 9 | 7 | 6.0e-8 mm |
+| out | 2 to 3 | 0.0062 mm past each other | 0.14 deg | 8 | refuses | |
+| out | 3 to 2 | 0.0046 mm apart | none | 9 | 7 | 4.5e-6 mm |
+| out | 1 to 5 | 0.044 mm past each other | 0.75 deg | 8 | refuses | |
+| out | 5 to 1 | 0.017 mm apart | none | 9 | refuses | |
+| out | 2 to 2.05 | 0.0002 mm past each other | 0.006 deg | 8 | 7 | 2.5e-8 mm |
+
+- Apart: a strip of the ball itself lies between the two rounds, tangent to both. It is a face of its own, an exact sphere,
+  as at a corner of the law (`law_corner`'s `Dip`): 9 faces.
+- Past each other: the two rounds cross and the body has a crease there, an edge: 8 faces.
+- **Face count differs from solidcore's** in the four bodies both build: 9, 9, 9 and 8 against 7. The names of the round's
+  faces differ with it. The pin runs one face over the jump. Its four bodies do not fold, and are solids that keep
+  scx's contract; the Full check was not asked of them.
+- One bound: circles nearer than the resolution (1e-5) are one circle, so the two rounds meet in one edge that records how
+  far it stands off each, with no face and no sliver between (`law_corner::classify`, was half of that). Sample and Prove
+  give the same faces.
+
+**What was changed**
+
+- `law_split::cut` cuts a rolling ball's edge where its curvature jumps enough to part the circles (`bends`, `parts`).
+- `station::feet_on_lines`, `knot_lines`: a foot on its wall's knot line keeps its side; its rate is read with the foot held
+  on the line. Off the line, Newton's last rounding could lose it.
+- A net that ends where the spine has a knot or ends takes its last row from its own side (`Knot::ending`), not the next
+  round's circle.
+- `net/lines.rs::one_branch` joins two spans only where the touch circle does not jump by more than the tolerance.
+- On the NURBS twin the run past the edge's end starts 1.8e-7 past the wall's end, and its first span, 2.4e-7 long, was read as
+  creeping toward a limit point. PF7460 lets such a span off (`leaves_line_behind`); this row has no rule of its own for it.
+- `NetError::Span` names a span whose control points make no net; a literal NaN weight stood in for it. `rows_alike` refuses
+  rows of unequal length before they are differenced.
+
+**Checked.** The law runs evenly in the edge's length (PF5833), so the bend's place in it is read through the length's map.
+Volumes in mm3, the integral over the exact balls apart from both kernels; scx gives one figure in Sample and Prove:
+
+| bend | radius | integral | scx | pin |
+|---|---|---|---|---|
+| in | 2 to 3 | 3568.206611 | 3568.206612 | 3568.206611 |
+| in | 3 to 2 | 3567.895731 | 3567.895734 | refuses |
+| in | 1 to 5 | 3545.580294 | 3545.580296 | refuses |
+| in | 5 to 1 | 3543.588048 | 3543.588052 | refuses |
+| in | 2 to 2.05 | 3581.673621 | 3581.673638 | 3581.673621 |
+| out | 2 to 3 | 9216.159536 | 9216.159536 | refuses |
+| out | 3 to 2 | 9216.470052 | 9216.470053 | 9216.470051 |
+| out | 1 to 5 | 9189.285001 | 9189.285003 | refuses |
+| out | 5 to 1 | 9191.228418 | 9191.228421 | refuses |
+| out | 2 to 2.05 | 9230.743298 | 9230.743316 | 9230.743298 |
+
+So the face counts do not come from a wrong round on either side: where both build, both bodies take the balls' volume, and the
+pin's one face runs over a strip or a crease that scx keeps. `law_bend.rs` holds the
+ten and four slighter laws, plain and NURBS twin, in both modes, and a law of two pieces with the bend inside one of them, to the
+volume, the faces, a Full check with no finding and nothing undecided, and the contract.
+
+**The folded faces on main.** Read at bc3081b288 under Prove, on the stored net from x = 19.7 to 20.3 at 20,001 places along it: how
+far the one face runs back along the edge at the middle of its arc (a fold), and how far it stands off the exact balls at most.
+
+| bend | radius | runs back | off the balls |
+|---|---|---|---|
+| in | 3 to 2 | 0.0038 mm | 1.4e-5 mm |
+| in | 5 to 1 | 0.024 mm | 1.8e-4 mm |
+| out | 2 to 3 | 0.0019 mm | 7.3e-6 mm |
+| out | 1 to 5 | 0.039 mm | 2.6e-4 mm |
+
+These are the four larger laws whose circles pass each other. `balls_fold`, which should refuse such a round by name, certified it. The
+Full check does see the four: `SurfaceFlaw` `Folds`, by samples, plain and twin alike (read 12-24 on main). A check at `Import` and the
+contract do not ask for folds, and the class stays `Solid` beside findings, so by those the bodies passed; the volume was right to 5e-6.
+The search that proves a fold (`FaceFolds`) did not look at them: a round is stored as a blend, and it asked NURBS faces only (row
+`PF7894`; `PF7199` asks blends too, and finds these four and none of the other six). The other six do not run back; in 1 to 5 stands
+4.4e-4 mm off the balls. Here no net runs back in any of the ten, and `balls_fold` refuses a round run over such a jump.
+
+**Costs** (instructions of the op alone, release, as the pin's probe). Bending in, 2 to 3: 0.87 G in Sample, 1.22 G in Prove, the
+pin about 9 G. 2 to 2.05: 0.84 G, 1.19 G, about 9 G. Two unrelated rounds in Sample, before (2b90afc7e5) and after: a net ending
+at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one with a spine knot (pt-9575857838447246 #0) 2.345 and
+2.403 G, the pin 15.829. The second is a slow-down of 2.5%: both sides of the knot read the feet's rate on their lines (`knot_with`).
+
+- sampled: no new site. retries: none. splits: none. solidcore bugs: none (its four bodies stand off the round by at most
+  1.5e-5 mm).
+- `knot_with` asks for a knot line where the spine's own curve ends as well as at its knots. Asked at every span end it moved
+  stored rates on unrelated Sample nets, so it is not.
+- The end of a rail (`leave/sampled.rs`, `root_sampled`): the sampled search for where a rail leaves its face closes to a few ulps, and the feet it reads carry their own
+  rounding, so its window could stand beside the crossing: `[1.4000000000000004, 1.400000000000002]` for a wall that ends at `1.4000000000000001`. The end was then the
+  window's middle, not the spine's knot `leaves_at` looks for in it, and the edge held a tail of 1e-15 on the wall carried on, where the rail turns (the Full check's
+  `Kink`; 1 to 5 bending in, NURBS twin). The window stays as it is, for which edge is crossed and which crossing comes first. The spine's end, or a turn of the
+  rail, within the last places of the rail's point (16 eps, over the spine's speed) of the window is only proposed (`Leaver::beside`): the rail is read there from the
+  run's side, and its run ends there where its point is the crossing's to its bound and those places and on the edge crossed. How far it moved is added to the leave's gap.
+  In the seven corpora under Sample this is read 21 times beside the laws here, always at an end or a turn 4e-14 mm or less from the crossing; no verdict changes.

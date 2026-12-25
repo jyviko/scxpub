@@ -12,8 +12,8 @@
 //! ends. Where the law's slope changes the circles differ, and how they lie decides the
 //! corner, as the pin's `classify` does: along the edge, the middle of the circle after lies
 //!
-//! - within the approximation tolerance of the one before: the pieces meet on one circle
-//!   (`Matching`), one edge between them;
+//! - within the resolution of the one before: the two are one place, so the pieces meet on one
+//!   circle (`Matching`), one edge between them that records how far it stands off each;
 //! - ahead of it: the law dips (each cone's circle leans toward its larger balls, away from
 //!   the corner), the pieces end apart on their circles, and the corner ball's sphere fills
 //!   the zone between them, a face of its own (`Dip`; the pin's `sphere_zone`, here the
@@ -187,7 +187,7 @@ pub(crate) fn solve(
         .ok_or(CornerError::Shape)?
         .as_vec();
     let mid = |s: &Side| s.arc.0.point(s.arc.1.mid());
-    let kind = classify(mid(&two) - mid(&one), along, res.approx().mm());
+    let kind = classify(mid(&two) - mid(&one), along, res.zone().mm());
     match kind {
         Kind::Matching => {
             let ribs = on_one(all, [&one, &two], res, budget, stop)?;
@@ -314,7 +314,8 @@ pub(crate) fn solve(
 }
 
 /// The pin's `classify` of one corner: how far the circle after's middle lies ahead of the
-/// one before's (`gap`) along the edge (`along`), against `tol`.
+/// one before's (`gap`) along the edge (`along`), against `tol`, the resolution: a zone or a
+/// crossing narrower than it is no face and no edge of its own.
 pub(crate) fn classify(gap: Vec3, along: Vec3, tol: f64) -> Kind {
     let ahead = gap.dot(along);
     if ahead > tol {
@@ -384,7 +385,7 @@ pub(crate) fn net_kind(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -
         return None;
     };
     let (one, two) = (touch(body, plan, a, v)?, touch(body, plan, b, v)?);
-    Some(classify(two.mid - one.mid, one.toward, res.approx().mm()))
+    Some(classify(two.mid - one.mid, one.toward, res.zone().mm()))
 }
 
 fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {

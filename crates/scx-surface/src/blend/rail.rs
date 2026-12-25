@@ -2094,6 +2094,22 @@ impl Blend {
         station::feet_settled_from(self, t, [p.x, p.y, q.x, q.y])
     }
 
+    /// [`Self::feet_settled_from`] with the spine read from `side`: at a knot or an end of the
+    /// spine, the feet its piece on that side has.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::feet_from`].
+    pub fn feet_settled_on_side(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        side: Approach,
+    ) -> Result<FeetNear, StationError> {
+        let [p, q] = seed;
+        station::feet_settled_on_side(self, t, [p.x, p.y, q.x, q.y], side)
+    }
+
     /// The feet at `t` (Newton from `seed`, [`Blend::feet_from`]) and their derivative along
     /// `t`, the spine read from `side`, in `f64` with no proof: the middle of the station's
     /// series at the point where its box test holds there ([`Blend::rail_knot`]'s derivative,

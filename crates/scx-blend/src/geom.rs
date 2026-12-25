@@ -2725,15 +2725,9 @@ fn tangent_end_stations(
         .iter()
         .filter(|l| l.smooth() && first(l))
         .map(|l| {
-            let turns: Vec<f64> = run
-                .joints()
-                .iter()
-                .filter(|x| x.line().support == l.rail())
-                .map(scx_surface::blend::NetJoint::t)
-                .collect();
             let own = tv.get(l.end()).copied().unwrap_or(f64::NAN);
             // the selected leave; the trim's endpoint is fixed later and may differ slightly
-            let t = leaves_at(run.blend().spine(), own, l.t(), &turns);
+            let t = rail_end(run, own, l);
             let rail = l.rail();
             let contact = run
                 .faces()
@@ -2745,7 +2739,8 @@ fn tangent_end_stations(
                 .map(|(axis, knot)| scx_surface::blend::Contact {
                     unknown: 2 * rail + axis,
                     knot,
-                    window: l.t(),
+                    // to the run's end, where that is beside the crossing
+                    window: [l.t()[0].min(t), l.t()[1].max(t)],
                 });
             (t, contact)
         })
@@ -3247,6 +3242,35 @@ pub(crate) fn square_ended(
     one_face(run, faces)
 }
 
+/// Where rail `l.rail()` of `run` ends at the leave `l`, the edge's own end there `own`: where
+/// a sampled crossing was read to end beside its window ([`Leave::beside`]), else in the window
+/// ([`leaves_at`]).
+fn rail_end(run: &Run, own: f64, l: &Leave) -> f64 {
+    l.beside
+        .unwrap_or_else(|| leaves_at(run.blend().spine(), own, l.t(), &rail_turns(run, l.rail())))
+}
+
+/// Where rail `j` of `run` turns: its own joints.
+pub(crate) fn rail_turns(run: &Run, j: usize) -> Vec<f64> {
+    run.joints()
+        .iter()
+        .filter(|x| x.line().support == j)
+        .map(scx_surface::blend::NetJoint::t)
+        .collect()
+}
+
+/// Whether `spine` has a knot at `t`: for a joined spine (row `PF2406`), a joint, a knot of one
+/// of its pieces or an end.
+pub(crate) fn has_knot(spine: &Spine, t: f64) -> bool {
+    match spine.single() {
+        Some(Curve::Nurbs(n)) => n.knots().contains(&t),
+        Some(_) => false,
+        None => {
+            spine.ends().contains(&Some(t)) || spine.breaks(t.next_down(), t.next_up()).contains(&t)
+        }
+    }
+}
+
 /// The spine parameter a rail's run ends at where it leaves its face in the certified window
 /// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there;
 /// else a joint of the rail's own (`turns`, the run's
@@ -3263,15 +3287,7 @@ pub(crate) fn square_ended(
 /// in a window of 1.3e-8); read at the joint, which the window holds as well, the edge ends
 /// where the curve turns, as the pin's rail curve is cut at its station there.
 fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2], turns: &[f64]) -> f64 {
-    // a joined spine (row `PF2406`): its joints and pieces' knots, and its ends
-    let knot = match spine.single() {
-        Some(Curve::Nurbs(n)) => n.knots().contains(&own),
-        Some(_) => false,
-        None => {
-            spine.ends().contains(&Some(own))
-                || spine.breaks(own.next_down(), own.next_up()).contains(&own)
-        }
-    };
+    let knot = has_knot(spine, own);
     // the crossing's window is read to its parameter's rounding: at the spine domain's
     // magnitude (row PF1955: a rail leaving a wall ruled past its face at the corner where the
     // spine ends, its window 5e-17 short of the end knot `0`, read through the ruled span's
@@ -3590,13 +3606,7 @@ fn ready(
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
         for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
             if let Some(l) = leave(j, end) {
-                let turns: Vec<f64> = run
-                    .joints()
-                    .iter()
-                    .filter(|x| x.line().support == j)
-                    .map(scx_surface::blend::NetJoint::t)
-                    .collect();
-                *t = leaves_at(blend.spine(), own, l.t(), &turns);
+                *t = rail_end(run, own, l);
             } else if let TraceEnd::Boundary { bracket: [a, b] } = at {
                 *t = 0.5 * (a + b);
             }

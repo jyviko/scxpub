@@ -1033,6 +1033,7 @@ pub(crate) fn run(
                         slight: false,
                         owed: None,
                         contact: None,
+                        beside: None,
                     });
                     let bracket = [h.t - dir * h.delta, h.t + dir * h.delta];
                     (bracket[1], TraceEnd::Boundary { bracket })

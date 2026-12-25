@@ -8074,6 +8074,7 @@ fn beyond_end_section(
         slight: false,
         owed: Some(Owed::RailEnd),
         contact: None,
+        beside: None,
     }))
 }
 
