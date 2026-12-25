@@ -222,7 +222,7 @@ fn short(
 /// `warnings` but the one that the part touches itself at `at` alone (row `PF8581`), which is there.
 fn besides_the_touch(warnings: &[Warning], at: [f64; 3]) -> Vec<Warning> {
     let touch = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
-    let (touches, rest): (Vec<_>, Vec<_>) = warnings.iter().partition(touch);
+    let (touches, rest): (Vec<&Warning>, Vec<&Warning>) = warnings.iter().partition(touch);
     let [w] = touches[..] else {
         panic!("{warnings:?}")
     };
@@ -240,7 +240,7 @@ fn besides_standing(
     (z, above): (f64, f64),
 ) -> Vec<Warning> {
     let left = |w: &&Warning| matches!(w.kind, WarningKind::LeftStanding { .. });
-    let (stand, rest): (Vec<_>, Vec<_>) = warnings.iter().partition(left);
+    let (stand, rest): (Vec<&Warning>, Vec<&Warning>) = warnings.iter().partition(left);
     let [w] = stand[..] else {
         panic!("{warnings:?}")
     };
