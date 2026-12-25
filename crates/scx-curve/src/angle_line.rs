@@ -839,9 +839,22 @@ mod tests {
         assert!(!up.stays(v, over(FRAC_PI_2.next_down(), PI), 0.5, true));
         // between two breaks: by the ends' enclosures
         assert!(up.stays(v, over(2.0, PI), 0.6, true) && !up.stays(v, over(2.0, PI), 0.7, true));
+        // past either end of the half turn the end arc's formula runs on: `v` is 1.705 to 1.820 and
+        // -0.820 to -0.705 here, and a multiple of the span is no break
+        let on = line(Arcs::half(), v, 0.0, 0.0, 0.0);
+        for (lo, hi, at, inner, above) in
+            [(2.8, 2.9, 1.5, 1.9, false), (-2.9, -2.8, -0.5, -0.9, true)]
+        {
+            assert!(!on.stays(v, over(lo, hi), at, above), "{at}");
+            assert!(on.stays(v, over(lo, hi), at, !above), "{at}");
+            assert!(on.stays(v, over(lo, hi), inner, above), "{inner}");
+        }
+        // a turn has a break at every multiple
+        let round = line(Arcs::turn(1.0), u, 0.0, 0.5, 0.0);
+        assert!(round.stays(u, over(12.0, 4.0 * PI), 2.0, false));
+        assert!(round.stays(u, over(-FRAC_PI_2, -1.0), -0.25, true));
         // past the pole the map turns back
         assert!(!up.stays(v, over(0.0, 7.0), 1.0, false));
-        let round = line(Arcs::turn(1.0), u, 0.0, 0.5, 0.0);
         let turn = over(0.0, 2.0 * PI);
         assert!(round.stays(u, turn, 0.0, true) && round.stays(u, turn, 1.0, false));
         assert!(!round.stays(u, over(0.0, (2.0 * PI).next_up()), 1.0, false));

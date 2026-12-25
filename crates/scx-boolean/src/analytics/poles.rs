@@ -88,7 +88,7 @@ pub fn repaired(
 }
 
 /// How far past a pole of a net, or the seam of one that closes on itself, a use may run and still be said to
-/// end there: 64 units in the last place of the end (of 1 for a smaller one), the rounding of a pcurve's
+/// end there, by the end's own size where that is over 1: `64 eps max(1, |end|)`, the rounding of a pcurve's
 /// stored angles and of its enclosure.
 const ROUNDED: f64 = 64.0 * f64::EPSILON;
 
