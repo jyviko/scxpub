@@ -98,6 +98,7 @@ impl<'a> Reads<'a> {
             name: m.name.clone(),
             kind: m.kind.clone(),
             representation: m.representation,
+            of: m.of,
             link,
             style: self.reader.style(&[Some(m.entity), link]),
             layers: self.layers.get(&m.entity).cloned().unwrap_or_default(),

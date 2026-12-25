@@ -14,7 +14,9 @@ use super::held::Holders;
 use super::pieces::Form;
 use super::reads::Reads;
 use super::soup::TessellatedMesh;
-use super::{Contexts, MAX_ITEMS, MAX_LOOK_UPS, TessellatedError, is_item, kind_name};
+use super::{
+    Contexts, MAX_ITEMS, MAX_LOOK_UPS, NotPart, TessellatedError, is_item, kind_name, layers_alone,
+};
 use crate::presentation::Style;
 
 /// What kind of tessellated item a mesh is read from.
@@ -78,6 +80,9 @@ pub struct ListedMesh {
     /// [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it names none. A
     /// mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
+    /// What it is of, where that is no part, as [`Tessellated::of`](super::Tessellated::of) says:
+    /// the product tree places no layer's mesh.
+    pub of: Option<NotPart>,
 }
 
 impl ListedMesh {
@@ -94,6 +99,7 @@ impl ListedMesh {
             representation,
             context,
             mm,
+            of: None,
         }
     }
 }
@@ -116,6 +122,8 @@ pub struct ImportedMesh {
     pub kind: MeshKind,
     /// The representation it is read in ([`ListedMesh::representation`]).
     pub representation: u64,
+    /// What it is of, where that is no part ([`ListedMesh::of`]).
+    pub of: Option<NotPart>,
     /// The exact body, shell, wire, face or surface it stands for (a solid's or face's
     /// `geometric_link`, a shell's `topological_link`, a wire's `geometric_model_link`), where
     /// the file gives one.
@@ -271,11 +279,15 @@ pub(crate) fn listed(
     let read = holders.taken_to_read();
     // The tree asks again where it places those that are meshes.
     let holders = holders.only(|item| all.contains_key(item));
+    let layers = layers_alone(ex, contexts.assume());
     let meshes = all
         .into_iter()
         .filter_map(|(entity, from)| {
             let e = ex.get(entity).filter(|e| !is_drawn(e))?;
-            Some(ListedMesh::new((entity, e), from, contexts.length(from.1)))
+            Some(ListedMesh {
+                of: layers.contains(&entity).then_some(NotPart::Layer),
+                ..ListedMesh::new((entity, e), from, contexts.length(from.1))
+            })
         })
         .collect();
     (meshes, holders, read)

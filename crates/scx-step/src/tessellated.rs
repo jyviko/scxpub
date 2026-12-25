@@ -26,15 +26,17 @@
 //! is taken.
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::Document;
 use scx_mesh::{MeshError, TriMesh, Weld, weld};
 use scx_num::error::ErrorKind;
+use scx_p21::product::representation_params;
 use scx_p21::units::{Context, MissingUnits, Unit, Units, UnitsFault, context};
 use scx_p21::{Exchange, Instance, Param};
 
 use crate::ReadOptions;
+use crate::composite::layer_representations;
 
 mod facets;
 mod held;
@@ -266,6 +268,16 @@ impl fmt::Display for TessellatedError {
 
 impl std::error::Error for TessellatedError {}
 
+/// What a tessellated item is of that is no part of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotPart {
+    /// A layer of a composite part (a ply, a core), or a laminate table or sequence:
+    /// [`composite::read`](crate::composite::read) has the layers, and the import leaves them
+    /// out of the parts ([`ImportWarning::PliesNotParts`](crate::ImportWarning::PliesNotParts)).
+    Layer,
+}
+
 /// One tessellated item a representation lists.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -276,6 +288,12 @@ pub struct Tessellated {
     pub name: String,
     /// The first representation (by id) that lists it.
     pub representation: u64,
+    /// What it is of, where that is no part: a caller that makes bodies of the meshes makes none
+    /// of this one. `None` for any other, also one no product shows. It is a layer's where every
+    /// representation that lists it is, by the rule that parts the exact bodies of
+    /// [`Imported::layers`](crate::Imported::layers) from the others: one a part's shape lists
+    /// too is the part's.
+    pub of: Option<NotPart>,
     /// Its mesh in millimetres, or why not.
     pub mesh: Result<TriMesh, TessellatedError>,
 }
@@ -319,6 +337,7 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
         }
     }
     let mut contexts = Contexts::new(ex, opts);
+    let layers = layers_alone(ex, opts.assume_units);
     items
         .into_iter()
         .map(|(entity, (representation, ctx))| Tessellated {
@@ -337,8 +356,30 @@ pub fn tessellated(ex: &Exchange, opts: &ReadOptions, doc: &Document) -> Vec<Tes
                     fault,
                 })
                 .and_then(|mm| mesh(ex, entity, mm, doc)),
+            of: layers.contains(&entity).then_some(NotPart::Layer),
         })
         .collect()
+}
+
+/// The tessellated items that only the shapes of layers list.
+pub(crate) fn layers_alone(ex: &Exchange, assume: Option<Units>) -> BTreeSet<u64> {
+    let layers = layer_representations(ex, assume);
+    let (mut of_layers, mut of_others) = (BTreeSet::new(), BTreeSet::new());
+    if layers.is_empty() {
+        return of_layers;
+    }
+    for (id, e) in ex.instances() {
+        let list = representation_params(e).and_then(|p| p.get(1)?.as_list());
+        let to = if layers.contains(&id) {
+            &mut of_layers
+        } else {
+            &mut of_others
+        };
+        let items = list.unwrap_or_default().iter().filter_map(Param::as_ref_id);
+        to.extend(items.filter(|i| ex.get(*i).is_some_and(is_item)));
+    }
+    of_layers.retain(|i| !of_others.contains(i));
+    of_layers
 }
 
 /// The mesh of the `TRIANGULATED_SURFACE_SET` `id`, its coordinates scaled by `len`
@@ -385,6 +426,11 @@ pub(crate) struct Contexts<'a> {
 }
 
 impl<'a> Contexts<'a> {
+    /// The units taken where a context names none.
+    pub const fn assume(&self) -> Option<Units> {
+        self.assume
+    }
+
     pub fn new(ex: &'a Exchange, opts: &ReadOptions) -> Self {
         Self {
             ex,

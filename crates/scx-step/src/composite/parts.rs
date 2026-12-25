@@ -41,7 +41,11 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
     let w = Walk { ex, graph: &graph };
     let mut found = w.layers(ps);
     w.add_materials(&mut found, ps);
-    let (parts, representations) = w.representations(ps, &found);
+    let Shown {
+        parts,
+        layers: representations,
+        ..
+    } = w.representations(ps, &found);
     let shown = &representations;
     let listed = |hidden: bool| {
         let of = ps.representations.iter();
@@ -68,6 +72,32 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
         warning,
         taken: taken(ex, &graph, border),
     })
+}
+
+/// The representations (entity ids) that show layers of the file's laminate tables and no part, by
+/// the rule of [`without_layers`]: also those that list no body and that the product structure
+/// does not reach, as the shape aspect of a ply whose one item is a mesh.
+///
+/// Empty for a file with no table that [`read`](super::read()) follows, or whose product structure
+/// does not read.
+pub(crate) fn layer_representations(ex: &Exchange, assume: Option<Units>) -> BTreeSet<u64> {
+    if !any_table(ex) {
+        return BTreeSet::new();
+    }
+    let graph = Graph::new(ex);
+    if graph.followed().next().is_none() {
+        return BTreeSet::new();
+    }
+    let Ok(ps) = product::read_assuming(ex, assume) else {
+        return BTreeSet::new();
+    };
+    let w = Walk { ex, graph: &graph };
+    let mut found = w.layers(&ps);
+    w.add_materials(&mut found, &ps);
+    let shown = w.representations(&ps, &found);
+    let mut all = shown.layers;
+    all.extend(shown.unreached);
+    all
 }
 
 /// Where the parts' shapes end and the layers' begin, as the import has it: what is read as a
@@ -116,8 +146,8 @@ pub(super) fn border(ex: &Exchange, graph: &Graph<'_>, assume: Option<Units>) ->
     };
     let w = Walk { ex, graph };
     let found = w.layers(&ps);
-    let (parts, layers) = w.representations(&ps, &found);
-    Border::new(&ps, parts, layers, found.both)
+    let shown = w.representations(&ps, &found);
+    Border::new(&ps, shown.parts, shown.layers, found.both)
 }
 
 /// What the tables read are made of.
@@ -132,6 +162,17 @@ struct Found {
     kept: BTreeSet<u64>,
     /// The tables, their sequences and what else of theirs is no plain definition.
     structure: BTreeSet<u64>,
+}
+
+/// Whose the representations (entity ids) are.
+struct Shown {
+    /// The parts'.
+    parts: BTreeSet<u64>,
+    /// Those that show layers, tables or sequences of the tables and no part.
+    layers: BTreeSet<u64>,
+    /// The same of those the product structure does not reach: they list no body, and no
+    /// relationship names them.
+    unreached: BTreeSet<u64>,
 }
 
 struct Walk<'a> {
@@ -288,13 +329,14 @@ impl Walk<'_> {
     }
 
     /// The representations `from` as `index` has them; of one it has not, which the product
-    /// structure does not reach, those it maps.
+    /// structure does not reach, those it maps. Beside them those it has not (entity ids).
     fn reached(
         &self,
         from: impl Iterator<Item = u64>,
         index: impl Fn(u64) -> Option<usize>,
-    ) -> BTreeSet<usize> {
+    ) -> (BTreeSet<usize>, BTreeSet<u64>) {
         let mut out = BTreeSet::new();
+        let mut unreached = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut next: Vec<u64> = from.collect();
         while let Some(rep) = next.pop() {
@@ -305,6 +347,7 @@ impl Walk<'_> {
                 out.insert(r);
                 continue;
             }
+            unreached.insert(rep);
             let second = |id: u64, name: &str| {
                 let p = self.ex.get(id)?.record(name)?;
                 p.get(1)?.as_ref_id()
@@ -321,12 +364,11 @@ impl Walk<'_> {
                     }),
             );
         }
-        out
+        (out, unreached)
     }
 
-    /// The representations (entity ids) of the parts, and those that show layers, tables or
-    /// sequences `of` the tables and no part.
-    fn representations(&self, ps: &ProductStructure, of: &Found) -> (BTreeSet<u64>, BTreeSet<u64>) {
+    /// The representations of the parts, and those of what is `of` the tables.
+    fn representations(&self, ps: &ProductStructure, of: &Found) -> Shown {
         // Each representation's plain relations and the representations it maps.
         let n = ps.representations.len();
         let mut related: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -362,15 +404,16 @@ impl Walk<'_> {
             let stated = self.graph.properties_of(d).iter();
             shown(d).chain(stated.map(|p| p.representation))
         });
-        let mut parts = self.reached(kept, index);
+        let (mut parts, parts_unreached) = self.reached(kept, index);
         for d in &ps.definitions {
             if !of.layers.contains(&d.entity) {
                 parts.extend(&d.shapes);
             }
         }
         let structural = of.layers.iter().chain(&of.structure);
-        let mut hidden = self.reached(structural.flat_map(|&d| shown(d)), index);
+        let (mut hidden, mut unreached) = self.reached(structural.flat_map(|&d| shown(d)), index);
         hidden.retain(|r| !parts.contains(r));
+        unreached.retain(|r| !parts_unreached.contains(r));
         // A part's shape goes on through its relations up to a layer's own representation, and
         // through every mapped item; a layer's goes on the same way up to a part's.
         let mut next: Vec<usize> = parts.iter().copied().collect();
@@ -405,7 +448,11 @@ impl Walk<'_> {
             let of = of.into_iter().filter_map(|r| ps.representations.get(r));
             of.map(|r| r.entity).collect()
         };
-        (entities(parts), entities(hidden))
+        Shown {
+            parts: entities(parts),
+            layers: entities(hidden),
+            unreached,
+        }
     }
 
     /// `ps` without the layers `found`; those of a loop that stay become roots.
