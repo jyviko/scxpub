@@ -5474,6 +5474,39 @@ fn blend_uncut(
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
+            // a blend's end beside a wall that covers part of its edge (rows PF8917, PF8927,
+            // PF8928): built into that wall, the route the reading chose; where it builds nothing
+            // the refusal is the answer, never a later route's cut under the wall
+            let covering = match &refused {
+                InsertError::Corner {
+                    vertex,
+                    kind: CornerKind::End(end @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace)),
+                } => {
+                    let walls = crate::side_trim::reached(body, asks, *vertex, cx)?;
+                    if matches!(end, EndKind::OnEndFace) && walls.len() < 2 {
+                        Vec::new()
+                    } else {
+                        walls
+                    }
+                }
+                // a round past the height the wall's foot ends at, whose contact line leaves the
+                // side there: the section it has where the wall stands is the same
+                _ => match round_too_large(asks, &refused) {
+                    Some((ask, edge)) => crate::side_trim::beside_refused(body, ask, edge, cx)?,
+                    None => Vec::new(),
+                },
+            };
+            if !covering.is_empty() {
+                let made = crate::round_into_wall::blend_into_walls(
+                    body,
+                    asks,
+                    opts,
+                    crate::round_into_wall::Route::Chosen(&covering),
+                    None,
+                    cx,
+                )?;
+                return made.ok_or(refused);
+            }
             // rounds refused at a corner, where their chain passes a vertex at which its side
             // wall has no height: the rounds either side of the vertex in turns (the pin's
             // `pinched_wall_in_turns`, #27832, tried where the pin tries it: before the
@@ -5659,6 +5692,18 @@ const fn smooth_end_refused(e: &InsertError) -> Option<VertexId> {
     }
 }
 
+/// The constant round of any section, and its edge, that `e` refuses as too large or as running into
+/// the material.
+fn round_too_large<'a>(asks: &'a [BlendAsk], e: &InsertError) -> Option<(&'a BlendAsk, EdgeId)> {
+    let (InsertError::IntoMaterial { edge, .. } | InsertError::TooLarge { edge, .. }) = *e else {
+        return None;
+    };
+    let ask = asks.iter().find(|a| a.edges.contains(&edge))?;
+    (matches!(ask.size, crate::Size::Radius(_))
+        && ask.section != scx_surface::blend::Section::Chord)
+        .then_some((ask, edge))
+}
+
 /// The contact of a constant round refused as too large or as running into the material (`e`),
 /// where the foot of the wall its edge ends on draws back from that wall's plane inside the
 /// round's band ([`WallBand::draws_back`], row PF6593): the round into the walls ends it on the
@@ -5673,20 +5718,14 @@ fn round_draws_back(
     e: &InsertError,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
-    let (InsertError::IntoMaterial { edge, .. } | InsertError::TooLarge { edge, .. }) = *e else {
-        return Ok(None);
-    };
-    let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
-        return Ok(None);
-    };
-    let (crate::Size::Radius(r), scx_surface::blend::Section::Circle) = (&ask.size, ask.section)
-    else {
+    let circle = |(a, _): &(&BlendAsk, EdgeId)| a.section == scx_surface::blend::Section::Circle;
+    let Some((ask, edge)) = round_too_large(asks, e).filter(circle) else {
         return Ok(None);
     };
     let Some(picked) = body.edge(edge).filter(|e| e.start().id() != e.end().id()) else {
         return Ok(None);
     };
-    let (size, tol) = (r.mm(), cx.doc.resolution().approx().mm());
+    let (size, tol) = (ask.size.scale().mm(), cx.doc.resolution().approx().mm());
     let mut budget = cx.budget();
     let mut flats = crate::flat::Flats::default();
     let mut found = Ok(None);
@@ -11839,6 +11878,7 @@ fn blend_metered(
         return Ok(done);
     }
     let mut routes = route(body, &plan, asks, opts, budget, cx.stop)?;
+    wall_beside_an_end(body, &plan, asks, budget, cx)?;
     // row PF7424: the corners of a filling and a cutting chamfer that the flat face closes, on
     // the body as asked; its NURBS faces there are put on their planes only where the operation
     // promotes geometry (asking for the flat face does not ask for that)
@@ -15124,6 +15164,56 @@ fn chamfer_pair_halted(h: crate::mixed::chamfer_pair::Halt) -> InsertError {
         Halt::Stopped => InsertError::Stopped,
         Halt::No(_) => InsertError::Full,
     }
+}
+
+/// Refuses a blend's end at a smooth vertex where a wall covers part of its edge there and the
+/// end's cap would not lie in that wall's plane (rows `PF8917`, `PF8927`,
+/// `PF8928`, [`crate::side_trim`]): the cap holds
+/// the wall's foot, but otherwise stands square to the edge, and would cut past the wall's plane or
+/// short of it. [`crate::round_into_wall`] builds that blend, chosen by this reading.
+///
+/// perf: PF8917: at such an end only: the bends of the edges beside it and, where a
+/// wall covers the edge, the end's cap once more.
+///
+/// # Errors
+///
+/// The corner's refusal there; a spent budget, a stop, or a bend not read.
+fn wall_beside_an_end(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let tol = body.resolution().approx().mm();
+    for c in plan.corners() {
+        let (CornerKind::End(end @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace)), &[e]) =
+            (c.kind(), c.blended())
+        else {
+            continue;
+        };
+        let Some(ask) = asks.iter().find(|a| a.edges.contains(&e)) else {
+            continue;
+        };
+        let walls = crate::side_trim::covering(body, ask, e, c.vertex(), budget, cx)?;
+        // (a wall alone that is the end's own face cuts the end itself; between two walls the end
+        // can be capped on a plane through both feet, which is neither's)
+        let cap = match (end, walls.len()) {
+            (_, 0) | (EndKind::OnEndFace, 1) => continue,
+            (EndKind::OnEndFace, _) => match crate::free_cap::free_cap(body, plan, c.vertex(), e) {
+                Ok(Some(cap)) => Some(cap),
+                Ok(None) | Err(_) => continue,
+            },
+            _ => corner::smooth_cap(body, plan, c.vertex(), e),
+        };
+        if crate::side_trim::apart(&walls, cap.as_ref(), tol) {
+            return Err(InsertError::Corner {
+                vertex: c.vertex(),
+                kind: c.kind(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Each planned corner's route ([`classify`](crate::classify)), within the operation's budget.

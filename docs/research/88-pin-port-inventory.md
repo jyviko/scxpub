@@ -165675,3 +165675,54 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   so far.
 - **Tests:** `slivers/tests.rs` (counts, and the answers against a plain walk over seeded sheets), `faces_of_no_size_on_one_loop_go_together`.
 - pin-shape: none. sampled: none. retries: none. splits: none.
+## PF8917 as built (12-25, area-lab-side-trim-1): a chamfer beside a wall that covers part of its edge stops on that wall's own plane
+
+- Case: PF6516's shelf at slope 0.3 along the edge, its plane falling 4 or 10 inward for each 1. The chamfer of 1 took
+  29.444444 for 27.222222 (`s` 4) and for 23.888889 (`s` 10), Full clean.
+- Cause: the shelf's lower edge on the bottom leaves the picked edge's line by a few degrees, so the end is planned as one
+  at a smooth vertex and capped there. `corner::held` puts the cap on the plane that holds the direction of the shelf's
+  foot on the side and is otherwise square to the edge, `z = 0.3 x`, where the shelf's plane is `z = 0.3 x - s y`. The
+  removals of all 32 wrong cases of a table of 288 are those of `z = 0.3 x`, to 4e-7. The cap builds, so nothing refused
+  and `round_into_wall` was not reached.
+- Rule (`side_trim`, t2's 1284G): the foot of the wall beside the end is read along the picked edge. Where it runs back
+  over the edge the wall covers those stations, and its material is kept there on its own plane; where it leaves square to
+  the edge or past its end it covers none and the end is as before. No angle decides it.
+- The blend refuses the corner before anything is built where the cap does not lie in the covering wall's plane, and
+  `round_into_wall` builds the chamfer, chosen by the same reading (as PF5612's); where it builds nothing the refusal is
+  the answer. A cap that lies in the wall's plane is the same cut and stays.
+- The walls keep nothing past the last station their feet reach, for one pick on the face.
+  They end there by a cut of their own, unless their material is their common part and one of them, square across the
+  edge and facing on along it, ends it already: a square wall that faces back, or one in a union, ends nothing.
+- No covering wall is passed over for lying almost along the face (t2's 1287N). One within the pin's 1e-3 of it is not
+  built into, and the chamfer is refused at the corner. Nor for how few stations it covers or how near it stands to the
+  picked edge over them (t2's 1288Y): a cap stays only where it lies in the wall's plane. The foot is read on through the
+  edges that carry its line on, so a wall parted in two is read as the whole one.
+- Two walls that cover the edge, one on each of its faces: both are built into, or neither. An end between them planned
+  on its end faces was capped on the plane through both feet, which is neither wall's (28.888889 for 26.388889 beside
+  two shelves of slope 0.3, `s` 4).
+- Left as before: rounds, sizes by a law, curved edges and feet, walls that are no plane.
+- pin: d917cbe37f gives the wrong figures too (docs/12 `chamfer-ends-on-the-foot-not-the-wall`).
+- Tests: scx-blend `side_trim`, each by its volume and by points either side of the planes in six sections.
+- sampled: none new. retries: none new; these chamfers no longer owe `PinRetry`, their route being chosen.
+
+## PF8927 and PF8928 as built (12-25, area-lab-side-trim-3): a round beside a wall that covers part of its edge stops on that wall's own plane
+
+- Cases, on PF8917's shelf (`z = t x - s y`, 40 of the edge's 60). PF8928: at `t` 0.3 a round of 1 took 12.71633 for
+  12.0771 (`s` 4) and 11.1184 (`s` 10). PF8927: a round as high as the shelf's foot is where the shelf ends (`r = 40 t`)
+  took the whole round over all 60; 0.001 higher it was refused as too large.
+- Causes: PF8928 is PF8917's held plane. PF8927's ends had no cap, and were left to the crease trim, which cuts a round
+  leaving its face by its section through the vertex and does not see the wall.
+- Rule: PF8917's reading (`side_trim::covering`) is asked for every section but a size by a law, before the corner is built.
+  A round refused as too large or as running into the material is read the same way at those of its edge's ends where
+  another edge runs on from it; at any other end the round is cut on the end's own face, and the later routes stay.
+- No bend is read before a foot is seen to run back over the edge, so a plain box's edge costs nothing more.
+- Open: an end cut on the wall's own face is carried on past a shelf shorter than the section is deep (`t` 0.6, `s` 2,
+  shelf to 14, chamfer 6: 900 for 906.48), as before.
+- Just over contact, to `sqrt(2 r zone)`, the arc lies within the zone of the side along the shelf's end, and the shelf
+  given back alone met the rounded part along an edge of four faces. Beside a covering wall the shelf and its material
+  carried on through the face are given back as one body.
+- pin: d917cbe37f is wrong on PF8928 too (docs/12 `chamfer-ends-on-the-foot-not-the-wall`); at `t` 0.05 to 0.15 it is right
+  at `s` 4 and refuses most of `s` 10.
+- Tests: scx-blend `side_trim`: the contact sizes to 0.5 over and 0.1 under, both ways round, conic and smooth
+  sections against the plain block's own round, and shelves shorter than the section is deep.
+- sampled: none new. retries: none new.

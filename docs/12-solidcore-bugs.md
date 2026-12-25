@@ -8494,3 +8494,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: nothing here. The union still has its vertex there, 4 faces and the right volume (311.324358591 and 315.492186995), so that vertex does not come from this search.
 - scx (PF8448): under Sample a solve starts in the leaf and may end anywhere on the patch, and finds both.
 - Row: none (scx right). Evidence: `a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves` in crates/scx-surface/src/nurbs_hits/seeded.rs. Seen: pin d917cbe37f.
+
+### `chamfer-ends-on-the-foot-not-the-wall`
+
+**A chamfer or a round beside a shelf that leans over it is cut off on a plane square to the side, not on the shelf's own.**
+
+- Input: a block x -30..60, y 0..30, z 0..20 with a shelf on its side (y -5..0, x -30..40) above the plane `z = 0.3 x - s y`; the bottom's edge at y = 0 from x = 0 to 60 chamfered or rounded. At `s` 4 and 10 the shelf's lower edge on the bottom leaves the picked edge's line by 4.3 and 1.7 degrees.
+- Truth: over x 0..40 the triangle less what lies above the shelf's plane, over 40..60 the triangle: size 1 takes 27.222222 (`s` 4) and 23.888889 (`s` 10). A round of 1, by a numerical integral, 12.0771 and 11.1184.
+- solidcore (d917cbe37f, every fix on, run): 29.444444 for both chamfers and 12.716326 for both rounds, the volume the plane `z = 0.3 x` gives. Its end cap holds the direction of the shelf's foot and is otherwise square to the edge. At `s` 1, where the end is an ordinary corner, and at a slope of 0.15 with `s` 4 it is right; at 0.15 with `s` 10 it refuses sizes up to 5.
+- scx did the same until PF8917 (chamfers) and PF8928 (rounds); both are now right.
+- Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.

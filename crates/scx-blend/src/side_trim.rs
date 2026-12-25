@@ -1,0 +1,222 @@
+// Written for solidcorex. Apache-2.0.
+//! Which part of a picked edge the wall beside its end covers (row `PF8917`, with row `PF6516`'s
+//! walls): the one reading by which a blend's end and [`crate::round_into_wall`] agree on
+//! where the wall's material is kept.
+//!
+//! At an end of a straight picked edge a wall can stand over one of its faces: the face's next
+//! edge there is the wall's concave foot. Each point of the foot lies at a station of the picked
+//! edge, its distance from the end back along the edge. Where the foot runs back over the edge
+//! the wall stands beside the blend's sections at those stations, and what each may take is
+//! its whole section less the wall's material carried on along the wall's own plane. A foot that
+//! leaves square to the edge or past its end stands beside no section: the blend there is
+//! whole, and it ends as it would without this reading.
+//!
+//! The end's cap may lie in that plane already. Where it does not ([`apart`]) the blend refuses the
+//! corner before anything is built, and [`crate::round_into_wall`] builds the blend into the
+//! wall read here ([`reached`]). Neither asks how steeply the foot leaves the edge.
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_num::budget::Budget;
+use scx_num::vector3d::{Point3, Vec3};
+
+use crate::carry_on::concave_edge;
+use crate::corner::Cap;
+use crate::flat::{Flats, line_of};
+use crate::round_into_wall::{Reached, leaving};
+use crate::{BlendAsk, InsertError, Size, opening};
+
+/// A wall that covers part of a picked edge from one of its ends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Covering {
+    /// The pick, its face the wall stands on, and the wall's foot there.
+    pub(crate) reached: Reached,
+    /// A point of the wall's plane, and its unit normal out of the wall's material.
+    plane: (Point3, Vec3),
+}
+
+/// The edge of `side` after `pick` at its end `v`, where its line, read on through the edges that
+/// carry it on (a wall parted in two covers what the whole one does), runs back over the picked edge,
+/// the unit way `back` from its end, by more than `zone`. `None` where it does not, or is no line.
+fn foot_over(
+    body: &Brep,
+    (side, pick, v): (FaceId, EdgeId, VertexId),
+    back: Vec3,
+    (zone, tol): (f64, f64),
+) -> Option<EdgeId> {
+    let (uses, at) = opening::ring_of(body, side, pick)?;
+    let n = uses.len();
+    let on = uses.get(at)?.1[1] == v;
+    let from = body.vertex(v)?.point();
+    // the edge `k` on from the pick, and its far end from the pick's
+    let step = |k: usize| {
+        let &(e, [a, b]) = uses.get((if on { at + k } else { at + n - k }) % n)?;
+        Some((e, body.vertex(if on { b } else { a })?.point() - from))
+    };
+    let (foot, first) = step(1)?;
+    let along = Vec3::from(first.normalized()?);
+    for k in 1..n {
+        let (e, far) = step(k)?;
+        if !straight(body, e, tol) || far.cross(along).length() > tol {
+            return None;
+        }
+        if far.dot(back) > zone {
+            return Some(foot);
+        }
+    }
+    None
+}
+
+/// Whether the edge `e` is a line, to `tol`.
+fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
+    body.edge(e).is_some_and(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
+        EdgeShape::Collapsed => false,
+    })
+}
+
+/// The walls that cover part of the picked edge of `ask` that ends at `v`, at most one on each of
+/// the edge's faces. Empty for a size by a law, a curved edge or foot, and a wall that is
+/// no plane: those ends are left as they are.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+pub(crate) fn covering(
+    body: &Brep,
+    ask: &BlendAsk,
+    pick: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Covering>, InsertError> {
+    let mut found = Vec::new();
+    if matches!(ask.size, Size::Law(_)) {
+        return Ok(found);
+    }
+    let tol = body.resolution().approx().mm();
+    let zone = body.resolution().zone().mm();
+    let size = ask.size.scale().mm();
+    let (Some(edge), Some(at), Some(back)) =
+        (body.edge(pick), body.vertex(v), leaving(body, pick, v))
+    else {
+        return Ok(found);
+    };
+    if !straight(body, pick, tol) {
+        return Ok(found);
+    }
+    let mut flats = Flats::default();
+    for side in edge.fins().map(|f| f.face) {
+        // (no bend is read before a foot is seen to run back over the edge)
+        let Some(foot) = foot_over(body, (side, pick, v), back, (zone, tol)) else {
+            continue;
+        };
+        if concave_edge(body, pick, size, budget, cx)? != Some(false) {
+            return Ok(found);
+        }
+        if concave_edge(body, foot, size, budget, cx)? != Some(true) {
+            continue;
+        }
+        let Some(g) = body.edge(foot) else {
+            continue;
+        };
+        let Some(wall) = g.fins().map(|f| f.face).find(|&w| w != side) else {
+            continue;
+        };
+        let (Some(_), Some(out)) = (
+            flats.outward(body, side, budget, cx)?,
+            flats.outward(body, wall, budget, cx)?,
+        ) else {
+            continue;
+        };
+        found.push(Covering {
+            reached: Reached { pick, side, foot },
+            plane: (at.point(), out),
+        });
+    }
+    Ok(found)
+}
+
+/// Whether the end's cap parts from one of `walls`: it does not lie in the wall's plane, to `tol`.
+/// No cap parts from any wall. How little of the edge a wall covers, or how near it stands to the
+/// edge's own face, keeps no other cap: what the wall holds of the section there can reach as far as
+/// the section does.
+///
+/// The cap lies in the triangle of the vertex and its two spokes' feet, and every wall's plane
+/// passes the vertex, so the feet tell its distance from the plane.
+pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
+    walls.iter().any(|w| {
+        let (at, out) = w.plane;
+        // (a distance that is no number is not in the plane)
+        cap.is_none_or(|cap| {
+            !cap.spokes
+                .iter()
+                .all(|s| (s.foot - at).dot(out).abs() <= tol)
+        })
+    })
+}
+
+/// The walls a blend refused at its end `v` is built into: every one that covers part of its
+/// edge there, for the cap that parts from one of them ends the blend on none. Empty where none
+/// does.
+///
+/// # Errors
+///
+/// As [`covering`].
+pub(crate) fn reached(
+    body: &Brep,
+    asks: &[BlendAsk],
+    v: VertexId,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Reached>, InsertError> {
+    let mut budget = cx.budget();
+    let mut found = Ok(Vec::new());
+    for (ask, &e) in asks
+        .iter()
+        .flat_map(|a| a.edges.iter().map(move |e| (a, e)))
+    {
+        if body.edge(e).is_none_or(|e| !e.ends().contains(&v)) {
+            continue;
+        }
+        found = covering(body, ask, e, v, &mut budget, cx)
+            .map(|walls| walls.iter().map(|w| w.reached).collect());
+        if !matches!(&found, Ok(walls) if walls.is_empty()) {
+            break;
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    found
+}
+
+/// The walls that cover part of `pick`, refused as too large or as running into the material, from
+/// an end where another edge runs on from it: the first such end's that has any. An end where none
+/// does is cut on its end face, as at a corner refused there, and its wall is not built into.
+///
+/// # Errors
+///
+/// As [`covering`].
+pub(crate) fn beside_refused(
+    body: &Brep,
+    ask: &BlendAsk,
+    pick: EdgeId,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Reached>, InsertError> {
+    let mut found = Vec::new();
+    for v in body.edge(pick).into_iter().flat_map(scx_brep::Edge::ends) {
+        let runs_on = body.vertex(v).is_some_and(|x| {
+            x.edges()
+                .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
+        });
+        if !runs_on {
+            continue;
+        }
+        let mut budget = cx.budget();
+        let walls = covering(body, ask, pick, v, &mut budget, cx);
+        cx.scratch.note_charged(budget.used());
+        found.extend(walls?.iter().map(|w| w.reached));
+        if !found.is_empty() {
+            break;
+        }
+    }
+    Ok(found)
+}
