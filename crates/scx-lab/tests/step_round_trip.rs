@@ -389,12 +389,9 @@ const TRIPS: &[Trip] = &[
         "wedge_dimple_notch/wedge_only",
         &["edges 26 -> 27", "vertices 17 -> 18", OTHER],
     ),
-    // Two solids that touch at a point, a `VERTEX_LOOP` on the flat face: the reader refuses that
-    // face, and its solid is lost (row PF8777).
-    trip(
-        "acid_4_bored_cube/pair",
-        &["not built: step_waits_vertex_loop", "bodies 2 -> 1"],
-    ),
+    // Two solids that touch at a point, a `VERTEX_LOOP` on the flat face. Each is a body of its
+    // own when read, with a vertex of its own there.
+    trip("acid_4_bored_cube/pair", &["vertices 6 -> 7", OTHER]),
 ];
 
 const fn trip(of: &'static str, known: &'static [&'static str]) -> Trip {
