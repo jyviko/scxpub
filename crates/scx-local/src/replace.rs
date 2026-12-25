@@ -7934,7 +7934,9 @@ mod reach_extent_tests {
     /// past its own cut. One that turns at the cut takes none, and the ruled continuation leaves its
     /// cut alone by a closure test of its own. One whose ends stand apart is open and is grown there:
     /// the closure is read to a scale that grows with the coordinates (1e-6 at 1000), and a gap of
-    /// 3e-6 there is still a gap, where one of 1e-7 is not.
+    /// 3e-6 there is still a gap, where one of 1e-7 is not. That is a wall bulged at its back, on no
+    /// known surface; one still on its cylinder is open too, and takes no period, but is not grown
+    /// round over its own other end (row `PF8667`): it leaves 3e-6 open, less than its place is known to.
     #[test]
     fn only_a_net_that_closes_smoothly_is_kept_from_growing_past_its_cut() {
         let closed = |_: [usize; 2], _: usize, p: Point3| p;
@@ -7946,14 +7948,25 @@ mod reach_extent_tests {
                 if i + 1 == rows { p - Vec3::Y * gap } else { p }
             }
         };
+        // apart, and moved out half way round at half the height
+        let bulged = |at: [usize; 2], rows: usize, p: Point3| {
+            let p = apart(3e-6)(at, rows, p);
+            if at == [rows / 2, 1] {
+                p - Vec3::X * 0.01
+            } else {
+                p
+            }
+        };
         let got = [0.0, 1000.0].map(|x| {
             [
                 grown_round(x, closed),
                 grown_round(x, creased),
                 grown_round(x, apart(3e-6)),
+                grown_round(x, bulged),
             ]
         });
-        assert_eq!(got, [[[false, true], [false, false], [true, false]]; 2]);
+        let want = [[false, true], [false, false], [false, false], [true, false]];
+        assert_eq!(got, [want; 2]);
         assert_eq!(grown_round(1000.0, apart(1e-7)), [false, true]);
     }
 
