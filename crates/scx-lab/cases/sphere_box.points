@@ -11,6 +11,7 @@ point face_mid
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -30,6 +31,7 @@ point face_mid_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -49,6 +51,7 @@ point face_near_corner
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -68,6 +71,7 @@ point face_near_corner_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -87,6 +91,7 @@ point corner
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -106,6 +111,7 @@ point corner_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -127,6 +133,7 @@ point clear
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles horizontal
   param rise 3.0
@@ -146,6 +153,7 @@ point clear_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles horizontal
   param rise 3.0
@@ -165,6 +173,7 @@ point union_only
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -184,6 +193,7 @@ point union_only_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -203,6 +213,7 @@ point small_square_corner
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -223,6 +234,7 @@ point small_square_corner_nurbs
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -245,6 +257,7 @@ point seam_in_turn_round
   param edges junction
   param fillet 1.5
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 0.5
@@ -264,6 +277,7 @@ point seam_in_turn_round_nurbs
   param edges junction
   param fillet 1.5
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 0.5
@@ -285,6 +299,7 @@ point face_mid_prove
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -304,6 +319,7 @@ point face_mid_prove_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -323,6 +339,7 @@ point edges_junction
   param edges junction
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -343,6 +360,7 @@ point edges_junction_nurbs
   param edges junction
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -362,6 +380,7 @@ point edges_vertical
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -381,6 +400,7 @@ point edges_vertical_nurbs
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -401,6 +421,7 @@ point edges_both
   param edges both
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -421,6 +442,7 @@ point edges_both_nurbs
   param edges both
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -441,6 +463,7 @@ point edges_all
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -461,6 +484,7 @@ point edges_all_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -481,6 +505,7 @@ point edges_both_small
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -500,6 +525,7 @@ point edges_both_small_nurbs
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -521,6 +547,7 @@ point chamfer_vertical
   param edges vertical
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -540,6 +567,7 @@ point chamfer_vertical_nurbs
   param edges vertical
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -559,6 +587,7 @@ point chamfer_junction
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -578,6 +607,7 @@ point chamfer_junction_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -599,6 +629,7 @@ point edges_vertical_chamfer
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -618,6 +649,7 @@ point edges_vertical_chamfer_nurbs
   param edges vertical
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -638,6 +670,7 @@ point seam_off_corner
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -657,6 +690,7 @@ point seam_off_corner_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -677,6 +711,7 @@ point seam_band_short
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -696,6 +731,7 @@ point seam_band_short_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -718,6 +754,7 @@ point seam_band_past
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -737,6 +774,7 @@ point seam_band_past_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -759,6 +797,7 @@ point seam_turned_short
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -779,6 +818,7 @@ point seam_turned_short_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -801,6 +841,7 @@ point seam_turned_past
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -821,6 +862,7 @@ point seam_turned_past_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -843,6 +885,7 @@ point seam_turned2_short
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -863,6 +906,7 @@ point seam_turned2_short_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -885,6 +929,7 @@ point seam_turned2_past
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -905,6 +950,7 @@ point seam_turned2_past_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -927,6 +973,7 @@ point seam_turned_w3
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -947,6 +994,7 @@ point seam_turned_w3_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -969,6 +1017,7 @@ point seam_turned_w12
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -989,6 +1038,7 @@ point seam_turned_w12_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1011,6 +1061,7 @@ point seam_turned_d2
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1031,6 +1082,7 @@ point seam_turned_d2_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1053,6 +1105,7 @@ point seam_turned_d8
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1073,6 +1126,7 @@ point seam_turned_d8_nurbs
   param edges junction
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1095,6 +1149,7 @@ point seam_turned_fillet05
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1115,6 +1170,7 @@ point seam_turned_fillet05_nurbs
   param edges junction
   param fillet 0.5
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1137,6 +1193,7 @@ point seam_turned_fillet2
   param edges junction
   param fillet 2.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1157,6 +1214,7 @@ point seam_turned_fillet2_nurbs
   param edges junction
   param fillet 2.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1180,6 +1238,7 @@ point edges_all_seam_corner
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1200,6 +1259,7 @@ point edges_all_seam_corner_nurbs
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1222,6 +1282,7 @@ point edges_all_seam_short_link
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 3.0
@@ -1242,6 +1303,7 @@ point edges_all_seam_short_link_nurbs
   param edges all
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 3.0
@@ -1265,6 +1327,7 @@ point edges_all_seam_in_setback_wd
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1285,6 +1348,7 @@ point edges_all_seam_in_setback_wd_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1306,6 +1370,7 @@ point slab_both
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 8.0
@@ -1325,6 +1390,7 @@ point slab_both_nurbs
   param edges both
   param fillet 1.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 8.0
@@ -1346,6 +1412,7 @@ point slab_both_no_room
   param edges both
   param fillet 2.99998
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 8.0
@@ -1366,6 +1433,7 @@ point slab_both_no_room_nurbs
   param edges both
   param fillet 2.99998
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 8.0
@@ -1388,6 +1456,7 @@ point edges_all_seam_15
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1408,6 +1477,7 @@ point edges_all_seam_15_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1433,6 +1503,7 @@ point edges_all_seam_20
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1453,6 +1524,7 @@ point edges_all_seam_20_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1478,6 +1550,7 @@ point edges_all_285
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs off
   param poles vertical
   param rise 5.0
@@ -1498,6 +1571,7 @@ point edges_all_285_nurbs
   param edges all
   param fillet 3.0
   param fillet_top off
+  param later 0.0
   param nurbs on
   param poles vertical
   param rise 5.0
@@ -1511,3 +1585,43 @@ point edges_all_285_nurbs
   twin scx PF7559 verdict right=analytic
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4675.087043517724) both ways; scx builds it on the analytic input and refuses the NURBS images (blend_trim, PF7559); the pin refuses the analytic input and builds the NURBS images 9.2 over
+
+point later_upright
+  note One upright edge rounded 0.5 on its own after the junction's round of 1: it ends square at the top of the junction's mitre (PF8727). Volume by integration 4268.175127.
+  mode sample
+  param angle 0.0
+  param base sphere
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param later 0.5
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.0842824893218,"edges":44,"faces":16,"outcome":"valid","rank":4,"vertices":30,"volume":4268.1751268386415}
+  expect match
+
+point later_upright_nurbs
+  note NURBS twin of later_upright: One upright edge rounded 0.5 on its own after the junction's round of 1: it ends square at the top of the junction's mitre (PF8727). Volume by integration 4268.175127.
+  mode sample
+  param angle 0.0
+  param base sphere
+  param blend round
+  param d 4.0
+  param edges junction
+  param fillet 1.0
+  param fillet_top off
+  param later 0.5
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1320.0842796241411,"edges":44,"faces":16,"outcome":"valid","rank":4,"vertices":30,"volume":4268.175126838636}
+  expect match
