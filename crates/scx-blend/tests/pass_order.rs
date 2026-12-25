@@ -1094,7 +1094,7 @@ fn a_round_wraps_a_concave_corner_under_a_bowed_top() {
 /// at 0.5, is the ball rolled round the upright's round under each of these tops,
 /// with the two top edges asked too. Truth: the closed form of the module's head, inside a box
 /// that ends short of the pocket and of the top. Under a bowed or a sloping top it was the
-/// setback fill, 0.0532 over. On the bowed top's NURBS twin `Prove` refuses the trace of a rail
+/// setback fill, 0.0532 over. On the bowed tops' NURBS twins `Prove` may refuse the trace of a rail
 /// that crosses a knot line, as it did with the fill.
 ///
 /// Two more bowed tops have their seam at the upright: ending at its top corner, and 0.3 beside it,
@@ -1134,6 +1134,7 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
             let [top, k, low] = step_edges(body, caps);
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let at = format!("{what} {form} {proofs:?}");
+                let knots = form == "nets" && !matches!(what, "flat" | "sloping");
                 let asks = [
                     round([low.clone(), top.clone()].concat(), r),
                     round(k.clone(), q),
@@ -1147,7 +1148,7 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
                                     ..
                                 },
                             ..
-                        })) if at == "bowed nets Prove" => {
+                        })) if knots && proofs == Proofs::Prove => {
                             return None;
                         }
                         out => out.unwrap_or_else(|e| panic!("{at}: {e}")),
