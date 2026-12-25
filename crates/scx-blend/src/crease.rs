@@ -812,31 +812,66 @@ pub(crate) fn meet(
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
-/// Convex blends one of whose ends lies on a planar end face narrower than the blend, its rail
-/// run out past that face ([`EndKind::RunsOut`]) and the cap past it ([`crate::narrow_end`], row
+/// Blends one of whose ends lies on a planar end face narrower than the blend, its rail run out
+/// past that face ([`EndKind::RunsOut`]) and the cap past it ([`crate::narrow_end`], row
 /// `PF8133`): the route is the crease trim's, whose end cut is that cap, decided here up front
 /// from the sections; its refusals are the answer. A rail that goes on to leave its face is an
 /// overflow already ([`leaves`]) and takes the same trim, so the end does not turn on how far
-/// the trace ran past the vertex. `None` where no end is such a one, a chain is concave or not
-/// the trim's: the insert then answers as before.
+/// the trace ran past the vertex. `None` where no end is such a one.
+///
+/// Where the trim is not for the plan the blend is refused (row `PF8578`): the insert has no such
+/// cap, and cut on the end face's plane carried on it takes too much. So where a concave chain
+/// meets a convex one at a vertex, which keeps both in one build (one apart from them waits for a
+/// second pass, row `PF8295`, `insert::overflow_first`), and where `routed`, a corner of the plan
+/// is not one the trim cuts (a setback).
 ///
 /// # Errors
 ///
-/// As [`crease`].
+/// As [`crease`]; [`RollWhy::NarrowEnd`].
+// perf: PF8578: the run-out ends' topology read on every plan that comes here, as PF8133 did on
+// convex ones; where an end face runs on past one, its section
 pub(crate) fn past_narrow(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    routed: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let tol = cx.doc.resolution().approx().mm();
-    if !plan.overflows().is_empty()
-        || plan.chains().iter().any(|c| c.bend() != Bend::Convex)
-        || !crease_shaped(body, plan, tol)
-    {
+    let Some(overflow) = narrow(body, plan, asks, budget, cx)? else {
         return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    if !routed
+        && plan.chains().iter().all(|c| c.bend() == Bend::Convex)
+        && crease_shaped(body, plan, tol)
+    {
+        return crease(body, plan, asks, overflow, budget, cx).map(Some);
     }
+    let Overflow::End { face, .. } = overflow else {
+        return Ok(None);
+    };
+    Err(InsertError::Unrolled {
+        overflow: Box::new(overflow),
+        why: RollWhy::NarrowEnd { face },
+    })
+}
+
+/// The first run-out end of a convex chain of `plan` that is capped past an end face narrower
+/// than its blend ([`crate::narrow_end::run_out`]), read from the sections; `None` where there
+/// is none. Whether the plan also overflows, or holds concave chains, is the caller's to ask.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn narrow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
     let mut flats = Flats::default();
     for c in plan.corners() {
         let ([e], Some(vx)) = (c.blended(), body.vertex(c.vertex())) else {
@@ -862,7 +897,9 @@ pub(crate) fn past_narrow(
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, p)| p.chain().links().iter().any(|l| l.covers(*e)))
+            .find(|(_, p)| {
+                p.bend() == Bend::Convex && p.chain().links().iter().any(|l| l.covers(*e))
+            })
             .map(|(k, p)| (k, p.ask()))
         else {
             continue;
@@ -903,13 +940,12 @@ pub(crate) fn past_narrow(
             }
         };
         if cap.is_some() {
-            let overflow = Overflow::End {
+            return Ok(Some(Overflow::End {
                 chain,
                 vertex: v,
                 face: g,
                 met: None,
-            };
-            return crease(body, plan, asks, overflow, budget, cx).map(Some);
+            }));
         }
     }
     Ok(None)

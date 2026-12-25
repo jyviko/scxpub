@@ -9560,10 +9560,10 @@ fn blend_at_limit(
         section: first.section,
     }];
     let mut built = blend_once(body, &one, &opts, cx)?;
-    let chain = plan.chains().iter().position(|c| c.ask() == ask);
+    let chain = chain_holding(&plan, edge).ok_or(InsertError::Full)?;
     for m in &mut built.made {
         m.ask = ask;
-        m.chain = chain.unwrap_or(m.chain);
+        m.chain = chain;
     }
     let rest: Vec<(usize, EdgeId)> = each.collect();
     carry_swallowed(body, &plan, &asks, &opts, &rest, built, cx).map(|(out, _)| out)
@@ -9586,15 +9586,7 @@ fn blend_tied(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let Blended { done, made, fills } = blend_asked(body, &tie.rest, opts, cx)?;
-    let chain_of = |ask: usize| tie.plan.chains().iter().position(|c| c.ask() == ask);
-    let made = made
-        .into_iter()
-        .map(|mut m| {
-            m.ask = tie.places.get(m.ask).copied().unwrap_or(m.ask);
-            m.chain = chain_of(m.ask).unwrap_or(m.chain);
-            m
-        })
-        .collect();
+    let made = named_by_plan(&tie.plan, made, &tie.places, &[])?;
     let rest: Vec<EdgeId> = tie.rest.iter().flat_map(|a| a.edges.clone()).collect();
     let taken = taken_whole(body, &done, &rest, &tie.carried);
     let built = Blended::new(done, made, fills);
@@ -11564,6 +11556,9 @@ fn overflow_first(
     // apart from them, round what they leave, as the two build one after the other in either
     // order (a notched block's floor front edge just short of its height, with the notch's
     // inner edge)
+    // row PF8295: so where a convex chain is wider than the bevel its edge ends on: the crease
+    // trim caps it at the bevel's foot ([`crate::crease::past_narrow`]), and the insert would
+    // cut it on the bevel's plane carried on
     let ends_of = |c: &crate::plan::Planned| -> Vec<VertexId> {
         c.chain()
             .links()
@@ -11582,13 +11577,27 @@ fn overflow_first(
             .iter()
             .all(|c| ends_of(c).iter().all(|v| !held.contains(v)))
     };
+    let leaves = plan.overflows().iter().any(|o| {
+        matches!(o, Overflow::Leaves { chain, leave, .. }
+            if !leave.smooth()
+                && plan.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Convex))
+    });
+    // perf: PF8295: beside a concave chain, a read of the convex chains' run-out ends' topology,
+    // and where an end face runs on past one, its section; where one is capped, two passes
     let convex_first = !concave.is_empty()
-        && plan.overflows().iter().any(|o| {
-            matches!(o, Overflow::Leaves { chain, leave, .. }
-                if !leave.smooth()
-                    && plan.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Convex))
-        })
-        && apart();
+        && !convex.is_empty()
+        && apart()
+        && (leaves || crate::crease::narrow(body, plan, asks, budget, cx)?.is_some());
+    // the concave chains' edges, which wait for the second pass whichever ask holds them (row
+    // PF8295: one ask of both bends is one size, not one chain)
+    let waits: Vec<EdgeId> = if convex_first {
+        concave
+            .iter()
+            .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let holds = |c: &crate::plan::Planned, i: usize| {
         c.ask() == i
             || asks.get(i).is_some_and(|a| {
@@ -11648,7 +11657,8 @@ fn overflow_first(
         })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
-    if !first.contains(&true) || (!first.contains(&false) && carried.is_empty()) {
+    if !first.contains(&true) || (!first.contains(&false) && carried.is_empty() && waits.is_empty())
+    {
         return Ok(None);
     }
     // row PF7338: rounds or chamfers of a ball's rim circles that run into each other are taken
@@ -11675,8 +11685,19 @@ fn overflow_first(
             }
         }
     }
-    let (lead, rest): (Vec<usize>, Vec<usize>) =
+    let (lead, mut rest): (Vec<usize>, Vec<usize>) =
         (0..asks.len()).partition(|&i| first.get(i).copied().unwrap_or(false));
+    // an ask of the lead that also holds edges that wait goes in both, each edge in one
+    let both: Vec<usize> = lead
+        .iter()
+        .copied()
+        .filter(|&i| {
+            asks.get(i)
+                .is_some_and(|a| a.edges.iter().any(|e| waits.contains(e)))
+        })
+        .collect();
+    rest.extend(&both);
+    rest.sort_unstable();
     if lead.is_empty() || (rest.is_empty() && carried.is_empty()) {
         return Ok(None);
     }
@@ -11687,8 +11708,9 @@ fn overflow_first(
     let (mut lead_asks, mut lead_places) = (Vec::new(), Vec::new());
     for &i in &lead {
         let Some(a) = asks.get(i) else { continue };
-        let (gone, edges): (Vec<EdgeId>, Vec<EdgeId>) =
-            a.edges.iter().partition(|e| carried.contains(e));
+        let (gone, edges): (Vec<EdgeId>, Vec<EdgeId>) = (a.edges.iter())
+            .filter(|e| !waits.contains(e))
+            .partition(|e| carried.contains(e));
         swallowed.extend(gone.into_iter().map(|e| (i, e)));
         if !edges.is_empty() {
             lead_asks.push(BlendAsk {
@@ -11734,6 +11756,9 @@ fn overflow_first(
         }
     };
     let (mut second, mut places) = (Vec::new(), Vec::new());
+    // each piece the second pass blends, with the asked edge it is of ([`MadeFace::edge`])
+    // and its ask's place
+    let mut of: Vec<(EdgeId, EdgeId, usize)> = Vec::new();
     // each edge's turn rule carried to the pieces the lead left of it (row PF1268, the pin's
     // `rest_turns`)
     let mut turns = Vec::new();
@@ -11741,12 +11766,30 @@ fn overflow_first(
         let Some(a) = asks.get(i) else { continue };
         let mut edges = Vec::new();
         for &e in &a.edges {
+            if both.contains(&i) && !waits.contains(&e) {
+                continue;
+            }
             if carried.contains(&e) {
                 // row PF3326: carried whole, `A ∩ B`, whatever the lead left of it
                 swallowed.push((i, e));
                 continue;
             }
             let mut pieces = left(e);
+            if waits.contains(&e) {
+                // row PF8295: at a bevel's foot the lead's cap stands on the concave edge, whose
+                // piece below the blend is now the cap's own convex corner: no part of what was
+                // asked, and in one chain with the rest it would turn all of it convex
+                let mut bent = Vec::with_capacity(pieces.len());
+                for p in pieces {
+                    let size = a.size.scale().mm();
+                    if !crate::plan::convex(&first.done.body, p, size, budget, cx.stop)
+                        .map_err(InsertError::Plan)?
+                    {
+                        bent.push(p);
+                    }
+                }
+                pieces = bent;
+            }
             if pieces.is_empty() {
                 // row PF3186: the edge the lead made along it, where its face keeps one
                 pieces = along_of(body, &first, e, a);
@@ -11760,6 +11803,7 @@ fn overflow_first(
                     .filter(|t| t.edge == e)
                     .flat_map(|t| pieces.iter().map(|&edge| EdgeTurn { edge, ..*t })),
             );
+            of.extend(pieces.iter().map(|&p| (p, e, i)));
             edges.extend(pieces);
         }
         if !edges.is_empty() {
@@ -11774,13 +11818,6 @@ fn overflow_first(
     // each asked edge the lead took away whole, named by a warning (row PF3045)
     let lead_edges: Vec<EdgeId> = lead_asks.iter().flat_map(|a| a.edges.clone()).collect();
     let taken = taken_whole(body, &first.done, &lead_edges, &swallowed);
-    // each made face named by its ask in `asks` and the chain of `plan` that ask has
-    let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
-    let named = |mut m: MadeFace, places: &[usize]| {
-        m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-        m.chain = chain_of(m.ask).unwrap_or(m.chain);
-        m
-    };
     let Blended {
         done,
         made,
@@ -11793,7 +11830,8 @@ fn overflow_first(
         .map(|m| m.face)
         .chain(fills.iter().flat_map(|f| f.faces.iter().copied()))
         .collect();
-    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead_places)).collect();
+    // each made face named by its ask in `asks` and the chain of `plan` that holds its edge
+    let mut made = named_by_plan(plan, made, &lead_places, &[])?;
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
@@ -11810,7 +11848,7 @@ fn overflow_first(
         let then = blend_after(&done.body, &second, &opts, earlier, cx)
             .map_err(|e| as_main(asks_as_given(e, &places)))
             .map_err(|e| inherited.as_given(e))?;
-        made.extend(then.made.into_iter().map(|m| named(m, &places)));
+        made.extend(named_by_plan(plan, then.made, &places, &of)?);
         fills.extend(then.fills);
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
         (
@@ -11826,6 +11864,53 @@ fn overflow_first(
         return Ok(Some(built));
     }
     settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
+}
+
+/// The chain of `plan` that holds `edge` as a link. By the edge and never by the ask: one ask may
+/// hold several chains, and the plan joins tangent edges of different asks into one chain.
+fn chain_holding(plan: &Plan, edge: EdgeId) -> Option<usize> {
+    plan.chains()
+        .iter()
+        .position(|c| c.chain().links().iter().any(|l| l.covers(edge)))
+}
+
+/// The faces `made` by one pass of a blend planned as `plan`, named as the caller asked it: the
+/// edge by the asked edge it is a piece of (`of`: piece, asked edge, its ask's place), the ask by
+/// `places` (the pass's ask to the caller's), the chain by the edge ([`chain_holding`]). A round
+/// wrapped round an arc that no asked body has (row `BL32`) keeps the arc, and has the chain the
+/// other faces of its chain in the pass have.
+///
+/// # Errors
+///
+/// [`InsertError::Full`] where no face of a pass's chain rounds an edge of `plan`, never guessed.
+fn named_by_plan(
+    plan: &Plan,
+    made: Vec<MadeFace>,
+    places: &[usize],
+    of: &[(EdgeId, EdgeId, usize)],
+) -> Result<Vec<MadeFace>, InsertError> {
+    let asked = |m: &MadeFace| of.iter().find(|(piece, _, _)| *piece == m.edge);
+    // the pass's chains, each with the plan's
+    let mut chains: BTreeMap<usize, usize> = BTreeMap::new();
+    for m in &made {
+        let edge = asked(m).map_or(m.edge, |&(_, e, _)| e);
+        if let Some(chain) = chain_holding(plan, edge) {
+            chains.entry(m.chain).or_insert(chain);
+        }
+    }
+    made.into_iter()
+        .map(|mut m| {
+            if let Some(&(_, edge, ask)) = asked(&m) {
+                (m.edge, m.ask) = (edge, ask);
+            } else {
+                m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
+            }
+            m.chain = chain_holding(plan, m.edge)
+                .or_else(|| chains.get(&m.chain).copied())
+                .ok_or(InsertError::Full)?;
+            Ok(m)
+        })
+        .collect()
 }
 
 /// Row `PF3045` (the owner's 12-12 ruling on a picked edge another round removes: each edge
@@ -11949,7 +12034,6 @@ fn carry_swallowed(
         cause: Box::new(why),
     };
     let convex = plan.chains().iter().all(|c| c.bend() == Bend::Convex);
-    let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
     let concave_chain = |c: usize| {
         plan.chains()
             .get(c)
@@ -12076,9 +12160,10 @@ fn carry_swallowed(
             return Err(refuse(edge, SwallowedWhy::Adds));
         }
         let (mapped, mut carried, carried_fills) = project_cut(&at, &alone, &cut, via);
+        let chain = chain_holding(plan, edge).ok_or(InsertError::Full)?;
         for m in &mut carried {
             m.edge = edge;
-            m.chain = chain_of(i).unwrap_or(m.chain);
+            m.chain = chain;
             m.ask = i;
         }
         crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
@@ -16967,10 +17052,9 @@ fn once(
     }
     // a blend wider than the bevel its edge ends on, the rail run out past it (row PF8133): the
     // crease trim caps it where the bevel ends, decided here from the sections
-    if two.is_none()
-        && built
-        && let Some(made) = crate::crease::past_narrow(body, plan, asks, budget, cx)?
-    {
+    // or refuses it (row PF8578)
+    let routed = two.is_some() || !built;
+    if let Some(made) = crate::crease::past_narrow(body, plan, asks, routed, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
