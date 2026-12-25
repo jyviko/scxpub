@@ -83,7 +83,8 @@ pub enum Loss {
     ValueQualifier(String),
     /// A dimension's limits, stated as a range of values beside the nominal one (RP 4.1 §5.2.4),
     /// where the record's [`Limits`](super::Limits) do not give the same: it has none, or a
-    /// class of fit, or deviations to other values.
+    /// class of fit, or deviations to other values. Where a limit is stated more than once, each
+    /// value that is not the record's is an entry of its own, without the other limit.
     ValueRange {
         /// The lower limit, a value and no deviation.
         lower: Option<f64>,
@@ -743,7 +744,7 @@ impl Reader<'_> {
             return;
         }
         let held = self.qualifier(items);
-        let (mut nominal, mut lower, mut upper) = (None, None, None);
+        let (mut nominal, mut lower, mut upper) = (None, Vec::new(), Vec::new());
         for item in items.iter().filter_map(Param::as_ref_id) {
             let Some(x) = self.find(item) else {
                 continue;
@@ -756,12 +757,12 @@ impl Reader<'_> {
                 self.compound_losses(x, lost);
             } else {
                 match self.measure(item) {
-                    Ok((v, "nominal value", _)) => {
-                        nominal = Some(v);
+                    Ok((v, "nominal value", angle)) => {
+                        nominal = Some((v, angle));
                         self.qualifier_losses(x, lost);
                     }
-                    Ok((v, "lower limit", _)) => lower = Some(v),
-                    Ok((v, "upper limit", _)) => upper = Some(v),
+                    Ok((v, "lower limit", angle)) => lower.push((v, angle)),
+                    Ok((v, "upper limit", angle)) => upper.push((v, angle)),
                     _ => lost.push(Loss::Entity(clip(x.name()))),
                 }
             }
@@ -769,23 +770,52 @@ impl Reader<'_> {
                 return;
             }
         }
-        if lower.is_none() && upper.is_none() {
+        self.range_losses(id, nominal, &lower, &upper, lost);
+    }
+
+    /// The limits the dimension `id` states as values, each with whether it is a plane angle, that
+    /// its deviations from `nominal` do not give: the range whole where it states one of each at
+    /// most, else each such value, whatever their order.
+    fn range_losses(
+        &self,
+        id: u64,
+        nominal: Option<(f64, bool)>,
+        lower: &[(f64, bool)],
+        upper: &[(f64, bool)],
+        lost: &mut Lost,
+    ) {
+        if lower.is_empty() && upper.is_empty() {
             return;
         }
-        let (low, high) = match (nominal, self.limits(id)) {
-            (Some(n), Ok(Some(FileLimits::Deviations { upper, lower }))) => {
-                (Some(n + lower), Some(n + upper))
-            }
+        let (low, high) = match self.limits(id) {
+            Ok(Some(FileLimits::Deviations { upper, lower })) => (Some(lower), Some(upper)),
             _ => (None, None),
         };
-        let given = |stated: Option<f64>, held: Option<f64>| {
-            stated.is_none_or(|s| held.is_some_and(|h| (s - h).abs() <= ROUNDING))
+        let given = |(v, angle): (f64, bool), deviation: Option<(f64, bool)>| {
+            nominal.zip(deviation).is_some_and(|(n, d)| {
+                n.1 == angle && d.1 == angle && (v - (n.0 + d.0)).abs() <= ROUNDING
+            })
         };
-        if !given(lower, low) || !given(upper, high) {
-            let finite = |v: Option<f64>| v.filter(|v| v.is_finite());
+        let finite = |v: &(f64, bool)| Some(v.0).filter(|v| v.is_finite());
+        if lower.len() <= 1 && upper.len() <= 1 {
+            if !lower.iter().all(|&v| given(v, low)) || !upper.iter().all(|&v| given(v, high)) {
+                lost.push(Loss::ValueRange {
+                    lower: lower.first().and_then(finite),
+                    upper: upper.first().and_then(finite),
+                });
+            }
+            return;
+        }
+        for v in lower.iter().filter(|&&v| !given(v, low)) {
             lost.push(Loss::ValueRange {
-                lower: finite(lower),
-                upper: finite(upper),
+                lower: finite(v),
+                upper: None,
+            });
+        }
+        for v in upper.iter().filter(|&&v| !given(v, high)) {
+            lost.push(Loss::ValueRange {
+                lower: None,
+                upper: finite(v),
             });
         }
     }

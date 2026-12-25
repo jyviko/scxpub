@@ -541,7 +541,9 @@ The code is `pmi/losses.rs`.
   `Zone::Unknown` as `unknown`.
 - **A range of values.** The limits a dimension states as values (`lower limit`, `upper limit`) are a
   `Loss::ValueRange` unless its deviations give the same limits, to 1e-6 mm or radians. Deviations
-  that give others, a fit, or a tolerance the reader does not know leave them named.
+  that give others, a fit, or a tolerance the reader does not know leave them named. A length is
+  never the same as an angle. Of a limit stated more than once, each value that the deviations do not
+  give is an entry of its own, in any order of the set.
 - **Affected planes.** By the name or the description of the relationship, from the zone or the
   toleranced feature to the plane, or from the plane to the zone.
 - **Tolerance principle.** Only the two names of RP 4.1 Table 5 are one (`Loss::TolerancePrinciple`).
@@ -593,8 +595,8 @@ Not named: the description text of a tolerance (stc_07 has 7 such as `4 COPLANAR
 angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4.1 §4.1, §6.3),
 the qualification of a limit (`MEASURE_QUALIFICATION`), annotations outside a callout (the
 tessellated ones of the ftc_08 `-tg` file), an affected plane whose relationship leads from the
-plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s of one
-dimension.
+plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s or
+`nominal value`s of one dimension.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

@@ -1536,6 +1536,92 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
     );
 }
 
+/// A limit stated more than once is said for each value that is not the record's, in any order of
+/// the set, and so is one in the other kind of unit.
+#[test]
+fn each_stated_limit_that_the_deviations_do_not_give_is_said() {
+    let item = |id: u32, measure: &str, unit: &str, name: &str| {
+        format!(
+            "#{id}=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT({measure},{unit})\
+REPRESENTATION_ITEM('{name}'));\n"
+        )
+    };
+    let length = |id, v: f64, name| item(id, &format!("LENGTH_MEASURE({v:?})"), "#5", name);
+    let angle = |id, v: f64, name| item(id, &format!("PLANE_ANGLE_MEASURE({v:?})"), "#70", name);
+    let (low, high) = ("lower limit", "upper limit");
+    // The nominal value is 10, the deviations -0.5 and 0.25: 9.5 and 10.25 are the record's.
+    let more = [
+        "#62=PLUS_MINUS_TOLERANCE(#63,#50);\n#63=TOLERANCE_VALUE(#64,#65);\n".to_owned(),
+        "#70=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n".to_owned(),
+        length(64, -0.5, low),
+        length(65, 0.25, high),
+        length(60, 9.5, low),
+        length(61, 10.25, high),
+        length(66, 9.4, low),
+        length(67, 10.3, high),
+        length(68, 9.5, low),
+        angle(69, 9.5, low),
+        angle(71, 10.25, high),
+    ]
+    .concat();
+    let below = |v| Loss::ValueRange {
+        lower: Some(v),
+        upper: None,
+    };
+    let above = |v| Loss::ValueRange {
+        lower: None,
+        upper: Some(v),
+    };
+    let both = |lower, upper| Loss::ValueRange {
+        lower: Some(lower),
+        upper: Some(upper),
+    };
+    for (items, want) in [
+        ("#51,#60,#61", vec![]),
+        ("#51,#66,#60,#61", vec![below(9.4)]),
+        ("#51,#60,#66,#61", vec![below(9.4)]),
+        ("#66,#61,#60,#51", vec![below(9.4)]),
+        ("#51,#60,#67,#61", vec![above(10.3)]),
+        ("#51,#60,#61,#67", vec![above(10.3)]),
+        ("#51,#66,#60,#61,#67", vec![below(9.4), above(10.3)]),
+        // Stated twice, but the same.
+        ("#51,#60,#68,#61", vec![]),
+        // 9.5 and 10.25 rad are not the record's 9.5 and 10.25 mm.
+        ("#51,#69,#61", vec![both(9.5, 10.25)]),
+        ("#51,#60,#71", vec![both(9.5, 10.25)]),
+        ("#51,#69,#60,#61", vec![below(9.5)]),
+        ("#51,#60,#69,#61", vec![below(9.5)]),
+    ] {
+        let got = changed(
+            "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)",
+            &format!("SHAPE_DIMENSION_REPRESENTATION('',({items}),$)"),
+            &more,
+        );
+        assert_eq!(got.skipped, vec![], "{items}");
+        let limits = &got.parts[0].pmi.dimensions[0].limits;
+        assert!(
+            matches!(limits, Some(Limits::Deviations { lower, upper }) if (*lower, *upper) == (-0.5, 0.25)),
+            "{items}: {limits:?}"
+        );
+        let want: Vec<_> = want.into_iter().map(|l| lost(50, l)).collect();
+        assert_eq!(got.partial, want, "{items}");
+    }
+    // With a fit nothing is the record's, so both are said.
+    let fit = more.replace(
+        "TOLERANCE_VALUE(#64,#65)",
+        "LIMITS_AND_FITS('H','hole','7','')",
+    );
+    for (items, [a, b]) in [("#51,#66,#60", [9.4, 9.5]), ("#51,#60,#66", [9.5, 9.4])] {
+        let got = changed(
+            "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)",
+            &format!("SHAPE_DIMENSION_REPRESENTATION('',({items}),$)"),
+            &fit,
+        );
+        let want = vec![lost(50, below(a)), lost(50, below(b))];
+        assert_eq!(got.partial, want, "{items}");
+    }
+}
+
 /// A standard and a stated count are of an id's first definition too.
 #[test]
 fn what_a_second_definition_of_an_id_says_of_the_part_is_not_read() {

@@ -1221,14 +1221,24 @@ fn push_new(out: &mut Vec<FileItem>, item: FileItem) {
 /// [`Limits`] with the class of a fit in the file's own text, which may be long and which many
 /// dimensions may share.
 enum FileLimits<'a> {
-    Deviations { upper: f64, lower: f64 },
-    Fit { deviation: &'a str, grade: &'a str },
+    /// Each deviation, and whether it is a plane angle.
+    Deviations {
+        upper: (f64, bool),
+        lower: (f64, bool),
+    },
+    Fit {
+        deviation: &'a str,
+        grade: &'a str,
+    },
 }
 
 impl From<FileLimits<'_>> for Limits {
     fn from(limits: FileLimits<'_>) -> Self {
         match limits {
-            FileLimits::Deviations { upper, lower } => Self::Deviations { upper, lower },
+            FileLimits::Deviations { upper, lower } => Self::Deviations {
+                upper: upper.0,
+                lower: lower.0,
+            },
             FileLimits::Fit { deviation, grade } => Self::Fit {
                 deviation: deviation.to_owned(),
                 grade: grade.to_owned(),
@@ -1912,7 +1922,7 @@ impl<'a> Reader<'a> {
                             .and_then(Param::as_ref_id)
                             .ok_or(Skip::Broken)
                             .and_then(|l| self.measure(l))
-                            .map(|m| m.0)
+                            .map(|(v, _, angle)| (v, angle))
                     };
                     FileLimits::Deviations {
                         lower: limit(0)?,
