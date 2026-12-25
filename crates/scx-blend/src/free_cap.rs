@@ -2095,14 +2095,8 @@ fn stays_on(
         _ => None,
     };
     let held = net.map(|n| weighted_about(n, r.o));
-    // a net's pieces are each of one knot span
-    let mut ends = vec![over.min()];
-    let inside = net.map(NurbsCurve::knots).into_iter().flatten().copied();
-    ends.extend(inside.filter(|&k| over.min() < k && k < over.max()));
-    ends.dedup();
-    ends.push(over.max());
-    let mut stack: Vec<(f64, f64, usize)> = (ends.iter().zip(ends.iter().skip(1)))
-        .map(|(&a, &b)| (a, b, 0))
+    let mut stack: Vec<(f64, f64, usize)> = (spans(net, over).into_iter())
+        .map(|[a, b]| (a, b, 0))
         .collect();
     let mut open = false;
     let mut read = 0_usize;
@@ -2138,6 +2132,18 @@ fn stays_on(
         }
     }
     Ok(if open { Reading::Open } else { Reading::Holds })
+}
+
+/// `over` cut at the knots of `net` inside it, in order: each piece lies in one knot span.
+fn spans(net: Option<&NurbsCurve<3>>, over: Extent1d) -> Vec<[f64; 2]> {
+    let mut ends = vec![over.min()];
+    let inside = net.map(NurbsCurve::knots).into_iter().flatten().copied();
+    ends.extend(inside.filter(|&k| over.min() < k && k < over.max()));
+    ends.dedup();
+    ends.push(over.max());
+    (ends.iter().zip(ends.iter().skip(1)))
+        .map(|(&a, &b)| [a, b])
+        .collect()
 }
 
 /// Where a piece of a side edge lies, enclosed for [`stays_on`]: a box of it, and its height over
@@ -3454,7 +3460,7 @@ impl Across {
             .fold(0.0, f64::max);
         let chord = ends.map(scx_brep::Vertex::point);
         let room = Ivl::from(self.reach) + Ivl::from(own) + by(u.bound(), 0.0);
-        let parted = |held: &[Point3], m: Vec3| {
+        let parted = |held: &[Point3], err: f64, m: Vec3| {
             let Some(&o) = self.points.first() else {
                 return false;
             };
@@ -3465,13 +3471,13 @@ impl Across {
                         (lo.min(x.lo), hi.max(x.hi))
                     })
             };
-            // the points' own rounding (a curve's cut to its piece), and the direction's length's
+            // the points' own rounding, and the direction's length's
             let size = held
                 .iter()
                 .chain(&self.points)
                 .map(|q| q.to_vec().length())
                 .fold(0.0, f64::max);
-            let room = (room + Ivl::from(gamma(POINT_ROUNDING) * size)).hi;
+            let room = (room + Ivl::from(err) + Ivl::from(gamma(POINT_ROUNDING) * size)).hi;
             let ((a, b), (x, y)) = (span(&self.points), span(held));
             (Ivl::from(x) - Ivl::from(b)).lo > room || (Ivl::from(a) - Ivl::from(y)).lo > room
         };
@@ -3489,13 +3495,14 @@ impl Across {
             Vec3::new(0.0, 0.0, 1.0),
         ];
         if let Some(held) = boxed.map(with_ends)
-            && axes.into_iter().any(|m| parted(&held, m))
+            && axes.into_iter().any(|m| parted(&held, 0.0, m))
         {
             return true;
         }
-        let (Some(n), Some(held)) = (self.normal, curve_hull(g).map(with_ends)) else {
+        let (Some(n), Some((held, err))) = (self.normal, curve_hull(g)) else {
             return false;
         };
+        let held = with_ends(held);
         let spoke = [self.points.first(), self.points.last()].map(Option::<&Point3>::copied);
         let [Some(a), Some(b)] = spoke else {
             return false;
@@ -3503,44 +3510,69 @@ impl Across {
         [[a, b], chord].into_iter().any(|[a, b]| {
             n.cross(b - a)
                 .normalized()
-                .is_some_and(|m| parted(&held, m.as_vec()))
+                .is_some_and(|m| parted(&held, err, m.as_vec()))
         })
     }
 }
 
-/// Operations, at the most, in a coordinate of a curve's point or of a control point of its piece
-/// ([`gamma`]): two cuts of a spline of degree under 32, each a few to a level, and the weights'
-/// quotient.
+/// Operations, at the most, in a coordinate of a line's point or of a control point of a conic
+/// written as a spline, and in a unit direction's length ([`gamma`]). A spline's own points are
+/// enclosed instead ([`hull_points`]).
 const POINT_ROUNDING: usize = 512;
 
-/// Points whose hull holds the curve of edge `g` over its interval: a line's ends, a spline of
-/// positive weights' control points for that piece, else its box's corners. `None` for an edge
-/// with no curve or no box.
-fn curve_hull(g: scx_brep::Edge<'_>) -> Option<Vec<Point3>> {
+/// Points whose hull holds the curve of edge `g` over its interval but for the distance returned
+/// with them: a line's ends, a spline of positive weights' [`spline_hull`], else its box's
+/// corners. `None` for an edge with no curve or no box.
+fn curve_hull(g: scx_brep::Edge<'_>) -> Option<(Vec<Point3>, f64)> {
     let EdgeShape::Curve { curve, interval } = g.shape() else {
         return None;
     };
     match curve {
-        Curve::Line(_) => Some(
+        Curve::Line(_) => Some((
             [interval.min(), interval.max()]
                 .map(|t| curve.point(t))
                 .to_vec(),
-        ),
-        Curve::Nurbs(n) => control_hull(&n.trimmed(*interval).ok()?),
-        _ => Some(g.curve_box()?.corners().to_vec()),
+            0.0,
+        )),
+        Curve::Nurbs(n) => spline_hull(n, *interval),
+        _ => Some((g.curve_box()?.corners().to_vec(), 0.0)),
     }
 }
 
-/// The control points of a spline of positive weights, whose hull holds it.
-fn control_hull(n: &NurbsCurve<3>) -> Option<Vec<Point3>> {
-    n.weights()
-        .is_none_or(|w| w.iter().all(|&x| x > 0.0))
-        .then(|| {
-            n.points()
-                .iter()
-                .map(|p| Point3::new(p[0], p[1], p[2]))
-                .collect()
-        })
+/// Points whose hull holds `n` over `over` but for the distance returned with them
+/// ([`hull_points`], a knot span at a time). `None` where a weight is not proved positive.
+fn spline_hull(n: &NurbsCurve<3>, over: Extent1d) -> Option<(Vec<Point3>, f64)> {
+    let o = n.points().first().map(|&[x, y, z]| Point3::new(x, y, z))?;
+    let held = weighted_about(n, o);
+    let (mut points, mut err) = (Vec::new(), 0.0_f64);
+    for piece in spans(Some(n), over) {
+        for c in hull_points(n, &held, o, piece)? {
+            let q = Point3::new(c[0].mid(), c[1].mid(), c[2].mid());
+            err = err.max(off_segment(c, [q, q]));
+            points.push(q);
+        }
+    }
+    err.is_finite().then_some((points, err))
+}
+
+/// The points whose hull holds the piece of `n` over `[a, b]`, in one knot span, each enclosed,
+/// `points` the weighted control points of `n` about `o` ([`weighted_about`]).
+///
+/// They are the piece's Bernstein points from the curve's own points and knots
+/// ([`enclosed_piece`]), so nothing of the curve is lost beside a weight many powers of two greater,
+/// as a cut to `[a, b]` first can lose it ([`Piece::of_net`]). `None` where a weight is not proved
+/// positive: the hull holds nothing then.
+fn hull_points(
+    n: &NurbsCurve<3>,
+    points: &[[Ivl; 4]],
+    o: Point3,
+    [a, b]: [f64; 2],
+) -> Option<Vec<[Ivl; 3]>> {
+    let [ox, oy, oz] = o.to_array().map(Ivl::from);
+    enclosed_piece(n.knot_vector(), points, a, b)?
+        .into_iter()
+        .map(|[x, y, z, w]| (w.lo > 0.0).then(|| [x / w + ox, y / w + oy, z / w + oz]))
+        .collect()
 }
 
 /// A cap's spoke that runs along a curve (row `PF7662`): points on it from the vertex to the foot,
@@ -3556,21 +3588,35 @@ const CHORDS: usize = 4096;
 
 impl Bow {
     /// `curve` over `over` by chords it is proved to stray from by at most half of `tol`: a
-    /// piece of a spline of positive weights lies in the hull of its control points, so no
-    /// farther from its chord than the farthest of them, with the rounding of both. `None` where it is not proved so within
-    /// [`CHORDS`] chords.
+    /// piece of a spline of positive weights lies in the hull of its Bernstein points, so no
+    /// farther from a chord than the farthest of them, each enclosed ([`hull_points`]). A curve that is
+    /// no spline is read as one, its points rounded ([`POINT_ROUNDING`]). `None` where it is not
+    /// proved so within [`CHORDS`] chords.
     fn along(curve: &Curve, over: Extent1d, tol: f64) -> Option<Self> {
-        // the curve's own points, its parameter apart: only where they lie is read
-        let whole = curve.nurbs_over(over).ok()?;
-        let over = whole.domain();
-        let mut stack = vec![(over.min(), over.max())];
+        let written;
+        let (n, over, rounded) = if let Curve::Nurbs(n) = curve {
+            (n.as_ref(), over, 0.0)
+        } else {
+            // the curve's own points, its parameter apart: only where they lie is read
+            written = curve.nurbs_over(over).ok()?;
+            (&written, written.domain(), gamma(POINT_ROUNDING))
+        };
+        let o = n.points().first().map(|&[x, y, z]| Point3::new(x, y, z))?;
+        let held = weighted_about(n, o);
+        let mut stack = spans(Some(n), over);
+        stack.reverse();
         let (mut points, mut sag) = (Vec::new(), 0.0_f64);
-        while let Some((a, b)) = stack.pop() {
-            let held = control_hull(&whole.trimmed(Extent1d::new(a, b)?).ok()?)?;
-            let ends = [*held.first()?, *held.last()?];
-            let off = held
+        while let Some([a, b]) = stack.pop() {
+            let piece = hull_points(n, &held, o, [a, b])?;
+            let ends = [*piece.first()?, *piece.last()?]
+                .map(|c| Point3::new(c[0].mid(), c[1].mid(), c[2].mid()));
+            let off = piece
                 .iter()
-                .map(|&q| off_segment(q, ends) + gamma(POINT_ROUNDING) * q.to_vec().length())
+                .map(|&c| {
+                    let far = c.map(|x| Ivl::from(x.mag()).square());
+                    let size = (far[0] + far[1] + far[2]).sqrt();
+                    (Ivl::from(off_segment(c, ends)) + Ivl::from(rounded) * size).hi
+                })
                 .fold(0.0, f64::max);
             if off <= 0.5 * tol {
                 sag = sag.max(off);
@@ -3581,23 +3627,32 @@ impl Bow {
             if !(a < m && m < b) || points.len() / 2 + stack.len() >= CHORDS {
                 return None;
             }
-            stack.push((m, b));
-            stack.push((a, m));
+            stack.push([m, b]);
+            stack.push([a, m]);
         }
         Some(Self { points, sag })
     }
 }
 
-/// How far `q` lies from the segment between `ends`.
-fn off_segment(q: Point3, [a, b]: [Point3; 2]) -> f64 {
+/// How far any point of the box `q` can lie from the segment between `ends`, at the most: from the
+/// segment's point nearest the middle of the box.
+fn off_segment(q: [Ivl; 3], [a, b]: [Point3; 2]) -> f64 {
     let d = b - a;
     let len2 = d.dot(d);
+    let middle = Point3::new(q[0].mid(), q[1].mid(), q[2].mid());
     let k = if len2 > 0.0 {
-        ((q - a).dot(d) / len2).clamp(0.0, 1.0)
+        ((middle - a).dot(d) / len2).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    (q - (a + d * k)).length()
+    let off = |x: Ivl, a: f64, b: f64| {
+        let (a, b) = (Ivl::from(a), Ivl::from(b));
+        (x - (a + (b - a) * Ivl::from(k))).square()
+    };
+    let [x, y, z] = q;
+    (off(x, a.x, b.x) + off(y, a.y, b.y) + off(z, a.z, b.z))
+        .sqrt()
+        .hi
 }
 
 /// Each spoke's curve where it is no line: along its next edge, the edge's piece from the vertex
@@ -6902,6 +6957,31 @@ mod tests {
         for over in [[last, 1.0], [0.0, 1.0], [-1.0, 1.0]] {
             assert_eq!(read(&curve(0.0, false), over), Reading::Holds, "{over:?}");
         }
+    }
+
+    /// Row `PF8272`: the hull and the chords of that curve's piece hold the curve. The piece from the
+    /// last number below 1 starts at `(0.5, 0, 0.25)`; cut to the piece, the curve lost both of its
+    /// greater weights and was read as its end alone.
+    #[test]
+    fn a_curve_s_hull_and_chords_hold_it_beside_a_far_greater_weight() {
+        let points = vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        let weights = vec![fmath::powi(2.0, 108), fmath::powi(2.0, 54), 1.0];
+        let knots = vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+        let n = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let last = Extent1d::new(1.0_f64.next_down(), 1.0).unwrap();
+        let (hull, err) = spline_hull(&n, last).unwrap();
+        assert!(err < 1e-12, "{err}");
+        let start = Point3::new(0.5, 0.0, 0.25);
+        assert!(hull[0].distance(start) < 1e-12, "{hull:?}");
+        assert!(hull[2].distance(Point3::ORIGIN) < 1e-12, "{hull:?}");
+        // no chord holds it to a tolerance this fine, and no parameter lies between its ends
+        let curve = Curve::Nurbs(n.into());
+        assert!(Bow::along(&curve, last, 1e-6).is_none());
+        // to a coarse one, its chord starts where the piece does
+        let bow = Bow::along(&curve, last, 1.0).unwrap();
+        assert!(bow.points[0].distance(start) < 1e-12, "{bow:?}");
+        assert!(bow.sag > 0.1 && bow.sag <= 0.5, "{bow:?}");
     }
 
     /// Row `PF7662`: an arc of radius 20 in a plane that leans to all three axes is read on it in one
