@@ -118,3 +118,119 @@ fn larger_end(body: &Brep, f: FaceId, c: &Cylinder, sides: &[&Plane], contacts: 
             })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document, FaceId};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment, Sense};
+    use scx_surface::Surface;
+
+    use super::end_of_link;
+
+    fn prism(outline: Vec<Segment>, from: f64, to: f64) -> Brep {
+        let doc = Document::default();
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(from), Length::from_mm(to));
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    fn disc(at: [f64; 2], r: f64, from: f64, to: f64) -> Brep {
+        let c = Point2::new(at[0], at[1]);
+        prism(vec![Segment::circle(c, r, Sense::Forward)], from, to)
+    }
+
+    fn with(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+        let doc = Document::default();
+        boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// The face on the cylinder of radius `r` facing out about the upright through `at`.
+    fn round(b: &Brep, r: f64, at: [f64; 2]) -> FaceId {
+        b.faces()
+            .find(|f| match f.surface() {
+                Surface::Cylinder(c) => {
+                    let off = c.frame().origin() - Point3::new(at[0], at[1], 0.0);
+                    (c.radius().mm() - r).abs() < 1e-9
+                        && (off - Vec3::Z * off.dot(Vec3::Z)).length() < 1e-9
+                }
+                _ => false,
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// A link 8 high from the round 12 about the origin to the round 5 about (30, 0).
+    fn link() -> Brep {
+        let (a, b, l) = (12.0_f64, 5.0_f64, 30.0_f64);
+        let s = (a - b) / l;
+        let c = (1.0 - s * s).sqrt();
+        let (p, q) = ([a * s, a * c], [l + b * s, b * c]);
+        let at = |x: f64, y: f64| Point2::new(x, y);
+        let arc = |o: f64, from: [f64; 2], to: [f64; 2]| {
+            Segment::arc(
+                at(o, 0.0),
+                at(from[0], from[1]),
+                at(to[0], to[1]),
+                Sense::Forward,
+            )
+        };
+        let outline = vec![
+            Segment::line(at(q[0], q[1]), at(p[0], p[1])),
+            arc(0.0, p, [p[0], -p[1]]),
+            Segment::line(at(p[0], -p[1]), at(q[0], -q[1])),
+            arc(l, [q[0], -q[1]], q),
+        ];
+        prism(outline, 0.0, 8.0)
+    }
+
+    #[test]
+    fn both_ends_of_a_link_are_told_drilled_or_not() {
+        let whole = link();
+        let drilled = with(
+            &whole,
+            &disc([0.0, 12.0], 4.0, -1.0, 9.0),
+            BooleanOp::Subtract,
+        );
+        for b in [whole, drilled] {
+            assert!(end_of_link(&b, round(&b, 12.0, [0.0, 0.0])));
+            assert!(end_of_link(&b, round(&b, 5.0, [30.0, 0.0])));
+        }
+    }
+
+    /// A 40 x 30 x 10 plate with one corner rounded 5, and a boss of 8 near its two sides: on top,
+    /// or in the plate's own section but in a pocket, joined to neither side.
+    #[test]
+    fn a_corner_s_round_is_no_link_s_end_beside_a_boss() {
+        let at = |x: f64, y: f64| Point2::new(x, y);
+        let outline = vec![
+            Segment::line(at(0.0, 0.0), at(40.0, 0.0)),
+            Segment::line(at(40.0, 0.0), at(40.0, 25.0)),
+            Segment::arc(
+                at(35.0, 25.0),
+                at(40.0, 25.0),
+                at(35.0, 30.0),
+                Sense::Forward,
+            ),
+            Segment::line(at(35.0, 30.0), at(0.0, 30.0)),
+            Segment::line(at(0.0, 30.0), at(0.0, 0.0)),
+        ];
+        let plate = prism(outline, 0.0, 10.0);
+        for gap in [0.0001, 0.004, 0.006, 1.0] {
+            let boss = disc([32.0 - gap, 22.0 - gap], 8.0, 10.0, 15.0);
+            let b = with(&plate, &boss, BooleanOp::Union);
+            assert!(!end_of_link(&b, round(&b, 5.0, [35.0, 25.0])), "{gap}");
+        }
+    }
+}

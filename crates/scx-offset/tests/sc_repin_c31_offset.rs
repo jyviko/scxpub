@@ -711,3 +711,144 @@ fn faces_beside_a_round_on_a_slanting_tunnel_rim_move_in() {
     }
     none(&bad);
 }
+
+/// A plate with one upright round and a boss on it that nearly reaches both sides of that corner,
+/// `gap` clear of them, apart from the round and joined to no side: the round is a corner's, and
+/// follows the side.
+#[test]
+fn a_boss_near_a_corner_does_not_hold_its_round_back() {
+    let mut bad = Vec::new();
+    for gap in [0.004, 0.006] {
+        let plate = fillet(
+            &block([0.0; 3], [40.0, 30.0, 10.0]),
+            &[[40.0, 30.0, 5.0]],
+            5.0,
+        );
+        let at = [40.0 - 8.0 - gap, 30.0 - 8.0 - gap, 10.0];
+        let part = union(&plate, &cylinder(at, UP, 8.0, 5.0));
+        let want = 10.0 * (39.998 * 30.0 - 25.0 * (1.0 - FRAC_PI_4)) + 320.0 * PI;
+        if let Some(e) = moved(&part, [40.0, 5.0, 5.0], -0.002, want, None) {
+            bad.push(format!("{gap}: {e}"));
+        }
+    }
+    none(&bad);
+}
+
+/// A link's small round end asked itself is a new radius, as any round's: it stays tangent to
+/// both sides, and only what it takes off their corner changes.
+#[test]
+fn a_link_s_small_end_asked_itself_is_a_new_radius() {
+    let (a, b, l) = (12.0, 5.0, 30.0);
+    let part = link(a, b, l);
+    let h = ((a - b) / l).asin();
+    let takes = |r: f64| 8.0 * r * r * (1.0 / tan(h) - (FRAC_PI_2 - h));
+    let mut bad = Vec::new();
+    for d in [0.5, -0.5] {
+        let want = vol(&part) + takes(b) - takes(b + d);
+        if let Some(e) = moved(&part, [l + b, 0.0, 4.0], d, want, None) {
+            bad.push(format!("by {d}: {e}"));
+        }
+    }
+    none(&bad);
+}
+
+/// Two rounded corners beside the side that moves in, a bore at one of them that its round would
+/// pass: that round stays and is cut, the other follows.
+#[test]
+fn only_the_round_that_would_pass_the_bore_is_cut() {
+    let plate = fillet(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &[[40.0, 30.0, 5.0], [40.0, 0.0, 5.0]],
+        5.0,
+    );
+    let mut bad = Vec::new();
+    for y in [28.0, 2.0] {
+        let part = cut(&plate, &cylinder([38.0, y, -1.0], UP, 0.2, 12.0));
+        // what a round that stays takes off the corner up to the side's new plane, 3.5 past its axis
+        let cut_off = 17.5 - (3.5 * sqrt(25.0 - 3.5 * 3.5) + 25.0 * (3.5_f64 / 5.0).asin()) / 2.0;
+        let want = 10.0 * (38.5 * 30.0 - 25.0 * (1.0 - FRAC_PI_4) - cut_off - PI * 0.04);
+        if let Some(e) = moved(&part, [40.0, 15.0, 5.0], -1.5, want, None) {
+            bad.push(format!("bore at {y}: {e}"));
+        }
+    }
+    none(&bad);
+}
+
+/// A pin on a lug's tip in place of a bore: it is never dropped without a word.
+#[test]
+fn a_pin_on_a_tip_is_not_lost() {
+    let (r, l, h, d) = (5.0, 56.0, 5.0_f64.to_radians(), 1.5);
+    let base = (sin(h) * l + r) / cos(h);
+    let (x, y) = (l + r * sin(h), r * cos(h));
+    let lug = joined(&[[0.0, -base], [x, -y], [x, y], [0.0, base]], &[(l, r)]);
+    let part = union(&lug, &cylinder([l, 0.0, 8.0], UP, 2.0, 4.0));
+    let got = offset_at(&part, &[([x / 2.0, f64::midpoint(base, y), 4.0], -d)]);
+    println!("the pin: {:?}", got.as_ref().map(vol));
+    if let Ok(b) = got {
+        assert_eq!(wrong(&b, lug_volumes(r, l, h, d).0 + 16.0 * PI, 1e-9), None);
+    }
+}
+
+/// The block of 28 x 28 with its two slots cut in either order, and seen in a mirror: which wall
+/// stays does not hang on how the faces are numbered.
+#[test]
+fn short_walls_do_not_hang_on_the_faces_numbers() {
+    let slots = [
+        [[-10.0, 2.0], [10.0, 2.0], [10.0, 12.0], [-10.0, 12.0]],
+        [
+            [25.1311, -1.048152],
+            [8.159862, 9.533771],
+            [2.8689, 1.048152],
+            [19.840138, -9.533771],
+        ],
+    ];
+    let outline = [[0.0, 0.0], [28.0, 0.0], [28.0, 28.0], [0.0, 28.0]];
+    let mut bad = Vec::new();
+    for mirrored in [false, true] {
+        let seen = |p: &[[f64; 2]; 4]| {
+            let mut q = *p;
+            if mirrored {
+                q = q.map(|[x, y]| [28.0 - x, y]);
+                q.reverse();
+            }
+            q
+        };
+        for order in [[0, 1], [1, 0]] {
+            let mut body = extrude_xy(polygon(&outline), 0.0, 20.0);
+            for i in order {
+                body = cut(&body, &extrude_xy(polygon(&seen(&slots[i])), 6.0, 8.0));
+            }
+            let mut hollow = extrude_xy(polygon(&moved_in(&outline, 2.0)), 2.0, 20.0);
+            for slot in &slots {
+                let out = polygon(&moved_in(&seen(slot), -2.0));
+                hollow = cut(&hollow, &extrude_xy(out, 4.0, 10.0));
+            }
+            let want = vol(&body) - vol(&hollow);
+            let what = format!("mirrored {mirrored}, order {order:?}");
+            match shelled(&body, &[[14.0, 14.0, 20.0]], 2.0) {
+                Err(e) => bad.push(format!("{what}: {e:?}")),
+                Ok(b) => bad.extend(wrong(&b, want, 1e-9).map(|e| format!("{what}: {e}"))),
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// A tie: the two flanks of a ridge 1 high on a flat side close at one distance, 2.414, and leave
+/// that side alone between them. Past it the hollow is the plain block's.
+#[test]
+fn two_flanks_that_close_together_both_go() {
+    let outline = [
+        [0.0, 0.0],
+        [14.0, 0.0],
+        [15.0, -1.0],
+        [16.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 24.0],
+        [0.0, 24.0],
+    ];
+    let body = extrude_xy(polygon(&outline), 0.0, 20.0);
+    let want = 20.0 * 721.0 - 24.0 * 18.0 * 17.0;
+    let got = shelled(&body, &[[15.0, 12.0, 20.0]], 3.0);
+    assert_eq!(wrong(&got.unwrap(), want, 1e-9), None);
+}

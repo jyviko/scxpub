@@ -161557,7 +161557,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
-||||||| parent of 1d2eb24105 (scx-offset: of two short walls beside each other between parallel walls the last to close stays (PF8061))
 
 ## PF8061 as built (12-25): the pin's shell and offset changes of repin c31
 
