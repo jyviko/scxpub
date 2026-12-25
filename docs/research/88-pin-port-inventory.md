@@ -161569,9 +161569,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   of its plane it meets as one. Its sides are walls of the hole or drops into what is left of the hole. It stands
   where one run of drops turns round it (a rib from one wall, a block in a corner), where two runs that do not turn
   back part the hole (a rib across). Else it goes along as a ledge if it fills a wall of the hole from neighbour to
-  neighbour. If it fills none it stands (a wedge in a corner, thin ribs that cross), but where several holes are
-  let into it from its sides and there is as much wall as drop the move is refused, `PassesEnd`: thick ribs
-  that cross and a floor with a hole in each corner are one shape. The latter was built, joined, by PF8476.
+  neighbour. If it fills none it stands: a wedge in a corner, ribs that cross and, one shape with thick ones, a floor
+  with a hole in each corner (67264 at 41, as solidcore has it; PF8476 took it along, 65536). At 45 the winding
+  route refuses that floor, `TopologyChanges` (72640 by hand; PF8813).
 - **A block flush along a whole wall, from neighbour to neighbour, is a ledge:** the body is the same as a hole
   with a step in it, so there is one answer for both: 71200 for a block 6 x 16. A block 6 x 10, mid-wall or in a corner, stands: 71320.
 - **Past the floor** the floor joins and the rib keeps its height: 62906 and 48920 at 39 and 30.

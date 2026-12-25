@@ -124,9 +124,10 @@ fn a_ledge_of_the_hole_goes_along() {
     ledge(&less(&high, &[deep([12., 16.], [19., 21.]), slot]), 16.);
 }
 
-/// Holes in the four corners of a floor, or thick ribs that cross: one shape, and which it is cannot be told.
+/// A floor with a hole in each corner fills no wall of the hole, and is one shape with thick ribs that
+/// cross: it stands.
 #[test]
-fn a_floor_open_in_its_corners_is_refused() {
+fn a_floor_open_in_its_corners_stands() {
     let high = less(
         &block([0.; 3], [40., 40., 60.]),
         &[block([12., 12., 50.], [28., 28., 70.])],
@@ -136,8 +137,9 @@ fn a_floor_open_in_its_corners_is_refused() {
         &high,
         &[at(12., 12.), at(24., 12.), at(12., 24.), at(24., 24.)],
     );
-    refused(&b, 60., -15.);
-    refused(&b, 60., -21.);
+    moved(&b, 60., -19., 1600. * 41. - 256. + 192. * 10.);
+    moved(&b, 60., -21., 1600. * 39. + 192. * 11.);
+    moved(&b, 60., -30., 1600. * 30. + 192. * 20.);
 }
 
 /// A bar from wall to wall over the floor, from 45 to 50: it stays while the walls hold some of it, and
@@ -152,6 +154,7 @@ fn a_hanging_bar_stays_as_long_as_the_walls_hold_it() {
     let leg = with(&b, &[bar([19., 21.], [19., 21.], [40., 45.])]);
     moved(&leg, 60., -17., 1600. * 43. - 256. * 3. + 160. + 4. * 5.);
     let thin = with(&b, &[bar([19., 21.], [19.5, 20.5], [40., 45.])]);
+    moved(&thin, 60., -12., 1600. * 48. - 256. * 8. + 160. + 2. * 5.);
     refused(&thin, 60., -17.);
 }
 

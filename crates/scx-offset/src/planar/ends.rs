@@ -278,16 +278,14 @@ impl<'b> Front<'b> {
     /// gap in the others (the rise out of it, where the move adds). A ledge has the drop on one side,
     /// straight or round the hole left, and fills a wall of the gap from one neighbour wall to the other.
     /// A rib or a pin has the drop round itself: one run of drops turns about the tread, or two part the gap
-    /// and neither turns back. What fills no wall is no ledge either: a wedge in a corner, and ribs that
-    /// cross, where there is more drop than wall. Holes inside the outline say nothing.
+    /// and neither turns back. What fills no wall is no ledge either: a wedge in a corner, ribs that cross,
+    /// and, the same shape, a floor with a hole in each corner. Holes inside the outline say nothing.
     ///
     /// A block that fills a wall is the same shape as a ledge, and is read as one.
     ///
     /// # Errors
     ///
-    /// [`MoveRefusal::PassesEnd`] where several holes are let into the tread from its sides, no wall is
-    /// filled and there is as much wall as drop: thick ribs that cross, or a floor with holes in its
-    /// corners. And as in [`Front::held`].
+    /// As [`Front::held`].
     fn stands(&self, face: Face<'b>, own: f64) -> Result<bool, OffsetError> {
         let (sides, walls) = self.sides(face, own)?;
         let last = sides.iter().cycle().skip(sides.len().saturating_sub(1));
@@ -303,27 +301,15 @@ impl<'b> Front<'b> {
                 _ => runs.push((drop, vec![way])),
             }
         }
-        let long = |of: bool| -> f64 {
-            let of = runs.iter().filter(|r| r.0 == of);
-            of.flat_map(|r| &r.1).map(|s| s.length()).sum()
-        };
         let drops = runs.iter().filter(|r| r.0);
         let turns: Vec<f64> = drops.map(|r| turning(&r.1, self.tol)).collect();
         let round = turns.iter().any(|&t| t > 0.0);
         let parts = turns.iter().filter(|&&t| t >= 0.0).count() > 1;
-        if !round && !parts {
-            // A wall between two others in one run.
-            let filled = runs
-                .iter()
-                .any(|r| !r.0 && straight(&r.1, self.tol).len() > 2);
-            if filled {
-                return Ok(false);
-            }
-            if turns.len() > 1 && long(true) <= long(false) + self.tol {
-                return Err(self.refused());
-            }
-        }
-        self.held(&walls, own)
+        // A wall between two others in one run.
+        let filled = runs
+            .iter()
+            .any(|r| !r.0 && straight(&r.1, self.tol).len() > 2);
+        Ok((round || parts || !filled) && self.held(&walls, own)?)
     }
 
     /// The outline of the tread `face` at `own` and the treads it meets in its plane, as one, each side
