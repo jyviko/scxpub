@@ -461,6 +461,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tapered-top-pushed-to-its-point-refused`](#tapered-top-pushed-to-its-point-refused): a tapered block's three- or five-sided top pushed out to where its walls meet, or past it, is refused `EdgeVanishes` by `offset_faces` and `transform_face`.
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
 
+- [`drafted-curve-loses-its-lean-at-a-corner`](#drafted-curve-loses-its-lean-at-a-corner): a drafted wall on a spline that runs into its neighbour at a corner leans less than asked.
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
 - [`rings-with-tight-corners-refused`](#rings-with-tight-corners-refused): a tube between two rounded rectangles is refused once their corners are tight.
 - [`oblique-tube-and-end-ball-refused-by-order`](#oblique-tube-and-end-ball-refused-by-order): a tube with leaning ends joined to the ball at its end is refused when the ball comes first, and either way round when the lean is 2 degrees or less.
@@ -8302,6 +8303,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (c72e97cac7, its own test's figures): 97.858437 and 87.557549.
 - scx: 97.575330 and 86.142011, Full clean.
 - Evidence: `crates/scx-blend/tests/leaning_rim.rs` `a_square_corner_and_a_larger_round_keep_their_corners`. Row: none (scx right).
+
+### `drafted-curve-loses-its-lean-at-a-corner`
+
+**A drafted wall on a spline that runs into its neighbour at a corner is ruled to its cut top curve and loses its lean.**
+- Input: the arch under the cubic (0, 0) (0, 12) (8, 12) (8, 0), closed by its base line, extruded 5 at taper -5 degrees; and the flatter (0, 0) (2, 4) (6, 4) (8, 0).
+- Truth: the integral of the profile's exact offset sections, each cut where the moved cubic crosses the moved base line: 257.073521 and 65.132785 mm3. A second sum, over 160 sections, gives 257.073497 and 65.132769.
+- solidcore (0.68, run through the application): 257.045071 and 65.024201. `ruled_surface_from_offset` pairs the whole profile with the cut top curve, parameter for parameter, so every ruling near the corner slides along the profile. Rebuilt so from the numbers, the wall gives those volumes to every digit; it leans 4.957 and 4.555 degrees at the corner's top and stands up to 0.0009 and 0.0092 mm off. The volume's error grows with the cube of the depth.
+- Also the recorded case `booleans/831-tapered-extrude-text-glyph` (the letter S, 10 degrees over 1): solidcore 27.26748168, the integral 27.26850342.
+- scx did the same, tagged `Owed::RuledCorner`, until PF8846; now right where the neighbour is a line's wall. Beside an arc or another spline the wall is still ruled.
+- Row: PF8846. Evidence: crates/scx-taper/tests/drafted_corners.rs.
 
 ### `bevel-moved-out-cuts-the-foot-over-its-edge`
 

@@ -1003,14 +1003,11 @@ fn leaning_out_under_the_round_rule_each_corner_is_a_cone() {
     );
 }
 
-/// The largest distance, over a grid of the ruled face's surface, from the drafted wall it
+/// The largest distance, over a grid of the face's surface, from the drafted wall it
 /// stands for: a point at height `z` is off the wall by how far its distance from the
 /// segment `seg` (its foot found by Newton from the nearest of 2000 samples) differs from
 /// `|t| z`.
-fn ruled_off_wall(body: &Brep, face: FaceId, t: f64, seg: &Segment) -> f64 {
-    let scx_surface::Surface::Nurbs(n) = body.face(face).unwrap().surface() else {
-        panic!("not ruled");
-    };
+fn off_wall(n: &scx_nurbs_surface::NurbsSurface<3>, t: f64, seg: &Segment) -> f64 {
     let dom = n.domain();
     let (u0, u1) = (dom.x_interval().min(), dom.x_interval().max());
     let (v0, v1) = (dom.y_interval().min(), dom.y_interval().max());
@@ -1047,14 +1044,21 @@ fn ruled_off_wall(body: &Brep, face: FaceId, t: f64, seg: &Segment) -> f64 {
     worst
 }
 
-/// Leaning in, the line and the cubic cross at their sharp corner: as the pin's offset
-/// method builds it, the cubic's wall is the surface ruled from the cubic to its moved
-/// curve cut at the crossing, and the two walls share the straight seam from the corner to
-/// it. The volume is the mitred offset integral within the ruled wall's departure from the
-/// drafted one, measured here (the pin-shape cost, PF1473), and under the round rule the
-/// closing corner is built the same way.
+/// [`off_wall`] of a face that is a ruled net.
+fn ruled_off_wall(body: &Brep, face: FaceId, t: f64, seg: &Segment) -> f64 {
+    let scx_surface::Surface::Nurbs(n) = body.face(face).unwrap().surface() else {
+        panic!("not ruled");
+    };
+    off_wall(n, t, seg)
+}
+
+/// Leaning in, the line and the cubic cross at their sharp corner: the cubic's wall keeps its
+/// draft up to the curve it meets the line's wall in (row `PF8846`; ruled to the crossing, as the
+/// pin builds it, it stood up to 1.43e-4 mm off). The volume is the mitred offset integral, which
+/// leaves out the cubic's bend at the corner, and under the round rule the closing corner is
+/// built the same way.
 #[test]
-fn a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing() {
+fn a_cubic_crossing_a_line_at_a_corner_keeps_its_draft() {
     let r = region(cornered(), vec![]);
     let len = 11.0 + FRAC_PI_2 + cubic_length(CORNER_CUBIC);
     let (t, h) = (0.1, 2.0);
@@ -1065,9 +1069,12 @@ fn a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing() {
         let (body, f) = cornered_built(&r, h, t, corner);
         assert_eq!(body.faces().len(), 8);
         assert!(f.corners.is_empty());
-        let off = ruled_off_wall(&body, f.walls[0][3][0], t, &cubic);
-        eprintln!("ruled wall off the drafted wall by at most {off:e} mm");
-        assert!(off < 2e-3, "{off}");
+        let scx_surface::Surface::Procedural(wall) = body.face(f.walls[0][3][0]).unwrap().surface()
+        else {
+            panic!("not drafted");
+        };
+        let off = off_wall(wall.net(), t, &cubic);
+        assert!(off < 1e-7, "{off}");
         let v = volume(&body, Point3::new(2.5, 2.0, h / 2.0));
         close(v, offset_volume(r.area(), len, cornered_c(), t, h), 1e-4);
         vols.push(v);

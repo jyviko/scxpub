@@ -164193,3 +164193,42 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
 - The Full check under Prove leaves one pair undecided, no finding, on the joint at lean 60, 0.1: a chamfer narrowing into the touch and the
   wall it is on, which ends 0.115 short of the touch (`Unresolved`, 0.0046 from the touch). Clean under Sample.
 - sampled: none new. retries: none.
+## PF8846 (PS40) slice 1 as built (2026-12-25): a drafted curved wall beside a line's wall
+
+PF8836 was filed as a refusal of an arch drawn as one cubic. It is none: under the tangent corner rule the
+halves meet smoothly and build at 321.205454, and the curvature rule refuses a cubic at a corner in both
+kernels. At -5 degrees, though, both kernels were 0.028 mm3 short.
+
+- **Cause.** At a corner where the moved segments cross, PF1473's port rules each wall from its segment to
+  its cut top curve. The wall then leaves the draft (`Owed::RuledCorner`, docs/12
+  `drafted-curve-loses-its-lean-at-a-corner`).
+- **Built.** `extrude/general/trimmed.rs`: the wall is the `DraftWall` itself, its corner edge the certified
+  crossing of its net with the line's plane (`scx_ssi::general::intersect_read`, the net's bound stated), its
+  top rim the net's row from the cut on. The edge and the wall's use record their bounds, the net's added.
+- **Which walls**, settled before anything is written: a cubic, conic or Bézier that does not fold, its net
+  certified, every crossed corner of it with a line, the tracing free of debts, and one certified branch from the
+  joint to the top's crossing whose heights climb all the way. A wall that does not qualify stays ruled, with its
+  debt. The walls are then proved apart once, trimmed or ruled as settled; undecided is refused, as before.
+- **The crossing itself.** The tracing certifies where the net crosses the plane, and on this route it states no
+  bound for the surface the net stands for. `scx_planar::moved_crossing` proves that the moved curve and the
+  moved line cross exactly once at every height, and the least sine between them; the wall's own crossing is then
+  within the miss over that sine and the plane's lean of the curve, which must be within the tolerance. Beside a
+  line 0.01 rad off the arch's tangent the wall is trimmed, at 0.001 it stays ruled.
+- **As stored.** That proof is of the profile as given; `extrude/general/placed.rs` encloses, from the numbers
+  stored, how far the plane written and the wall's definition stand off it over the section (the plane's value at
+  the placed joint and its three slopes; the controls' placement and the turn of the normal it allows), and the
+  miss holds both. A line from 67 km away misses its own corner by 1e-9 mm.
+- **One plane.** `Place::line_plane` makes the plane the wall is trimmed against and the one written, from the
+  same arguments.
+- **Proof.** `CornerCut::Trimmed` in `walls_apart_cut`: each section of either wall is part of its segment
+  moved to that height, so the uncut enclosures hold it, and in the corner's cell the two sections through
+  their crossing are one path monotone along the cell's direction.
+- **Measured** on the finished bodies, before and after (narrowing, 5 mm deep): the tall arch at 5 degrees
+  257.045071 to 257.073521, at 10 227.893105 to 228.009007; the flat arch at 5 65.024201 to 65.132785; the
+  arch on a block growing 20 degrees 3195.579588 to 3196.076166. Lean and distance: 4.9569, 9.8157, 4.5547 and
+  19.3779 degrees and 0.0009, 0.0040, 0.0092 and 0.0153 mm before, the angle asked and 0 after. Of 42 bodies
+  tried none was lost and none newly refused.
+- **The letter S** (`booleans/831-tapered-extrude-text-glyph`, 10 degrees): 27.267482 to 27.268503, four of its
+  six ruled walls now drafted, the two at its curve against curve corner still ruled. Judged by the integral
+  (`t_rig.rs`, `RESULT_TRUTHS`), no longer by the pin's volume.
+- **Open.** A neighbour that is an arc, a cubic or a Bézier (the next slice), and walls that fold at the joint.
