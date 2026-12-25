@@ -12713,6 +12713,13 @@ fn saddle_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    // the chamfers a round runs into first, then the round on what they leave (row PF8759)
+    if let Some(bevels) = corner::bevel_rim::bevel_rim(body, plan, asks, opts) {
+        return match saddle_passes(body, plan, asks, opts, &bevels, cx, budget)? {
+            Passed::Built(done) => Ok(Some(*done)),
+            Passed::NoMitre(_) => Err(InsertError::Full),
+        };
+    }
     // the pin's saddle corners of three plane rounds, and the rounds ending on a chain that
     // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): each corner decides for itself, from the
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
