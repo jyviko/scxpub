@@ -163453,3 +163453,14 @@ No chain joins its links yet, so no result changes; PF7209 (leans 15 and 16) is 
 - **Open:** the closed forms (`closed::Ask`), the held chamfers and laws, the building of the ask, the plan, the corners, the
   geometry and the insert still read one edge. Joining stays off until all that a joined pick reaches takes the pair. Two edges on two
   curve records, as a NURBS twin may have, are not a pair yet.
+
+## PF7118 as built, slice 3a (12-25): the closed forms and a trace's ask take the pair
+No chain joins its links yet, so no result changes.
+- **Converted:** `closed::Ask` and all it is read by (the still ball, the mitre seam, the ball past an end, the crossings), the zone
+  a too tight ball's size is read over (`TightZone`), the rail below the resolution, the domains a run is kept over (`room::grown`),
+  the kept crossings' key, `trace_links`' ask and a link's joins (`link_context`). A pair across a join is named by its edge that
+  ends there. The gate in `trace::run` that refused every pair is gone with them.
+- **How.** A pair's ends, curve and accuracy are the link's; in a face's list both its edges are passed over; its bend counts as
+  proved only where both edges prove the same one. A still ball's reading is kept under the first edge and its key names both.
+- **Still refusing a pair:** the held chamfers and laws, a neighbour's run past an end, an edge rolled off a face.
+- **Open:** `wedge::measured`, the joints' sections, the plan, the corners, the geometry and the insert.

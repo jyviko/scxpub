@@ -1780,8 +1780,8 @@ fn ran_on_out(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn trace_links(
-    body: &Brep,
+fn trace_links<'a>(
+    body: &'a Brep,
     chain: &Chain,
     size: &Size,
     section: Section,
@@ -1881,34 +1881,34 @@ fn trace_links(
         stop,
         answer: std::cell::OnceCell::new(),
     };
-    let ask_of = |e: EdgeId,
+    let ask_of = |e: LinkEdge<'a>,
                   m: crate::chain::Measured,
                   joins: [Option<VertexId>; 2],
                   beside: [Option<EdgeId>; 2],
                   across: [bool; 2]| LinkAsk {
         cornered: chain.is_cornered(),
-        sections: sections_of(e),
+        sections: sections_of(e.at_end(0)),
         spined: [false; 2],
         waits: [false; 2],
         on_beside: [false; 2],
         body,
         rims,
-        e: LinkEdge::One(e),
+        e,
         m,
         joins,
         beside,
         rolled: rolls_onto(
             body,
             chain,
-            e,
+            &e,
             (joins, beside),
-            sections_of(e),
-            size_of(e).scale().mm(),
+            sections_of(e.at_end(0)),
+            size_of(e.at_end(0)).scale().mm(),
         ),
-        size: size_of(e),
+        size: size_of(e.at_end(0)),
         section,
         tol: tolerance.mm(),
-        past: if past_link == Some(e) {
+        past: if past_link.is_some_and(|x| e.covers(x)) {
             &own_past
         } else {
             past
@@ -1935,6 +1935,11 @@ fn trace_links(
     // sharp side edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): the end
     // of the link the side edge does not lean toward. A side edge square to the chain or
     // leaning toward the link before leaves the section that link's (row PF4403)
+    // `link`'s own edge at its joint `v` (what is no edge or pair is refused by [`link_context`])
+    let own_at = |link: &crate::chain::Link, v: VertexId| match LinkEdge::of(body, link.pieces()) {
+        Ok(e @ LinkEdge::Joined(_)) => e.at_vertex(body, v).unwrap_or_else(|| link.lead()),
+        _ => link.lead(),
+    };
     let across_of = |k: usize,
                      link: &crate::chain::Link,
                      joins: [Option<VertexId>; 2],
@@ -1948,13 +1953,13 @@ fn trace_links(
             && let (Some(slot), Some(Some(v)), Some(Some(prev))) =
                 (ends.get_mut(before), joins.get(before), beside.get(before))
         {
-            *slot = chain.behind_at(*v) && !leans_to(*v, *prev, link.sole());
+            *slot = chain.behind_at(*v) && !leans_to(*v, *prev, own_at(link, *v));
         }
         if (k + 1 < n || chain.is_closed())
             && let (Some(slot), Some(Some(v)), Some(Some(next))) =
                 (ends.get_mut(after), joins.get(after), beside.get(after))
         {
-            *slot = chain.behind_at(*v) && leans_to(*v, link.sole(), *next);
+            *slot = chain.behind_at(*v) && leans_to(*v, own_at(link, *v), *next);
         }
         ends
     };
@@ -1990,7 +1995,7 @@ fn trace_links(
             }
             continue;
         }
-        let (_, tv) = curve_of(body, link.sole())?;
+        let (_, tv) = LinkEdge::of(body, link.pieces())?.curve(body)?;
         let traced = |x: EdgeId| {
             slots
                 .iter()
@@ -2022,7 +2027,7 @@ fn trace_links(
                 traced,
             )?,
             ..ask_of(
-                link.sole(),
+                LinkEdge::of(body, link.pieces())?,
                 m,
                 joins,
                 beside,
@@ -2357,11 +2362,11 @@ fn trace_links(
                         route: to.folds,
                         crossed: cr,
                         ..ask_of(
-                            to.sole(),
+                            LinkEdge::of(body, to.pieces())?,
                             *m,
                             *joins,
                             *beside,
-                            across_of_edge(to.sole(), *joins, *beside),
+                            across_of_edge(to.lead(), *joins, *beside),
                         )
                     };
                     Some(ask.run_from::<Whole>(*first, true, *on, budget)?)
@@ -2420,7 +2425,7 @@ fn trace_links(
         .zip(crossed)
     {
         if let Some(on) = on {
-            let across = across_of_edge(r.sole(), joins, beside);
+            let across = across_of_edge(r.lead(), joins, beside);
             // the route its first trace chose stands (row PF3165): the moved ends were read
             // on that run's spine
             let ask = LinkAsk {
@@ -2428,7 +2433,7 @@ fn trace_links(
                 on_beside,
                 route: r.folds,
                 crossed: cr,
-                ..ask_of(r.sole(), m, joins, beside, across)
+                ..ask_of(LinkEdge::of(body, r.pieces())?, m, joins, beside, across)
             };
             *r = ask.run_from::<Whole>(first, true, on, budget)?;
             *off |= off_own(body, r);
@@ -2569,7 +2574,7 @@ fn trace_links(
 fn rolls_onto(
     body: &Brep,
     chain: &Chain,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     (joins, beside): Context,
     sections: [Option<radial::EndPlane>; 2],
     size: f64,
@@ -2579,13 +2584,13 @@ fn rolls_onto(
         body.edge(x)
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
     };
-    let mine = faces_of(e);
+    let mine = e.faces(body);
     [0, 1].map(|j| {
         let (Some(Some(v)), Some(Some(b))) = (joins.get(j), beside.get(j)) else {
             return false;
         };
         if (chain.turns_at(*v) && !centred)
-            || *b == e
+            || e.covers(*b)
             || sections.get(j).is_some_and(Option::is_some)
         {
             return false;
@@ -2915,24 +2920,29 @@ fn link_context(
     } else {
         (has_next, has_prev)
     };
-    let edge = body
-        .edge(link.sole())
-        .ok_or_else(|| TraceError::NoEdge { edge: link.lead() })?;
-    let joins = [
-        start_join.then(|| edge.start().id()),
-        end_join.then(|| edge.end().id()),
-    ];
+    let [start, end] = LinkEdge::of(body, link.pieces())?.ends(body)?;
+    let joins = [start_join.then_some(start), end_join.then_some(end)];
     let prev = k
         .checked_sub(1)
         .or_else(|| chain.is_closed().then(|| n - 1));
     let next = (k + 1 < n)
         .then_some(k + 1)
         .or_else(|| chain.is_closed().then_some(0));
-    let edge_of = |i: Option<usize>| i.and_then(|i| links.get(i)).map(crate::chain::Link::sole);
+    // a pair across a join is named by its edge that ends there
+    let edge_of = |i: Option<usize>, v: VertexId| -> Result<Option<EdgeId>, TraceError> {
+        let Some(l) = i.and_then(|i| links.get(i)) else {
+            return Ok(None);
+        };
+        let l = LinkEdge::of(body, l.pieces())?;
+        Ok(match l {
+            LinkEdge::One(e) => Some(e),
+            LinkEdge::Joined(_) => l.at_vertex(body, v),
+        })
+    };
     let beside = if link.is_forward() {
-        [edge_of(prev), edge_of(next)]
+        [edge_of(prev, start)?, edge_of(next, end)?]
     } else {
-        [edge_of(next), edge_of(prev)]
+        [edge_of(next, start)?, edge_of(prev, end)?]
     };
     Ok((joins, beside))
 }
@@ -3873,7 +3883,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 rolled: rolls_onto(
                     body,
                     chain,
-                    link.sole(),
+                    &LinkEdge::of(body, link.pieces())?,
                     (joins, beside),
                     [None; 2],
                     size.scale().mm(),
