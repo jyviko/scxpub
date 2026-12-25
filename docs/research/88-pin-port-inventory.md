@@ -164121,3 +164121,8 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
 - A patch face is recorded as made from the picked edges that meet at its corner and the vertex.
 - The search repeats whole builds, so it is a call of its own and `blend_patched` names no size.
 - The patch still refuses between the opening's size and its own (PF2047). Solidcore has the fault too: it names the opening's size.
+## PF8926 as built (12-25): what a matched patch's curvature figure covers
+
+- `Matched::curvature` is read at the fill's stations and leaves out 15 per cent of the run beside each corner of the hole, where the curvature is free on purpose. Its doc now says so.
+- On the r 5 box corner set back 7 it states 4.195e-4 per mm. Read at 20,000 places an edge over the same stretch: 4.251e-4, for 1.0e-3 allowed. The angle: 0.0341 degrees stated, 0.0348 read, 0.05 allowed.
+- The test helper `seams` swapped an edge's ends where the loop runs it backwards. It took three smooth vertices for corners and read into the free stretch.
