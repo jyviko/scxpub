@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Entity};
 use scx_mass::RelAccuracy;
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length};
@@ -866,9 +866,12 @@ fn a_sheet_inside_a_solid_has_a_sheets_values() {
     assert!(matches!(why, Why::ItemUnmeasured { .. }), "{why:?}");
 }
 
-/// The part, its body and each face state no area whose error is no bound, and the report has them:
-/// a cylinder that is a solid inside another, with its gaps only sampled, and a cone, whose wall's
-/// area is an estimate about the apex with proved ones. The cube's walls and all edges have theirs.
+/// The part, its body and each face state no area that is an estimate alone, and the report has them:
+/// a cone that is a solid inside another, its wall's area an estimate about the apex. The cube's
+/// walls and all edges have theirs. A cylinder there with gaps that are only sampled has every area
+/// stated, and the file counts each figure that rests on them (row PF8739): the part's, its body's
+/// and those of the two flat ends, a net each, written once for either solid. The gaps of the
+/// cylinder's own wall are proved.
 #[test]
 fn an_items_area_that_no_bound_stands_behind_is_left_out() {
     let states = |body: &Brep| {
@@ -882,15 +885,27 @@ fn an_items_area_that_no_bound_stands_behind_is_left_out() {
         opts.item_validation = ItemValidation::ALL;
         let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
         let omitted = w.omitted.clone();
+        let sampled = w.provenance().sampled.get(&Owed::FigureGaps).copied();
         let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
         let areas = measures(&ex, "surface area measure");
-        (areas, measures(&ex, "curve length measure").len(), omitted)
+        let edges = measures(&ex, "curve length measure").len();
+        (areas, edges, omitted, sampled)
     };
     // Of the part, its two solids and the faces: six walls, and an inner one for each solid.
-    for (cone, sampled, faces, bare) in [(false, true, 6, 6), (true, false, 4, 2)] {
-        let (areas, edges, omitted) = states(&round_in_a_cube(cone));
+    for (cone, sampled, faces, bare) in [(false, true, 6, 0), (true, false, 4, 2)] {
+        let (areas, edges, omitted, owes) = states(&round_in_a_cube(cone));
         assert_eq!((areas.len(), omitted.len()), (2 + 6 + faces, 0));
-        let (left, same_edges, omitted) = states(&gaps_inside(round_in_a_cube(cone), sampled));
+        assert_eq!(owes, None);
+        let (left, same_edges, omitted, owes) =
+            states(&gaps_inside(round_in_a_cube(cone), sampled));
+        assert_eq!(owes, sampled.then_some(1 + 1 + 4));
+        if sampled {
+            assert_eq!((left.len(), same_edges), (areas.len(), edges));
+            let same = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-9;
+            assert!(left.iter().zip(&areas).all(same), "{left:?} {areas:?}");
+            assert!(omitted.is_empty(), "{omitted:?}");
+            continue;
+        }
         assert_eq!(left.len(), 6 + faces - bare, "{left:?}");
         assert_eq!(same_edges, edges);
         let [(0, Omitted::Inexact(v)), items @ ..] = &omitted[..] else {

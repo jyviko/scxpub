@@ -49,10 +49,11 @@ impl ItemValidation {
     };
 }
 
-/// Whether an item's estimate is written: as [`within`] says of a part's, it is near enough and its
-/// error is a bound.
+/// Whether an item's estimate is written: as [`within`] says of a part's, it is near enough and no
+/// area it rests on is an estimate alone. One on gaps that are only sampled is written and counted
+/// ([`Items::write`], row PF8739).
 fn stands(e: &Estimate, accuracy: RelAccuracy) -> bool {
-    e.area_owed.is_none() && e.gaps_proved && near(e, accuracy)
+    e.area_owed.is_none() && near(e, accuracy)
 }
 
 /// The items a body is written as.
@@ -90,12 +91,17 @@ pub(crate) struct Items<'a> {
 }
 
 impl Items<'_> {
-    /// Writes the values asked for and gives those that could not be measured.
-    pub(crate) fn write(&self, w: &mut Writer, cx: &mut Cx<'_>) -> Result<Vec<Omitted>, P21Error> {
-        let mut omitted = Vec::new();
+    /// Writes the values asked for and gives those that could not be measured, and how many bodies,
+    /// faces and edges have values written that rest on gaps only sampled.
+    pub(crate) fn write(
+        &self,
+        w: &mut Writer,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Vec<Omitted>, usize), P21Error> {
+        let (mut omitted, mut sampled) = (Vec::new(), 0);
         for (body, (b, written)) in self.bodies.iter().zip(self.written).enumerate() {
             if self.which.bodies {
-                self.body(w, body, b, written, &mut omitted, cx)?;
+                sampled += usize::from(self.body(w, body, b, written, &mut omitted, cx)?);
             }
             let mut budget = cx.budget();
             let mut left = |at: Entity, error: Option<MassError>| {
@@ -112,6 +118,7 @@ impl Items<'_> {
                 };
                 match face_area(face, self.accuracy, cx.scratch, &mut budget, cx.stop) {
                     Ok(e) if stands(&e, self.accuracy) => {
+                        sampled += usize::from(!e.gaps_proved);
                         let sheet = in_surface_model(face);
                         let of = format!("face #{entity}");
                         let aspect = self.aspect(w, &of, written, &[entity])?;
@@ -134,6 +141,7 @@ impl Items<'_> {
                 };
                 match edge_length(edge, self.accuracy, &mut budget, cx.stop) {
                     Ok(e) if stands(&e, self.accuracy) => {
+                        sampled += usize::from(!e.gaps_proved);
                         let of = format!("edge #{entity}");
                         let aspect = self.aspect(w, &of, written, &[entity])?;
                         let item = w.add_distinct(Instance::simple(
@@ -152,10 +160,10 @@ impl Items<'_> {
                 }
             }
         }
-        Ok(omitted)
+        Ok((omitted, sampled))
     }
 
-    /// The values of one body.
+    /// The values of one body, and whether any written rest on gaps only sampled.
     fn body(
         &self,
         w: &mut Writer,
@@ -164,9 +172,9 @@ impl Items<'_> {
         written: &Written,
         omitted: &mut Vec<Omitted>,
         cx: &mut Cx<'_>,
-    ) -> Result<(), P21Error> {
+    ) -> Result<bool, P21Error> {
         if written.solids.is_empty() && written.sheets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // As they were written: what is written twice is twice in the items the aspect names.
         let faces = self.faces.get(body).map_or(&[][..], Vec::as_slice);
@@ -189,11 +197,11 @@ impl Items<'_> {
             Ok(v) if within(&v, self.accuracy) => v,
             Ok(_) => {
                 left(None);
-                return Ok(());
+                return Ok(false);
             }
             Err(e) => {
                 left(Some(e));
-                return Ok(());
+                return Ok(false);
             }
         };
         let solids = Validation {
@@ -218,7 +226,7 @@ impl Items<'_> {
             let aspect = self.aspect(w, &of, written, items)?;
             state(w, &v, &of, aspect, self.ctx)?;
         }
-        Ok(())
+        Ok(!v.gaps_proved)
     }
 
     /// The aspect that names `items` of a body, `of` in words, which are all in one

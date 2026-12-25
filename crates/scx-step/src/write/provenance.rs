@@ -127,7 +127,7 @@ impl Provenance {
         *self.export.entry(owed).or_default() += 1;
     }
 
-    /// Counts one part, ply or PMI record whose written figures rest on gaps that are only sampled.
+    /// Counts one part, ply, PMI record or item stated by itself (a body, face or edge) whose written figures rest on gaps that are only sampled.
     pub(crate) fn figures(&mut self) {
         *self.sampled.entry(Owed::FigureGaps).or_default() += 1;
     }

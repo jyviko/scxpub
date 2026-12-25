@@ -1624,7 +1624,10 @@ fn instances(
                 ctx,
                 mm: unit_ids[0],
             };
-            let left = items.write(&mut w, cx)?;
+            let (left, sampled) = items.write(&mut w, cx)?;
+            for _ in 0..sampled {
+                out.provenance.figures();
+            }
             out.omitted.extend(left.into_iter().map(|o| (pi, o)));
         }
         // It stays set: whatever above was not measured for it is not merely left out.
