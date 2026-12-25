@@ -22,8 +22,8 @@
 //!   face's own twist, so an error of `k` turns its path, the more the nearer `d k` is to 1. What
 //!   `k` should be is read from the two faces at the same point ([`crate::wedge::Sides::runs_off`]).
 //!
-//! Every other chamfer's feet run on along the edge as they should, and keep its curve (row
-//! `PF1992`).
+//! Every other chamfer keeps the edge's curve (row `PF1992`): no reason was read to leave it, which
+//! is no proof that its feet run on along the edge between the stations.
 //!
 //! The meeting is measured between the places it is written at, not bounded, in every mode
 //! (`Owed::RimBetween`, on every face built from a run that reads one, [`super::Run::rim`]). What
@@ -42,10 +42,13 @@ use crate::TraceError;
 /// The part of the tolerance the rim's own errors may move a foot by.
 const SHARE: f64 = 0.125;
 
-/// The angle an edge's curve may turn a foot's path off by, in radians: half of the bend the check
-/// calls a kink ([`scx_curve::COSINE_TOL`], one degree). A knot of the edge has two
-/// sides, and the path turned off by up to this on each, one to either hand, bends by no more than
-/// a kink there; so the rails and the face's own lines along them stay below it.
+/// The angle an edge's curve may turn a foot's path off by at a sampled station, in radians: half of
+/// the bend the check calls a kink ([`scx_curve::COSINE_TOL`], one degree), as a knot of the edge has
+/// two sides and the path may be turned off on each, one to either hand.
+///
+/// Past it the chamfer is traced along the faces' meeting. At or under it nothing is said of the
+/// rails: the angle is of the first order in the depth, the curve's tangent is itself fitted, and
+/// a peak between two stations is not read. What the rails do is the check's to judge.
 const TURN: f64 = std::f64::consts::PI / 360.0;
 
 /// The curve the faces of edge `e` meet in, on the edge's parameter, for a chamfer of depth up

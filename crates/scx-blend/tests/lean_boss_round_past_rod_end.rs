@@ -661,6 +661,52 @@ const SHORT_ARC: [(f64, f64); 3] = [
     (0.04468683, 3.122350e-4),
 ];
 
+/// The rod and boss at lean 30.7 with their joint rounded 0.1 under `built`, and the two halves of
+/// the round's short arc on the end disc.
+fn short_arc(built: Proofs) -> (Brep, Vec<EdgeId>) {
+    let joined = joined(30.7);
+    let round = BlendAsk {
+        edges: joint(&joined, 30.7),
+        size: Size::Radius(mm(0.1)),
+        section: Section::Circle,
+    };
+    let body = within(built, |cx| blend(&joined, &[round], cx))
+        .unwrap()
+        .done
+        .body;
+    let edges: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let q = curve.point(interval.mid());
+                (q.x - 3.0).abs() < 1e-6 && q.z > 0.9 && q.y.abs() < 0.053
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 2, "the arc's two halves");
+    (body, edges)
+}
+
+/// Whether the arc `edges` of `body` chamfered 0.055 is refused by name, not capped, under `proofs`:
+/// a rail is still on the wall where the round's net, continued, ends, and has nothing to go on
+/// along.
+fn refused_past_the_net(body: &Brep, edges: &[EdgeId], proofs: Proofs) -> Result<(), String> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(0.055))),
+        section: Section::Chord,
+    };
+    match within(proofs, |cx| blend(body, &[ask], cx)) {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::SpineOffWall { .. },
+            ..
+        })) => Ok(()),
+        got => Err(format!("0.055: {:?}", got.map(|d| vol(&d.done.body)))),
+    }
+}
+
 /// Row `PF8817`: at lean 30.7 the round's crease on `a`'s end disc is two short arcs, meeting in
 /// the round's seam. Chamfered, they run on past their outer ends until they leave the part, held
 /// to their distance from the walls carried on, no farther than those are carried: before, the run
@@ -673,30 +719,9 @@ const SHORT_ARC: [(f64, f64); 3] = [
 /// the round's net, continued, ends: refused.
 #[test]
 fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
-    let joined = joined(30.7);
     let mut failed = Vec::new();
     for built in [Proofs::Prove, Proofs::Sample] {
-        let round = BlendAsk {
-            edges: joint(&joined, 30.7),
-            size: Size::Radius(mm(0.1)),
-            section: Section::Circle,
-        };
-        let body = within(built, |cx| blend(&joined, &[round], cx))
-            .unwrap()
-            .done
-            .body;
-        let edges: Vec<EdgeId> = body
-            .edges()
-            .filter(|e| match e.shape() {
-                EdgeShape::Curve { curve, interval } => {
-                    let q = curve.point(interval.mid());
-                    (q.x - 3.0).abs() < 1e-6 && q.z > 0.9 && q.y.abs() < 0.053
-                }
-                EdgeShape::Collapsed => false,
-            })
-            .map(scx_brep::Edge::id)
-            .collect();
-        assert_eq!(edges.len(), 2, "the arc's two halves");
+        let (body, edges) = short_arc(built);
         let before = vol(&body);
         for (d, truth) in SHORT_ARC {
             // every size on the certified round, the largest on the sampled one too
@@ -736,25 +761,17 @@ fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
                 }
             }
         }
-        // a rail still on the wall where the round's net, continued, ends has nothing to go on
-        // along: the chamfer is refused there by name, not capped
         if built == Proofs::Sample {
-            let ask = BlendAsk {
-                edges: edges.clone(),
-                size: Size::Chamfer(Chamfer::Equal(mm(0.055))),
-                section: Section::Chord,
-            };
-            let got = within(Proofs::Sample, |cx| blend(&body, &[ask], cx));
-            if !matches!(
-                got,
-                Err(InsertError::Plan(PlanError::Trace {
-                    cause: TraceError::SpineOffWall { .. },
-                    ..
-                }))
-            ) {
-                failed.push(format!("0.055: {:?}", got.map(|d| vol(&d.done.body))));
-            }
+            failed.extend(refused_past_the_net(&body, &edges, Proofs::Sample).err());
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Row `PF8817`: the refusal at 0.055 with the round and the chamfer both certified.
+#[test]
+#[ignore = "half a minute for one refusal, the sampled one is in the test above; run by hand after a change to the run past an edge's end or to a chamfer's spine"]
+fn a_chamfer_past_the_rounds_net_is_refused_on_the_certified_round_too() {
+    let (body, edges) = short_arc(Proofs::Prove);
+    refused_past_the_net(&body, &edges, Proofs::Prove).unwrap();
 }
