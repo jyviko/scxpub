@@ -24,6 +24,7 @@ mod basin_walls;
 mod bend_ends;
 mod bevel_split_ends;
 mod blob_rim_knots;
+mod bore_across_corner;
 mod boss_chamfer_position;
 mod boss_foot_cut;
 mod boss_on_rail;
