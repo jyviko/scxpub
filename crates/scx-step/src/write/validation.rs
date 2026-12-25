@@ -33,11 +33,13 @@ use scx_mass::{MassError, MassSpec, RelAccuracy, face_area_moment, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::norm3_upper;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
 
 use super::topology::in_surface_model;
+use crate::validation::Limits;
 use crate::validation::sums::{Total, known, norm};
 
 pub(crate) mod assembly;
@@ -66,8 +68,12 @@ pub struct Validation {
     /// The centroid of its sheets' area; `None` when it has none.
     pub sheet_centroid: Option<[f64; 3]>,
     /// The box about all its bodies, by its least and its greatest corner; `None` when it could
-    /// not be found ([`Omitted::Box`](super::Omitted::Box)).
+    /// not be found ([`Omitted::Box`](super::Omitted::Box)) or not well enough
+    /// ([`Omitted::InexactBox`](super::Omitted::InexactBox)).
     pub bounding_box: Option<[[f64; 3]; 2]>,
+    /// How far each corner of the box may be from the true one, mm, which is a bound. Zero when
+    /// there is none.
+    pub bounding_box_error: f64,
     /// The integrator's error estimate of the volume.
     pub volume_error: f64,
     /// The integrator's error estimate of the area.
@@ -230,6 +236,7 @@ pub(crate) fn totals<'b>(
         sheet_area: sheets.value(),
         sheet_centroid: sheet_centroid.map(|c| c.0),
         bounding_box: None,
+        bounding_box_error: 0.0,
         volume_error: volume.amount.error,
         area_error: solids.amount.error + sheets.amount.error,
         solid_area_error: solids.amount.error,
@@ -243,46 +250,60 @@ pub(crate) fn totals<'b>(
     })
 }
 
-/// How far the largest value a search reached may be from the certified one to be the box's, in
-/// millimetres. The certified box is grown by the body's zone and accuracy, and a file that
-/// states it has a point past the part. A value farther from it may be short of a bulge that the
-/// search could not prove to be in the face, and the certified one is stated.
-const REACHED: f64 = 1e-3;
+/// How far a corner of the box written may be from the true one, in millimetres, where the
+/// accuracy asked allows less: the certified box is grown by the body's zone (0.00001 mm) and by
+/// the accuracies its faces and edges record.
+const CORNER: f64 = 1e-3;
 
-/// The box about a part's bodies; `None` when they have no face.
-pub(crate) fn bounds(
-    bodies: &[&Brep],
-    cx: &mut Cx<'_>,
-) -> Result<Option<[[f64; 3]; 2]>, BodyqError> {
-    let corners = |b: Extent3d| {
-        (
-            [b.x_min(), b.y_min(), b.z_min()],
-            [b.x_max(), b.y_max(), b.z_max()],
-        )
-    };
-    let side = |reached: f64, certified: f64| {
-        if (reached - certified).abs() <= REACHED {
-            reached
-        } else {
-            certified
-        }
-    };
-    let mut all: Option<[[f64; 3]; 2]> = None;
-    for b in bodies.iter().filter(|b| b.faces().len() > 0) {
-        let one = tight_body_boxes(b, cx)?;
-        let (inner, outer) = (corners(one.inner), corners(one.outer));
-        let low = by_axis(inner.0, outer.0, side);
-        let high = by_axis(inner.1, outer.1, side);
-        all = Some(all.map_or([low, high], |[l, h]| {
-            [by_axis(l, low, f64::min), by_axis(h, high, f64::max)]
-        }));
-    }
-    Ok(all)
+/// A part's box, and how far each of its corners may be from the true one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bounds {
+    /// The least and the greatest corner, by the values the bodies' points reach.
+    pub corners: [[f64; 3]; 2],
+    /// A bound: the certified box holds the true one, which holds the points reached.
+    pub error: f64,
 }
 
-/// `f` of `a` and `b` on each axis.
-fn by_axis([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3], f: fn(f64, f64) -> f64) -> [f64; 3] {
-    [f(ax, bx), f(ay, by), f(az, bz)]
+impl Bounds {
+    /// Whether it is known well enough to be stated: to [`CORNER`], or `accuracy` of its diagonal
+    /// where that is more, and never to less than a reader compares by
+    /// ([`Limits::PRACTICE`]).
+    pub(crate) fn stands(&self, accuracy: RelAccuracy) -> bool {
+        let [[ax, ay, az], [bx, by, bz]] = self.corners;
+        let size = norm([bx - ax, by - ay, bz - az]);
+        // None for a box too large to say how large.
+        let read = Limits::PRACTICE.corner.of(size);
+        self.error.is_finite()
+            && read.is_some_and(|read| self.error <= CORNER.max(accuracy.get() * size).min(read))
+    }
+}
+
+/// The box about a part's bodies; `None` when they have no face.
+pub(crate) fn bounds(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Option<Bounds>, BodyqError> {
+    let mut all: Option<[Extent3d; 2]> = None;
+    for b in bodies.iter().filter(|b| b.faces().len() > 0) {
+        let one = tight_body_boxes(b, cx)?;
+        all = Some(match all {
+            Some([inner, outer]) => [inner.union(one.inner), outer.union(one.outer)],
+            None => [one.inner, one.outer],
+        });
+    }
+    Ok(all.map(|[inner, outer]| {
+        let corner = |p: Point3| [p.x, p.y, p.z];
+        // Rounded up, the digits lost in the difference too.
+        let off = |a: Point3, b: Point3| {
+            let ([ax, ay, az], [bx, by, bz]) = (corner(a), corner(b));
+            let off = |a: f64, b: f64| (a - b).abs() + f64::EPSILON * (a.abs() + b.abs());
+            norm3_upper([off(ax, bx), off(ay, by), off(az, bz)])
+        };
+        let (low, high) = (off(inner.min(), outer.min()), off(inner.max(), outer.max()));
+        // `max` passes over one that is no number.
+        let none = low.is_nan() || high.is_nan();
+        Bounds {
+            corners: [corner(inner.min()), corner(inner.max())],
+            error: if none { f64::NAN } else { low.max(high) },
+        }
+    }))
 }
 
 /// Whether the estimate of each value is within `accuracy` of it, and stands for one: what "proved"

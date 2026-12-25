@@ -12,11 +12,11 @@ use scx_p21::exchange::Param;
 
 use super::assembly::{self, Placed};
 use super::items::{self, Aspects, Group};
-use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
+use super::outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 use super::{
     Figure, Judged, Limits, Measured, NAME, PartBodies, PartItem, Property, Scales, Sum, Totals,
-    Unchecked, Unread, Walk, apart, figure, is_definition, judged, judged_of_part, properties,
-    scalar, shape_of, solid, totals,
+    Unchecked, Unread, Walk, apart, figure, is_definition, judged, judged_of_part, near,
+    properties, scalar, shape_of, solid, totals,
 };
 use crate::presentation::presentation;
 use crate::products::ProductTree;
@@ -174,8 +174,9 @@ impl<'a> Comparison<'a> {
         on: On,
         kind: Kind,
         by: Option<(&Property<'_>, Option<u64>)>,
-        outcome: Outcome,
+        said: impl Into<Said>,
     ) {
+        let Said(outcome, compared) = said.into();
         let name = match on {
             On::Part(id) | On::Occurrence(id) | On::Aspect(id) => {
                 Arc::clone(self.names.entry(id).or_insert_with(|| {
@@ -196,6 +197,7 @@ impl<'a> Comparison<'a> {
             representation: by.and_then(|b| b.0.representation),
             item: by.and_then(|b| b.1),
             outcome,
+            compared,
         });
     }
 
@@ -288,10 +290,21 @@ impl<'a> Comparison<'a> {
         };
         let part = part.ok_or(Why::NotRead)?;
         let mut out = Vec::new();
+        // Many aspects can name one item that became many bodies: each time they are gone through
+        // counts.
+        let take = |out: &mut Vec<&'a PartItem>, read: &[&'a PartItem], walk: &mut Walk| {
+            for &item in read {
+                if !walk.step() {
+                    return Err(Why::TooMany);
+                }
+                out.push(item);
+            }
+            Ok(())
+        };
         for &id in ids {
-            let own = part.items.get(&id).into_iter().flatten();
+            let own = part.items.get(&id).map_or(&[][..], Vec::as_slice);
             let before = out.len();
-            out.extend(own);
+            take(&mut out, own, walk)?;
             if out.len() == before {
                 for shell in items::shells(self.ex, id)? {
                     if !walk.step() {
@@ -300,7 +313,7 @@ impl<'a> Comparison<'a> {
                     let shell = shell.as_ref_id().ok_or(Why::Unreadable { entity: id })?;
                     // One the caller has nothing of is missing from the total of the others.
                     let read = part.items.get(&shell).ok_or(Why::Item { item: shell })?;
-                    out.extend(read);
+                    take(&mut out, read, walk)?;
                 }
             }
             if out.len() == before {
@@ -489,11 +502,11 @@ impl<'a> Comparison<'a> {
                     if !names.insert(name) {
                         continue;
                     }
-                    (Kind::Other, unsupported)
+                    (Kind::Other, unsupported.into())
                 }
                 Err(Unread::Value(kind)) => {
                     let why = Why::Unreadable { entity: item };
-                    (kind, Outcome::NotChecked { why })
+                    (kind, Outcome::NotChecked { why }.into())
                 }
                 Err(Unread::Unit(kind, unit)) => {
                     let unit = if kind.is_point() {
@@ -502,11 +515,11 @@ impl<'a> Comparison<'a> {
                         unit
                     };
                     let why = Why::Unit { unit };
-                    (kind, Outcome::NotChecked { why })
+                    (kind, Outcome::NotChecked { why }.into())
                 }
             };
-            if let (Kind::BoundingBox, Outcome::NotChecked { why }) = (kind, outcome) {
-                corners.push(Err(why));
+            if let (Kind::BoundingBox, Said(Outcome::NotChecked { why }, _)) = (kind, &outcome) {
+                corners.push(Err(*why));
                 continue;
             }
             self.answer(on, kind, Some((property, Some(item))), outcome);
@@ -514,7 +527,7 @@ impl<'a> Comparison<'a> {
         if corners.is_empty() {
             return;
         }
-        let why = |why| Outcome::NotChecked { why };
+        let why = |why| Said::from(Outcome::NotChecked { why });
         let corners: Result<Vec<[f64; 3]>, Why> = corners.into_iter().collect();
         let outcome = match corners.as_deref() {
             Ok(&[a, b]) => {
@@ -570,12 +583,25 @@ impl<'a> Comparison<'a> {
     }
 }
 
-impl From<Judged> for Outcome {
+/// An outcome, and how near it was where two values were compared.
+struct Said(Outcome, Option<Compared>);
+
+impl From<Outcome> for Said {
+    fn from(outcome: Outcome) -> Self {
+        Self(outcome, None)
+    }
+}
+
+impl From<Judged> for Said {
     fn from(judged: Judged) -> Self {
         match judged {
-            Judged::Matches => Self::Matches,
-            Judged::Off { stated, found } => Self::Differs { stated, found },
-            Judged::Skipped(why) => Self::NotChecked { why },
+            Judged::Matches(compared) => Self(Outcome::Matches, compared),
+            Judged::Off {
+                stated,
+                found,
+                compared,
+            } => Self(Outcome::Differs { stated, found }, compared),
+            Judged::Skipped(why) => Outcome::NotChecked { why }.into(),
         }
     }
 }
@@ -618,15 +644,7 @@ fn corners(b: Extent3d) -> [[f64; 3]; 2] {
 fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, limits: &Limits) -> Judged {
     let ends = Value::Box(corners(found));
     let stated = Value::Box(stated);
-    let near = |d: f64| limits.corner.holds(d, diagonal(found));
-    if stated.distance(ends).is_some_and(near) {
-        Judged::Matches
-    } else {
-        Judged::Off {
-            stated,
-            found: ends,
-        }
-    }
+    near(stated, ends, limits.corner.of(diagonal(found)))
 }
 
 /// The name the file gives unit `#id`, or else the first unit it is derived from that has one: a

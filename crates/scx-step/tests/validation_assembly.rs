@@ -1199,9 +1199,9 @@ fn an_assembly_of_every_kind_of_child_comes_back() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:#?}"
     );
-    // Of the parts 3 and 5, of the three assemblies 2 each. Of what is placed a centre of each
+    // Of the parts 3 and 5 and a box each, of the three assemblies 2 each. Of what is placed a centre of each
     // kind it has: in the sub 1 and 2 and none, in the mid 2 and 2, in the root 2, 2, 1 and none.
-    assert_eq!(report.answers.len(), 3 + 5 + 3 * 2 + 3 + 4 + 5);
+    assert_eq!(report.answers.len(), 4 + 6 + 3 * 2 + 3 + 4 + 5);
 }
 
 /// A file written before the two areas were told apart has them together under the solids' name,
@@ -1400,7 +1400,8 @@ fn a_centre_rounding_may_take_past_the_accuracy_is_left_out() {
             at_fault.iter().all(|&id| names(id) == "pair"),
             "{at_fault:?}"
         );
-        assert_eq!(report.answers.len(), 3 + 4 + 2 + usize::from(!left_out));
+        // Of the cube three and its box, of the two assemblies two each, and the placed centres.
+        assert_eq!(report.answers.len(), 4 + 4 + 2 + usize::from(!left_out));
     }
 }
 

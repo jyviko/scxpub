@@ -454,6 +454,13 @@ pub enum Omitted {
     },
     /// The part's bounding box was not found. Its other properties are written.
     Box(BodyqError),
+    /// The part's bounding box was found, but its corners are not known to 0.001 mm (or the
+    /// accuracy asked, where that is more), or not as well as a reader compares them: the bodies
+    /// record coarse accuracies, or are very small. Its other properties are written.
+    InexactBox {
+        /// How far a corner may be off, mm.
+        error: f64,
+    },
     /// The properties of one item ([`WriteOptions::item_validation`]) are not written: the
     /// integrator refused it, or its estimate is past the accuracy asked or no bound (`None`).
     Item {
@@ -1024,6 +1031,8 @@ fn instances(
                 cx.stop,
             )
             .map_err(|f| match f {
+                // The sign of a shell's volume was not measured to its end.
+                Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
                 Fault::Body(cause) => WriteError::Body {
                     part: pi,
                     body: bi,
@@ -1234,7 +1243,15 @@ fn instances(
             match validation::totals(pi, each, accuracy, cx.scratch, &mut budget, cx.stop) {
                 Ok(mut v) if validation::within(&v, accuracy) => {
                     match validation::bounds(&bodies, cx) {
-                        Ok(b) => v.bounding_box = b,
+                        Ok(Some(b)) if b.stands(accuracy) => {
+                            v.bounding_box = Some(b.corners);
+                            v.bounding_box_error = b.error;
+                        }
+                        Ok(Some(b)) => {
+                            let left = Omitted::InexactBox { error: b.error };
+                            out.omitted.push((pi, left));
+                        }
+                        Ok(None) => {}
                         Err(e) => out.omitted.push((pi, Omitted::Box(e))),
                     }
                     validation::write(&mut w, &v, &name, pds, ctx)?;

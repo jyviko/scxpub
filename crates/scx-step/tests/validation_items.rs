@@ -11,11 +11,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use scx_brep::{Brep, Entity};
 use scx_mass::RelAccuracy;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
-use scx_num::units::Length;
+use scx_num::extent3d::Extent3d;
+use scx_num::units::{Accuracy, Length};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
 use scx_step::validation::{
@@ -208,7 +213,7 @@ fn a_block_states_the_values_of_its_body_faces_and_edges() {
     let shown = shown.unwrap().to_string();
     assert!(
         shown.starts_with("shape aspect #")
-            && shown.ends_with(": its length is as the file states"),
+            && shown.contains(": its length is as the file states, compared to within 0."),
         "{shown}"
     );
 }
@@ -1135,4 +1140,305 @@ fn a_surface_model_of_several_shells_is_all_of_them() {
     assert_eq!(stated(&opened.compare()), of_both);
     opened.parts[0].items.retain(|i| i.item == c);
     assert_eq!(stated(&opened.compare())[0].2, not(Why::Item { item: o }));
+}
+
+/// The corners the writer states and how far off they may be, what it left out, and the answers a
+/// reader has for the box.
+type Boxed = (Option<[[f64; 3]; 2]>, f64, Vec<Omitted>, Vec<Outcome>);
+
+/// The part of `body`, written: what the writer says of its box, and whether a reader finds the
+/// box right.
+fn boxed(body: &Brep) -> Boxed {
+    let parts = [Part {
+        name: "part",
+        bodies: vec![Body::new("body", body)],
+        ..Part::default()
+    }];
+    let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
+    let omitted = w.omitted.iter().map(|o| o.1.clone()).collect();
+    let (corners, error) = (
+        w.validation[0].bounding_box,
+        w.validation[0].bounding_box_error,
+    );
+    let report = open(&w.into_parts().0.text).compare();
+    let read = stated(&report).into_iter();
+    let read = read.filter(|s| s.1 == Kind::BoundingBox).map(|s| s.2);
+    (corners, error, omitted, read.collect())
+}
+
+/// The box of a curved body that stands at a slant is that of its points, with an error that
+/// holds, and is right when it is read back.
+/// - A cylinder of radius 3 and height 10 from the origin along a = (0.48, 0.6, 0.64): on axis i it
+///   reaches 3 √(1 - aᵢ²) before the origin, and 10 aᵢ more than that past it.
+/// - A torus of radii 8 and 2 about (1, 2, 3) with that axis: 8 √(1 - aᵢ²) + 2 to either side.
+/// - The biquadratic net over 20 x 10 mm whose middle control point stands 8 mm out, z = 32 u(1-u)
+///   v(1-v), turned about y by the angle of cosine 0.96 and sine 0.28: the height 5.6 u +
+///   7.68 u(1-u) at v = 1/2 is largest at u = 1/2 + 5.6 / 15.36, inside the face, and the box of the
+///   control points is higher by 4.9 mm. Along x it ends with its edges, at 0 and 19.2.
+#[test]
+fn the_box_of_a_slanting_curved_body_is_that_of_its_points() {
+    let axis = [0.48, 0.6, 0.64];
+    let slant = |o: [f64; 3]| frame(o, axis, [0.8, 0.0, -0.6]);
+    let across = axis.map(|a: f64| (1.0 - a * a).sqrt());
+    let mm = Length::from_mm;
+    let rod = run(|cx| scx_make::cylinder(&slant([0.0; 3]), mm(3.0), mm(10.0), cx));
+    let ring = run(|cx| scx_make::torus(&slant([1.0, 2.0, 3.0]), mm(8.0), mm(2.0), cx));
+    let mut net = Vec::new();
+    for (i, x) in [0.0, 10.0, 20.0].into_iter().enumerate() {
+        for (j, y) in [0.0, 5.0, 10.0].into_iter().enumerate() {
+            let z = if i == 1 && j == 1 { 8.0 } else { 0.0 };
+            net.push([0.96 * x - 0.28 * z, y, 0.28 * x + 0.96 * z]);
+        }
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(3, 3, net).unwrap();
+    let net = NurbsSurface::new(knots.clone(), knots, net, None).unwrap();
+    let bump = run(|cx| scx_make::nurbs_sheet(net, None, cx));
+    let u: f64 = 0.5 + 5.6 / 15.36;
+    let around = [0, 1, 2].map(|i| 8.0 * across[i] + 2.0);
+    for (body, low, high) in [
+        (
+            rod.unwrap().body,
+            across.map(|c| -3.0 * c),
+            [0, 1, 2].map(|i| 10.0 * axis[i] + 3.0 * across[i]),
+        ),
+        (
+            ring.unwrap().body,
+            [0, 1, 2].map(|i| (i + 1) as f64 - around[i]),
+            [0, 1, 2].map(|i| (i + 1) as f64 + around[i]),
+        ),
+        (
+            bump.unwrap().body,
+            [0.0; 3],
+            [19.2, 10.0, 5.6 * u + 7.68 * u * (1.0 - u)],
+        ),
+    ] {
+        let (corners, error, omitted, read) = boxed(&body);
+        assert!(omitted.is_empty(), "{omitted:?}");
+        let off = Value::Box(corners.unwrap()).distance(Value::Box([low, high]));
+        let off = off.unwrap();
+        assert!(off <= error && error <= 1e-3, "{off} {error} {corners:?}");
+        assert_eq!(read, [Outcome::Matches]);
+    }
+}
+
+/// A cube whose corners are recorded to be off by up to a gap: its box is known no better than that
+/// and the zone of 0.00001 mm on each side, a corner √3 times as well. At 10 mm a gap of 0.0004 mm
+/// leaves a corner known to 0.00071 mm, which is stated, and one of 0.002 mm does not. At 0.1 mm a
+/// reader compares a corner by 0.0001 mm and 0.5 % of the diagonal, 0.000966 mm: a gap of
+/// 0.00056 mm, a corner known to 0.000987 mm, is too much for it, though not for 0.001 mm.
+#[test]
+fn a_box_that_is_not_known_well_enough_is_left_out() {
+    let loose = |size: f64, gap: f64| {
+        let mut d = block([size; 3]).into_draft();
+        let corners: Vec<_> = d.vertices().map(scx_brep::Vertex::id).collect();
+        for v in corners {
+            d.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(gap)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        run(|cx| d.finish(cx.doc)).map_err(|u| u.cause).unwrap().0
+    };
+    for (size, gap, there) in [
+        (10.0, 4e-4, true),
+        (10.0, 2e-3, false),
+        (0.1, 5.6e-4, false),
+        (0.1, 3e-4, true),
+    ] {
+        let (corners, error, omitted, read) = boxed(&loose(size, gap));
+        let known = 3.0_f64.sqrt() * (gap + 1e-5);
+        if there {
+            assert!((error - known).abs() < 1e-3 * known, "{error} {known}");
+            assert_eq!(corners, Some([[0.0; 3], [size; 3]]));
+            assert_eq!((omitted.len(), read), (0, vec![Outcome::Matches]));
+        } else {
+            let [Omitted::InexactBox { error }] = omitted[..] else {
+                panic!("{omitted:?}")
+            };
+            assert!((error - known).abs() < 1e-3 * known, "{error} {known}");
+            assert_eq!((corners, read), (None, vec![]));
+        }
+    }
+}
+
+/// A wrong value inside its limit says how far off it is and that no closer look was taken: 6025
+/// mm³ stated of the block of 6000, within 0.5 % of it (30.125). So does one past it, and a value
+/// that was not compared says neither.
+#[test]
+fn a_match_says_within_what_it_was_compared() {
+    let body = block([10.0, 20.0, 30.0]);
+    let answer = |defined: &str| {
+        let entities = property(anchors(&[&body]), "#9020", &format!("#9020={defined};\n"));
+        let mut report = open(&stating(&[&body], &entities)).compare();
+        report.answers.retain(|a| a.outcome != Outcome::NotStated);
+        assert_eq!(report.answers.len(), 1);
+        report.answers.remove(0)
+    };
+    let near = answer(&volume(6025.0));
+    assert_eq!(near.outcome, Outcome::Matches);
+    let compared = near.compared.unwrap();
+    assert!((compared.off - 25.0).abs() < 1e-6 && (compared.limit - 30.125).abs() < 1e-9);
+    assert_eq!(
+        near.to_string(),
+        "part 'part': its volume is as the file states, compared to within 30.125000 mm³ \
+         (25.000000 mm³ off)"
+    );
+    let past = answer(&volume(6060.0));
+    assert!(matches!(past.outcome, Outcome::Differs { .. }));
+    let compared = past.compared.unwrap();
+    assert!((compared.off - 60.0).abs() < 1e-6 && (compared.limit - 30.3).abs() < 1e-9);
+    assert_eq!(answer(&length(5.0, anchors(&[&body])[2])).compared, None);
+}
+
+/// A face that an aspect names twice in one usage, and once more in the older way, counts once.
+#[test]
+fn a_face_named_in_both_ways_counts_once() {
+    let body = block([10.0, 20.0, 30.0]);
+    let [shape, context, mm] = anchors(&[&body]);
+    let plain = stating(&[&body], "");
+    let ex = scx_p21::parse(&plain).unwrap().exchange;
+    let face = all(&ex, "ADVANCED_FACE")[0];
+    let rep = the(&plain, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let of = |stated_area: f64| {
+        let aspect = format!(
+            "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n\
+             #9031=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030,#{rep},SET_REPRESENTATION_ITEM((#{face},#{face})));\n\
+             #9032=PROPERTY_DEFINITION('','Shape for Validation Properties',#9030);\n\
+             #9033=SHAPE_REPRESENTATION('',(#{face}),#{context});\n\
+             #9034=SHAPE_DEFINITION_REPRESENTATION(#9032,#9033);\n#9020={};\n",
+            area(stated_area)
+        );
+        let entities = property([9030, context, mm], "#9020", &aspect);
+        let opened = open(&stating(&[&body], &entities));
+        (opened.sizes[&face], stated_outcome(&opened.compare()))
+    };
+    let once = of(200.0).0;
+    assert_eq!(of(once).1, Outcome::Matches);
+    assert!(matches!(of(2.0 * once).1, Outcome::Differs { .. }));
+}
+
+/// Sizes that are numbers and add up to none a number holds are not compared.
+#[test]
+fn sizes_that_add_up_to_no_number_are_not_compared() {
+    let body = block([10.0, 20.0, 30.0]);
+    let [shape, context, mm] = anchors(&[&body]);
+    let plain = stating(&[&body], "");
+    let ex = scx_p21::parse(&plain).unwrap().exchange;
+    let faces = all(&ex, "ADVANCED_FACE");
+    let rep = the(&plain, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let aspect = format!(
+        "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n\
+         #9031=ITEM_IDENTIFIED_REPRESENTATION_USAGE('','',#9030,#{rep},SET_REPRESENTATION_ITEM((#{},#{})));\n\
+         #9020={};\n",
+        faces[0],
+        faces[1],
+        area(200.0)
+    );
+    let entities = property([9030, context, mm], "#9020", &aspect);
+    let mut opened = open(&stating(&[&body], &entities));
+    opened.sizes.insert(faces[0], f64::MAX);
+    opened.sizes.insert(faces[1], f64::MAX);
+    assert_eq!(stated_outcome(&opened.compare()), not(Why::TooLarge));
+}
+
+/// A stop that is set before the shells of a hollow block are told apart, by the signs of their
+/// volumes, is a stop and no fault of the body.
+#[test]
+fn a_stop_at_the_shells_of_a_hollow_body_is_a_stop() {
+    let inner = validation_files::block_at([3.0; 3], [4.0; 3]);
+    let hollow = run(|cx| {
+        let op = scx_boolean::BooleanOp::Subtract;
+        scx_boolean::boolean(&block([10.0; 3]), &inner, op, cx)
+    })
+    .unwrap()
+    .body;
+    let parts = [Part {
+        name: "part",
+        bodies: vec![Body::new("body", &hollow)],
+        ..Part::default()
+    }];
+    let e = run(|cx| {
+        cx.stop.set();
+        write(&parts, 0, &WriteOptions::default(), cx)
+    });
+    assert_eq!(e.map(|w| w.omitted.clone()), Err(WriteError::Cancelled));
+}
+
+/// One item that came in as very many bodies, named by very many aspects, is cut off: 1,000 of
+/// each would be a million bodies to add up.
+#[test]
+fn an_item_of_many_bodies_that_many_aspects_name_is_cut_off() {
+    let body = block([10.0; 3]);
+    let [shape, context, mm] = anchors(&[&body]);
+    let plain = stating(&[&body], "");
+    let solid = the(&plain, "MANIFOLD_SOLID_BREP");
+    let rep = the(&plain, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let mut entities = property([shape, context, mm], "", "");
+    writeln!(entities, "#9020={};", volume(1e6)).unwrap();
+    writeln!(entities, "#9003=REPRESENTATION('',(#9020),#{context});").unwrap();
+    for i in (10_000..14_000).step_by(4) {
+        writeln!(
+            entities,
+            "#{i}=SHAPE_ASPECT('','',#{shape},.F.);\n\
+             #{}=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#{i},#{rep},#{solid});\n\
+             #{}=PROPERTY_DEFINITION('geometric validation property','',#{i});\n\
+             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#9003);",
+            i + 1,
+            i + 2,
+            i + 3,
+            i + 2
+        )
+        .unwrap();
+    }
+    let mut opened = open(&stating(&[&body], &entities));
+    let one = opened.parts[0].items[0];
+    opened.parts[0].items = vec![one; 1000];
+    let answers = opened.compare().answers;
+    assert!(answers.iter().any(|a| a.outcome == not(Why::TooMany)));
+}
+
+/// Values past what a number holds the square of, or holds at all, are no match for that.
+/// - A box 1e160 mm wide on each side, against a stated one of 1 mm:
+///   not the same, whatever is said, and with corners at ±1.7e308 the size itself is past a number,
+///   so nothing is said.
+/// - Sizes of 1.7e308 mm² against -1.7e308 stated, by a limit of 10 times: the difference and the
+///   limit are both past a number.
+#[test]
+fn values_past_a_number_are_no_match() {
+    let body = block([10.0, 20.0, 30.0]);
+    let [shape, context, mm] = anchors(&[&body]);
+    let low = point("bounding box corner point", [0.0; 3]);
+    let high = point("bounding box corner point", [1.0; 3]);
+    let defined = format!("#9020={low};\n#9021={high};\n");
+    let entities = property([shape, context, mm], "#9020,#9021", &defined);
+    let mut opened = open(&stating(&[&body], &entities));
+    let mut of = |low: f64, high: f64| {
+        let b = Extent3d::from_bounds(low, low, low, high, high, high).unwrap();
+        opened.boxes.insert(0, b);
+        stated_outcome(&opened.compare())
+    };
+    assert_ne!(of(0.0, 1e160), Outcome::Matches);
+    assert_eq!(of(-1.7e308, 1.7e308), not(Why::TooLarge));
+
+    let ex = scx_p21::parse(&stating(&[&body], "")).unwrap().exchange;
+    let (face, rep) = (
+        all(&ex, "ADVANCED_FACE")[0],
+        all(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION")[0],
+    );
+    let aspect = format!(
+        "#9030=SHAPE_ASPECT('','',#{shape},.F.);\n#9020={};\n\
+         #9031=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#9030,#{rep},#{face});\n",
+        area(-1.7e308)
+    );
+    let entities = property([9030, context, mm], "#9020", &aspect);
+    let mut opened = open(&stating(&[&body], &entities));
+    opened.sizes.insert(face, 1.7e308);
+    let of = |limit: f64| {
+        let mut limits = Limits::default();
+        limits.area = limit;
+        stated_outcome(&compare(&opened.ex, &opened.found().within(limits)))
+    };
+    assert_eq!(of(10.0), not(Why::TooLarge));
+    assert!(matches!(of(5e-3), Outcome::Differs { .. }));
 }

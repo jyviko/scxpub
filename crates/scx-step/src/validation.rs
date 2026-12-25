@@ -57,7 +57,7 @@ pub use compare::{Found, compare, needed, unit_name};
 pub use items::measure_items;
 pub(crate) use items::within;
 pub use limits::{Limits, Near};
-pub use outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
+pub use outcome::{Answer, Compared, Kind, On, Outcome, Report, Value, Why};
 
 pub(crate) use assembly::{NAME as ASSEMBLY, NOTIONAL_NAME};
 
@@ -788,30 +788,54 @@ impl fmt::Display for Mismatch {
 
 /// What comparing a figure with the bodies' totals says.
 enum Judged {
-    /// It is theirs.
-    Matches,
+    /// It is theirs, within what it was compared to (none for a count).
+    Matches(Option<Compared>),
     /// It differs.
     Off {
         /// The file's figure.
         stated: Value,
         /// The bodies'.
         found: Value,
+        /// By how much, and how much it might.
+        compared: Option<Compared>,
     },
     /// It was not compared.
     Skipped(Why),
 }
 
+/// `stated` against what was built: whether they are at most `limit` apart, in their own unit;
+/// not when that is no number. Nothing is said of values past what a number holds: not where one
+/// of the two is, where there is no `limit` for the size, or where both the distance and the limit
+/// are. A distance past it alone is a difference.
+fn near(stated: Value, found: Value, limit: Option<f64>) -> Judged {
+    let off = stated.distance(found).unwrap_or(f64::NAN);
+    let Some(limit) = limit.filter(|limit| {
+        let past = off.is_infinite() && limit.is_infinite();
+        stated.is_finite() && found.is_finite() && !past
+    }) else {
+        return Judged::Skipped(Why::TooLarge);
+    };
+    let compared = Some(Compared { off, limit });
+    if off <= limit {
+        Judged::Matches(compared)
+    } else {
+        Judged::Off {
+            stated,
+            found,
+            compared,
+        }
+    }
+}
+
 /// A volume, an area or a length against what was built, to `limit` of the file's (none is within
 /// a limit below 0, not even 0 of 0).
 fn scalar(stated: f64, measured: f64, limit: f64) -> Judged {
-    if limit >= 0.0 && (measured - stated).abs() <= limit * stated.abs() {
-        Judged::Matches
+    let limit = if limit >= 0.0 {
+        limit * stated.abs()
     } else {
-        Judged::Off {
-            stated: Value::Number(stated),
-            found: Value::Number(measured),
-        }
-    }
+        f64::NAN
+    };
+    near(Value::Number(stated), Value::Number(measured), Some(limit))
 }
 
 /// How far apart two points are.
@@ -821,23 +845,12 @@ fn apart([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> f64 {
 
 /// A centre against the bodies', `weighted / w`, by what is near for their `size` (nothing to
 /// compare when the weight is not positive).
-fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64, near: Near) -> Judged {
+fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64, limit: Near) -> Judged {
     if w.is_nan() || w <= 0.0 {
         return Judged::Skipped(Why::NoSize);
     }
     let measured = weighted.map(|x| x / w);
-    let distance = apart(stated, measured);
-    if !distance.is_finite() || !size.is_finite() {
-        return Judged::Skipped(Why::TooLarge);
-    }
-    if near.holds(distance, size) {
-        Judged::Matches
-    } else {
-        Judged::Off {
-            stated: Value::Point(stated),
-            found: Value::Point(measured),
-        }
-    }
+    near(Value::Point(stated), Value::Point(measured), limit.of(size))
 }
 
 /// Figure `stated` of a part against its bodies, `sums` giving the totals of its solids
@@ -858,7 +871,7 @@ fn judged_of_part(
         && sheets.any
         && matches!(
             scalar(area, solids.area + sheets.area, limits.area),
-            Judged::Matches
+            Judged::Matches(_)
         )
     {
         return Judged::Skipped(Why::AreaOfBoth);
@@ -947,10 +960,12 @@ pub fn check(
             Judged::Off {
                 stated: Value::Number(stated),
                 found: Value::Number(measured),
+                ..
             } => Some(Finding::Differs { stated, measured }),
             Judged::Off {
                 stated: Value::Point(stated),
                 found: Value::Point(measured),
+                ..
             } => Some(Finding::Moved {
                 stated,
                 measured,
@@ -959,7 +974,7 @@ pub fn check(
             Judged::Skipped(Why::Bodies { why, .. }) => Some(Finding::Unchecked(why)),
             Judged::Skipped(Why::TooLarge) => Some(Finding::Unchecked(Unchecked::Unmeasured)),
             // Two values of one figure are of one form.
-            Judged::Matches | Judged::Skipped(_) | Judged::Off { .. } => None,
+            Judged::Matches(_) | Judged::Skipped(_) | Judged::Off { .. } => None,
         };
         out.extend(finding.map(|finding| Mismatch {
             definition: s.definition,

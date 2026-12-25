@@ -49,12 +49,18 @@ impl Near {
         Self { distance, of_size }
     }
 
-    /// Whether two points `distance` apart are near for something of this `size`. Not when either
-    /// is no number, or one of the limits is none or below 0.
-    pub(super) fn holds(self, distance: f64, size: f64) -> bool {
-        self.distance >= 0.0
-            && self.of_size >= 0.0
-            && distance <= self.distance + self.of_size * size
+    /// How far apart two points of something of this `size` may be (mm); no number, which nothing
+    /// is within, when one of the two is none or below 0. `None` for a size past what a number
+    /// holds, which gives no limit.
+    pub(crate) fn of(self, size: f64) -> Option<f64> {
+        if !size.is_finite() {
+            return None;
+        }
+        Some(if self.distance >= 0.0 && self.of_size >= 0.0 {
+            self.distance + self.of_size * size
+        } else {
+            f64::NAN
+        })
     }
 }
 

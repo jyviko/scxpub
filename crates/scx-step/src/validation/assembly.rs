@@ -21,7 +21,7 @@ use scx_num::vector3d::Vec3;
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
-use super::outcome::{Kind, Value, Why};
+use super::outcome::{Compared, Kind, Value, Why};
 use super::sums::{Total, norm};
 use super::{
     Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
@@ -343,11 +343,12 @@ impl<'a> Placed<'a> {
             Stated::Children(stated) => {
                 let found = assembly.map_or(0, |a| a.children);
                 if stated == found {
-                    Judged::Matches
+                    Judged::Matches(None)
                 } else {
                     Judged::Off {
                         stated: Value::Count(stated),
                         found: Value::Count(found),
+                        compared: None,
                     }
                 }
             }
@@ -518,39 +519,37 @@ impl Notional {
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
 /// so for either. Where rounding could take it over the limit nothing is said of it.
 fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Limits) -> Judged {
-    let near = limits.notional;
-    // Nothing is within a limit that is none, or below 0.
-    let usable = near.distance >= 0.0 && near.of_size >= 0.0;
-    let (mut uncertain, mut nearest) = (false, (f64::INFINITY, stated));
+    let (mut uncertain, mut nearest) = (false, None::<([f64; 3], Compared)>);
     for centre in [CENTRE, CENTRE * unit] {
         let (found, error) = notional.centroid(centre);
-        let distance = apart(stated, found);
-        let limit = if usable {
-            near.distance + near.of_size * norm(found)
-        } else {
-            0.0
+        let off = apart(stated, found);
+        let Some(limit) = limits.notional.of(norm(found)).filter(|_| off.is_finite()) else {
+            return Judged::Skipped(Why::TooLarge);
         };
-        // The limit goes by the centroid found, and may be off with it.
-        let error = error * (1.0 + 2.0 * near.of_size)
-            + 8.0 * f64::EPSILON * (norm(stated) + norm(found) + limit);
-        if usable {
-            if ![distance, limit, error].iter().all(|x| x.is_finite()) {
+        let compared = Compared { off, limit };
+        // Nothing is within a limit that is none, or below 0, however uncertain.
+        if !limit.is_nan() {
+            // The limit goes by the centroid found, and may be off with it.
+            let error = error * (1.0 + 2.0 * limits.notional.of_size)
+                + 8.0 * f64::EPSILON * (norm(stated) + norm(found) + limit);
+            if ![limit, error].iter().all(|x| x.is_finite()) {
                 return Judged::Skipped(Why::TooLarge);
             }
-            if distance + error <= limit {
-                return Judged::Matches;
+            if off + error <= limit {
+                return Judged::Matches(Some(compared));
             }
-            uncertain |= distance - error <= limit;
+            uncertain |= off - error <= limit;
         }
-        if distance < nearest.0 {
-            nearest = (distance, found);
+        if nearest.is_none_or(|(_, nearest)| off < nearest.off) {
+            nearest = Some((found, compared));
         }
     }
-    if uncertain {
+    let Some((found, compared)) = nearest.filter(|_| !uncertain) else {
         return Judged::Skipped(Why::Uncertain);
-    }
+    };
     Judged::Off {
         stated: Value::Point(stated),
-        found: Value::Point(nearest.1),
+        found: Value::Point(found),
+        compared: Some(compared),
     }
 }

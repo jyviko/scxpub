@@ -148,6 +148,16 @@ pub enum Value {
 }
 
 impl Value {
+    /// Whether it is a number, or all its coordinates are.
+    pub(super) fn is_finite(self) -> bool {
+        match self {
+            Self::Number(x) => x.is_finite(),
+            Self::Point(p) => p.iter().all(|x| x.is_finite()),
+            Self::Box(corners) => corners.iter().flatten().all(|x| x.is_finite()),
+            Self::Count(_) => true,
+        }
+    }
+
     /// How far apart two values are: the distance of two points, the difference of two numbers,
     /// the larger of the distances between two boxes' corners. `None` for values of two forms.
     #[must_use]
@@ -155,7 +165,12 @@ impl Value {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => Some((a - b).abs()),
             (Self::Point(a), Self::Point(b)) => Some(apart(a, b)),
-            (Self::Box([a, b]), Self::Box([c, d])) => Some(apart(a, c).max(apart(b, d))),
+            (Self::Box([a, b]), Self::Box([c, d])) => {
+                let (low, high) = (apart(a, c), apart(b, d));
+                // `max` passes over one that is no number.
+                let none = low.is_nan() || high.is_nan();
+                Some(if none { f64::NAN } else { low.max(high) })
+            }
             #[allow(clippy::cast_precision_loss)] // a count past 2^53 is told to some digits
             (Self::Count(a), Self::Count(b)) => Some(a.abs_diff(b) as f64),
             _ => None,
@@ -311,7 +326,8 @@ impl fmt::Display for Why {
 /// What a comparison of one value says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
-    /// The file states it, and what was built has it.
+    /// The file states it, and what was built has it, to within the limit it was compared by
+    /// ([`Answer::compared`]).
     Matches,
     /// The file states it, and what was built differs.
     Differs {
@@ -348,6 +364,20 @@ pub struct Answer {
     pub item: Option<u64>,
     /// What the comparison says.
     pub outcome: Outcome,
+    /// How far apart the file's value and what was built are, and how far they may be: a value
+    /// that [`Matches`](Outcome::Matches) was compared to within that and no closer. `None` for a
+    /// count, which has to be the same, and where nothing was compared.
+    pub compared: Option<Compared>,
+}
+
+/// How near two values were compared, in the value's own unit (mm³, mm² or mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compared {
+    /// How far apart they are ([`Value::distance`]).
+    pub off: f64,
+    /// How far they may be ([`Limits`](super::Limits)); no number where the caller's limit is
+    /// none or below 0.
+    pub limit: f64,
 }
 
 impl fmt::Display for Answer {
@@ -364,7 +394,13 @@ impl fmt::Display for Answer {
         }
         let (what, unit) = (self.kind.name(), self.kind.unit());
         match self.outcome {
-            Outcome::Matches => write!(f, ": its {what} is as the file states"),
+            Outcome::Matches => match self.compared {
+                None => write!(f, ": its {what} is as the file states"),
+                Some(Compared { off, limit }) => write!(
+                    f,
+                    ": its {what} is as the file states, compared to within {limit:.6}{unit} ({off:.6}{unit} off)"
+                ),
+            },
             Outcome::NotStated => write!(f, ": the file does not state its {what}"),
             Outcome::NotChecked { why } => {
                 write!(f, ": its {what}")?;

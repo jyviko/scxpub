@@ -772,7 +772,7 @@ fn the_answers_read_as_sentences() {
     assert_eq!(
         words,
         [
-            "part 'bracket': its centre is as the file states",
+            "part 'bracket': its centre is as the file states, compared to within 0.037321 mm (0.000000 mm off)",
             "part 'bracket': the file states its volume as 1250.000000 mm³; it imported as 1000.000000 mm³ (20.000% off)",
             "part 'bracket': its surface area the file states was not checked: the size of its unit #40 is not known",
             "part 'bracket': the file states its sheet centre as (5.0000, 5.0000, 2.0000) mm; it imported as (5.0000, 5.0000, 0.0000) mm, 2.0000 mm away",
@@ -1005,6 +1005,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
             (Kind::Volume, matches),
             (Kind::Area, matches),
             (Kind::Centre, matches),
+            (Kind::BoundingBox, matches),
             // Where each of the two is placed, and what the pair states of its structure.
             (Kind::Centre, matches),
             (Kind::Centre, matches),
