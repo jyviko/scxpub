@@ -150,12 +150,81 @@ fn a_hanging_bar_stays_as_long_as_the_walls_hold_it() {
     for (to, over) in [(48., 160.), (46., 160.), (45., 0.), (43., 0.)] {
         moved(&b, 60., to - 60., 1600. * to - 256. * (to - 40.) + over);
     }
-    // A leg as wide as the bar holds it; one set in from its sides is not read, and the move refused.
-    let leg = with(&b, &[bar([19., 21.], [19., 21.], [40., 45.])]);
-    moved(&leg, 60., -17., 1600. * 43. - 256. * 3. + 160. + 4. * 5.);
-    let thin = with(&b, &[bar([19., 21.], [19.5, 20.5], [40., 45.])]);
-    moved(&thin, 60., -12., 1600. * 48. - 256. * 8. + 160. + 2. * 5.);
-    refused(&thin, 60., -17.);
+}
+
+/// The bar on legs from the floor: wherever a leg stands under it, it is held.
+#[test]
+fn a_bar_on_a_leg_stays() {
+    let hung = with(&holed(), &[bar([12., 28.], [19., 21.], [45., 50.])]);
+    let leg = |x, y| bar(x, y, [40., 45.]);
+    let thin = [19.5, 20.5];
+    let at_end = || leg([12., 14.], thin);
+    for (legs, area) in [
+        (vec![leg([19., 21.], [19., 21.])], 4.),
+        (vec![leg([19., 21.], thin)], 2.),
+        (vec![at_end()], 2.),
+        (vec![at_end(), leg([26., 28.], thin)], 4.),
+        (vec![leg([12., 14.], [19., 20.])], 2.),
+    ] {
+        let b = with(&hung, &legs);
+        for to in [48., 45., 43., 42.] {
+            let volume = 1600. * to - 256. * (to - 40.) + 160. + area * 5.;
+            moved(&b, 60., to - 60., volume);
+        }
+        moved(&b, 60., -21., 1600. * 39. + 160. + area * 6.);
+    }
+    // On a pad, and beside a step of the hole, which comes down with the face.
+    let pad = bar([18., 22.], [18., 22.], [40., 42.]);
+    let b = with(&hung, &[bar([19., 21.], thin, [42., 45.]), pad]);
+    moved(&b, 60., -17., 1600. * 43. - 256. * 3. + 160. + 6. + 32.);
+    let step = bar([12., 28.], [12., 16.], [40., 44.]);
+    let b = with(&hung, &[leg([19., 21.], thin), step]);
+    moved(&b, 60., -12., 1600. * 48. - 256. * 8. + 170. + 64. * 4.);
+    moved(&b, 60., -17., 1600. * 43. - 192. * 3. + 170.);
+    moved(&b, 60., -21., 1600. * 39. + 172.);
+}
+
+/// What hangs on the walls together stands as a whole while they hold it, and goes as a whole from its
+/// underside on: a bar with a lower strip beside it, on one side, both, or two going down.
+#[test]
+fn what_hangs_together_goes_together() {
+    let x = [12., 28.];
+    let hung = with(&holed(), &[bar(x, [19., 21.], [45., 50.])]);
+    let strip = |y: [f64; 2], h: f64| bar(x, y, [45., h]);
+    let one = strip([21., 23.], 48.);
+    for (strips, volume) in [
+        (vec![one.clone()], 96.),
+        (vec![one.clone(), strip([17., 19.], 48.)], 192.),
+        (vec![one.clone(), strip([23., 25.], 46.5)], 144.),
+    ] {
+        let b = with(&hung, &strips);
+        for to in [49., 48., 47., 45.5] {
+            moved(
+                &b,
+                60.,
+                to - 60.,
+                1600. * to - 256. * (to - 40.) + 160. + volume,
+            );
+        }
+        for to in [45., 43., 42.] {
+            moved(&b, 60., to - 60., 1600. * to - 256. * (to - 40.));
+        }
+        moved(&b, 60., -21., 1600. * 39.);
+    }
+    // A leg under the strip holds both.
+    let leg = bar([19., 21.], [21.5, 22.5], [40., 45.]);
+    let held = with(&hung, &[one, leg]);
+    moved(&held, 60., -17., 1600. * 43. - 256. * 3. + 266.);
+    // A pin on the bar would be left loose over it: nobody picked it, and it cannot go along.
+    let pinned = with(&hung, &[bar([19., 21.], [19.5, 20.5], [50., 55.])]);
+    refused(&pinned, 60., -17.);
+}
+
+/// A lower step on a rib's side is no ledge of the hole.
+#[test]
+fn a_step_on_a_ribs_side_stays() {
+    let b = with(&across(), &[bar([12., 28.], [21., 23.], [40., 47.])]);
+    stand(&b, &[(32., 50.), (32., 47.)]);
 }
 
 /// The other way about: a plate raised past the floor of a slot in a boss on it, open to its side.
