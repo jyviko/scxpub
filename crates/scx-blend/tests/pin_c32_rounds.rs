@@ -19,6 +19,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -718,7 +719,7 @@ fn a_round_beside_a_hole_that_nicks_the_wall_keeps_the_hole() {
 
 /// The same foot with the hole's nick a little under and over the zone, 1e-5, and over the gap
 /// the slab stands behind the wall, 0.003 for a round of 3; the part as it is, moved, and turned.
-/// Refused, or right with the hole open.
+/// Under the zone refused as unsupported, or right with the hole open; over it always right.
 #[test]
 fn a_nick_about_the_zone_and_the_slab_s_gap_never_fills_the_hole() {
     let axis = Vec3::new(1.0, 2.0, 3.0);
@@ -746,7 +747,11 @@ fn a_nick_about_the_zone_and_the_slab_s_gap_never_fills_the_hole() {
             for proofs in MODES {
                 let what = format!("nick {nick}, {place}, {proofs:?}");
                 let made = round(&b, &foot, 3.0, proofs);
-                wrong.volume_or_refused(&what, &made, beside_nick(off, 0.4, 3.0), 2e-3);
+                match &made {
+                    // within the zone the hole only touches the wall
+                    Err(e) if nick < 1e-5 && e.kind() == ErrorKind::Unsupported => {}
+                    _ => wrong.volume(&what, &made, beside_nick(off, 0.4, 3.0), 2e-3),
+                }
                 if let Ok(o) = &made {
                     for z in [-2.9, -0.2, 0.05] {
                         if classify(o, put([10.0, -off, z])) != Where::Outside {

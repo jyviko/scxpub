@@ -12,7 +12,7 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, GeomError, InsertError};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_make::Span;
 use scx_num::budget::Stop;
@@ -549,7 +549,7 @@ fn a_concave_round_is_not_run_over_a_pocket_into_an_unpicked_piece() {
 /// cut by the floor there and `c` is its radius: it takes `h r` less the arc's area over the
 /// floor (at 0.501 it passes under the post by 0.001, less than 1e-9 mm3). By default it ends at
 /// the foot (row PF7858, Brett D134): its ball touches the foot and `c^2 = r^2 - (r - h)^2`,
-/// 0.5 at 0.725.
+/// 0.5 at 0.725. Neither says that a pick was not honoured.
 #[test]
 fn a_round_that_ends_on_a_post_s_face_is_the_round_beside_it() {
     let h = 0.2;
@@ -574,6 +574,12 @@ fn a_round_that_ends_on_a_post_s_face_is_the_round_beside_it() {
             let done = blended_past(&body, &[[10.0, 2.0, 20.0 + h]], round_ask, r, proofs, law)
                 .unwrap_or_else(|e| panic!("{proofs:?} {law:?} {r}: {e:?}"));
             sound(&format!("{proofs:?} {law:?} {r}"), &done.done.body);
+            // each round is of the size asked and does at the foot what its setting says
+            let said = done.done.report.warnings.iter();
+            let said: Vec<_> = said
+                .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+                .collect();
+            assert!(said.is_empty(), "{proofs:?} {law:?} {r}: {said:?}");
             // half the chord at the foot's height, and the disc's cap above that height
             let u = r - h;
             let c = (r * r - u * u).sqrt();
