@@ -734,8 +734,8 @@ fn a_boss_near_a_corner_does_not_hold_its_round_back() {
     none(&bad);
 }
 
-/// A link's small round end asked itself is a new radius, as any round's: it stays tangent to
-/// both sides, and only what it takes off their corner changes.
+/// A link's small round end asked itself is a new radius, as any round's, smaller by what it moves
+/// out: it stays tangent to both sides, and only what it takes off their corner changes.
 #[test]
 fn a_link_s_small_end_asked_itself_is_a_new_radius() {
     let (a, b, l) = (12.0, 5.0, 30.0);
@@ -744,7 +744,7 @@ fn a_link_s_small_end_asked_itself_is_a_new_radius() {
     let takes = |r: f64| 8.0 * r * r * (1.0 / tan(h) - (FRAC_PI_2 - h));
     let mut bad = Vec::new();
     for d in [0.5, -0.5] {
-        let want = vol(&part) + takes(b) - takes(b + d);
+        let want = vol(&part) + takes(b) - takes(b - d);
         if let Some(e) = moved(&part, [l + b, 0.0, 4.0], d, want, None) {
             bad.push(format!("by {d}: {e}"));
         }
@@ -851,4 +851,76 @@ fn two_flanks_that_close_together_both_go() {
     let want = 20.0 * 721.0 - 24.0 * 18.0 * 17.0;
     let got = shelled(&body, &[[15.0, 12.0, 20.0]], 3.0);
     assert_eq!(wrong(&got.unwrap(), want, 1e-9), None);
+}
+
+/// A tie between planes that face apart: a slot's symmetric corner halfway between the block's side
+/// and another slot. Its two short walls close at one distance, 1, where those two planes meet, and
+/// past it there is no hollow between them.
+#[test]
+fn two_short_walls_that_close_together_between_walls_that_cross_are_hollowed() {
+    let outline = [[0.0, 0.0], [30.0, 0.0], [30.0, 24.0], [0.0, 24.0]];
+    let slots: [&[[f64; 2]]; 2] = [
+        &[[-10.0, 2.0], [10.0, 2.0], [10.0, 12.0], [-10.0, 12.0]],
+        &[
+            [4.0, 1.0],
+            [9.0, -4.0],
+            [40.0, -4.0],
+            [40.0, 6.0],
+            [9.0, 6.0],
+        ],
+    ];
+    let mut body = extrude_xy(polygon(&outline), 0.0, 20.0);
+    let mut hollow = extrude_xy(polygon(&moved_in(&outline, 2.0)), 2.0, 20.0);
+    for slot in slots {
+        body = cut(&body, &extrude_xy(polygon(slot), 6.0, 8.0));
+        hollow = cut(
+            &hollow,
+            &extrude_xy(polygon(&moved_in(slot, -2.0)), 4.0, 10.0),
+        );
+    }
+    let want = vol(&body) - vol(&hollow);
+    let got = shelled(&body, &[[15.0, 12.0, 20.0]], 2.0);
+    assert_eq!(wrong(&got.unwrap(), want, 1e-9), None);
+}
+
+/// A round of a convex edge made by a cut: its surface keeps the tool's sense, with the part on the
+/// other side of it. It follows, and passes no bore, as one made by joining does.
+#[test]
+fn a_lug_s_tip_made_by_a_cut_is_cut_where_it_cannot_follow() {
+    let (r, l, h) = (5.0, 56.0, 1.0_f64.to_radians());
+    let base = (sin(h) * l + r) / cos(h);
+    let (x, y) = (l + r * sin(h), r * cos(h));
+    let long = extrude_xy(
+        polygon(&[
+            [0.0, -base],
+            [l + r + 3.0, -base],
+            [l + r + 3.0, base],
+            [0.0, base],
+        ]),
+        0.0,
+        8.0,
+    );
+    let around = cut(
+        &extrude_xy(
+            polygon(&[[-1.0, -20.0], [80.0, -20.0], [80.0, 20.0], [-1.0, 20.0]]),
+            -1.0,
+            9.0,
+        ),
+        &extrude_xy(
+            vec![
+                line([-2.0, -base - 2.0 * tan(h)], [x, -y]),
+                arc([l, 0.0], [x, -y], [x, y], Sense::Forward),
+                line([x, y], [-2.0, base + 2.0 * tan(h)]),
+                line([-2.0, base + 2.0 * tan(h)], [-2.0, -base - 2.0 * tan(h)]),
+            ],
+            -2.0,
+            10.0,
+        ),
+    );
+    let part = cut(&long, &around);
+    let on = [x / 2.0, f64::midpoint(base, y), 4.0];
+    assert_eq!(
+        moved(&part, on, -1.5, lug_volumes(r, l, h, 1.5).0, None),
+        None
+    );
 }

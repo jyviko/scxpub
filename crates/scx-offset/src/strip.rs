@@ -147,14 +147,18 @@ pub(crate) fn eliminated(
 const CLOSING_STEPS: usize = 60;
 
 /// Of each two strips of `mated` beside each other (each with its rails' other faces and its
-/// distance) between two parallel planes that face one way, the one that closes last. Each was
-/// read with the other in place; but once one is gone, the other spans the distance between those
-/// planes, which face one way and so move alike: it keeps that width at every wall, and stays.
+/// distance) between two parallel planes, the one that closes last. Each was read with the other
+/// in place; but once one is gone the other spans what is between those planes, and it closes only
+/// where they do. So it stays: until then its inset is a wall of the hollow, and past that, where
+/// two planes that face apart have crossed, there is no hollow between them for the offset to
+/// keep.
 ///
-/// The two never close at one distance unless the planes are one (a ridge's flanks on a flat
-/// side), and then both go. So a tie names none, and no choice hangs on a face's number. Planes
-/// that face apart close on each other, and a longer run may lose any of its walls first: neither
-/// is decided here, and all its strips go as each was read.
+/// Two that close at one distance close with their planes. Where the planes are one from the start
+/// (a ridge's flanks on a flat side) both go. Else the planes face apart and have crossed, and
+/// both stay for the offset to trim. So no choice hangs on a face's number.
+///
+/// A longer run may lose any of its walls first; that is not decided here, and all its strips go
+/// as each was read.
 ///
 /// The pin takes both out, is refused, and makes the shell again with every such wall left in
 /// (`shell_brep_simple_reporting`, #38105, row `PF8061`); here it is decided before.
@@ -189,9 +193,9 @@ fn last_between_parallels(
         let &[g, h] = run.as_slice() else {
             continue;
         };
-        if a.outward.dot(b.outward) <= 0.0
-            || a.outward.cross(b.outward).length() > parallel
-            || (b.origin - a.origin).dot(a.outward).abs() <= tol
+        let one_way = a.outward.dot(b.outward) > 0.0;
+        if a.outward.cross(b.outward).length() > parallel
+            || (one_way && (b.origin - a.origin).dot(a.outward).abs() <= tol)
         {
             continue;
         }
@@ -209,8 +213,11 @@ fn last_between_parallels(
             shut
         };
         let (first, second) = (closing(g), closing(h));
-        if (first - second).abs() > tol {
-            out.push(if first > second { g } else { h });
+        if first >= second - tol {
+            out.push(g);
+        }
+        if second >= first - tol {
+            out.push(h);
         }
     }
     out

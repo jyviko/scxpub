@@ -12,6 +12,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{PIN_TANGENCY_DEG, rules};
+use crate::features::{full_round, hollow_round};
 
 /// Under this the sum of the unit directions to the two contacts is rounding: a half round
 /// between parallel faces, which blends no edge either way (`at_an_angle`).
@@ -95,7 +96,7 @@ fn larger_end(
     sides: [FaceId; 2],
     contacts: [Vec3; 2],
 ) -> bool {
-    if c.sense().sign() < 0.0 {
+    if !body.face(f).is_some_and(full_round) {
         return false;
     }
     let tol = body.resolution().zone().mm();
@@ -109,7 +110,7 @@ fn larger_end(
         };
         let (at, big) = (o.frame().origin(), o.radius().mm());
         let apart = at - c.frame().origin();
-        if o.sense().sign() < 0.0
+        if !full_round(g)
             || big <= c.radius().mm() + tol
             || !turns_past_half(g, o, contacts[0] + contacts[1])
             || axis.cross(o.frame().z().as_vec()).length() > slack
@@ -163,7 +164,7 @@ fn runs_to(
         .filter(|h| match h.surface() {
             Surface::Cylinder(w) => {
                 let off = touch - w.frame().origin();
-                w.sense().sign() < 0.0
+                hollow_round(*h)
                     && axis.cross(w.frame().z().as_vec()).length() <= slack
                     && (off - axis * axis.dot(off)).length() < w.radius().mm()
             }
@@ -286,8 +287,9 @@ mod tests {
             &disc([0.0, 12.0], 4.0, -1.0, 9.0),
             BooleanOp::Subtract,
         );
+        assert!(end_of_link(&whole, round(&whole, 12.0, [0.0, 0.0])));
+        // drilled, the large end runs into the hole, tangent to it nowhere: it is no round there
         for b in [whole, drilled] {
-            assert!(end_of_link(&b, round(&b, 12.0, [0.0, 0.0])));
             assert!(end_of_link(&b, round(&b, 5.0, [30.0, 0.0])));
         }
     }

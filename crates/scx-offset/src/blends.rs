@@ -1631,12 +1631,7 @@ fn cut_rounds(
         .iter()
         .filter(|c| c.route == Route::Reblend && !c.linked && !c.picked)
         .map(|c| c.face)
-        .filter(|&f| {
-            matches!(
-                body.face(f).map(scx_brep::Face::surface),
-                Some(Surface::Cylinder(c)) if c.sense().sign() > 0.0
-            )
-        })
+        .filter(|&f| body.face(f).is_some_and(crate::features::full_round))
         .collect()
 }
 
