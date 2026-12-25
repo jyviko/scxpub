@@ -56,6 +56,12 @@ const GROWN: f64 = 1e-6;
 /// ([`Graph::one_place`]); farther ones have room for the nodes between them.
 const CLOSE: f64 = 1e-9;
 
+/// Of the steps that close a bracket on a crossing ([`Graph::crossing`]) each this-many-th halves it.
+const HALVED: usize = 6;
+
+/// How many steps such a bracket is given: fifty halvings, a metre to under [`WALKED`].
+const CLOSING: usize = 50 * HALVED;
+
 /// The surface read at a node's parameters: its two plane equations there, the inverse of their
 /// Jacobian, the point and the first partials.
 #[derive(Clone, Copy)]
@@ -267,17 +273,22 @@ impl<'a> Graph<'a> {
                 .all(|(su, sv)| speed(su) * runs[0] + speed(sv) * runs[1] <= WALKED)
     }
 
-    /// Where the section crosses the line `k` of `axis` between the places `a` and `b`: Newton along
-    /// the line onto the plane, found in `held`, the box that holds the section. One found past an end,
-    /// but no farther from it in space than [`WALKED`], is at that end: the end's own rounding, over a
-    /// small angle to the line. `None` where none is found: that says nothing of whether the two are on
-    /// either side of the line.
-    fn crossing(
+    /// Where the section crosses the line `k` of `axis` between the places `a` and `b`. `held` is the
+    /// box proved to hold the section, over which its rate across the line has one sign: so has the
+    /// plane's distance's rate along the line, and in the box the line meets the plane once at most, with
+    /// the distance's sign changed from one end of the box to the other. That bracket is closed by
+    /// Newton's steps, halved where they leave it or are slow, until the way along the line in it is no
+    /// longer in space than [`WALKED`], by the partial enclosed there: a small distance from the plane
+    /// says nothing of where the meeting is (t2 1282Z). One found past an end, but no farther from it
+    /// than that, is at that end: the end's own rounding, over a small angle to the line. `None` where
+    /// the sign does not change, the bracket does not close, or the meeting is not between the two.
+    pub(super) fn crossing(
         &self,
+        cut: &Cut,
         (axis, k): (usize, f64),
-        a: &Place,
-        b: &Place,
+        [a, b]: [&Place; 2],
         held: [Ivl; 2],
+        work: &mut Work<'_>,
     ) -> Option<(f64, Point2)> {
         let pair = |p: Point2| if axis == 0 { [p.x, p.y] } else { [p.y, p.x] };
         let on = |w: f64| {
@@ -287,20 +298,77 @@ impl<'a> Graph<'a> {
                 Point2::new(w, k)
             }
         };
-        let ([ka, wa], [kb, wb]) = (pair(a.1), pair(b.1));
-        let mut w = wa + (wb - wa) * ((k - ka) / (kb - ka));
-        for _ in 0..16 {
+        // the plane's distance at `w`, its rate along the line and the line's speed
+        let read = |w: f64| {
             let j = self.s.jet::<1>(on(w), ABOVE);
             let across = if axis == 0 {
                 j.get(0, 1)?
             } else {
                 j.get(1, 0)?
             };
-            let step = (j.get(0, 0)? - self.c).dot(self.d) / across.dot(self.d);
-            if !step.is_finite() {
-                return None;
+            let far = (j.get(0, 0)? - self.c).dot(self.d);
+            Some((far, across.dot(self.d), across.length()))
+        };
+        let ([ka, wa], [kb, wb]) = (pair(a.1), pair(b.1));
+        let within = if axis == 0 { held[1] } else { held[0] };
+        let (mut lo, mut hi) = (within.lo, within.hi);
+        let (below, above) = (read(lo)?.0, read(hi)?.0);
+        if !(below <= 0.0 && above >= 0.0 || below >= 0.0 && above <= 0.0) {
+            return None;
+        }
+        let rises = below < above;
+        let mut w = wa + (wb - wa) * ((k - ka) / (kb - ka));
+        let mut closed = false;
+        for n in 0..CLOSING {
+            if n % HALVED == HALVED - 1 || !(lo < w && w < hi) {
+                w = 0.5 * (lo + hi);
             }
-            w -= step;
+            let (far, rate, speed) = read(w)?;
+            if far == 0.0 {
+                (lo, hi) = (w, w);
+            } else if (far < 0.0) == rises {
+                lo = w;
+            } else {
+                hi = w;
+            }
+            if (hi - lo) * speed <= 0.5 * WALKED || hi <= lo.next_up() {
+                closed = true;
+                break;
+            }
+            // a little past where the step ends, for the bracket to close from its other side too
+            let step = far / rate;
+            w -= step + (0.125 * WALKED / speed).copysign(step);
+        }
+        if !closed {
+            return None;
+        }
+        // the way along the line in the bracket, over every span in it
+        let [line, along] = [Ivl::from(k), Ivl::new(lo.next_down(), hi.next_up())];
+        let [u, v] = if axis == 0 {
+            [line, along]
+        } else {
+            [along, line]
+        };
+        let over = Extent2d::from_bounds(u.lo.next_down(), v.lo, u.hi.next_up(), v.hi)?;
+        let way = (along.hi - along.lo).next_up();
+        let short = cut
+            .partials(self.s, over, work)?
+            .into_iter()
+            .all(|(su, sv)| {
+                let s = if axis == 0 { sv } else { su };
+                s.dot(s).hi.max(0.0).sqrt() * way <= WALKED
+            });
+        if !short {
+            return None;
+        }
+        // and the best place in it, for two lines met at one point to be read there alike
+        for _ in 0..4 {
+            let (far, rate, _) = read(w)?;
+            let step = far / rate;
+            if !step.is_finite() {
+                break;
+            }
+            w = (w - step).clamp(lo, hi);
             if step.abs() <= 4.0 * f64::EPSILON * (1.0 + w.abs()) {
                 break;
             }
@@ -308,17 +376,15 @@ impl<'a> Graph<'a> {
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let off = (p - self.c).dot(self.d).abs() / self.d.length();
         let tau = (p - self.from).dot(self.e) / self.ee;
-        let within = if axis == 0 { held[1] } else { held[0] };
         let at_end = [a, b].iter().any(|end| (end.2.p - p).length() <= WALKED);
-        let between = (at_end || (tau <= a.0 + self.told() && tau >= b.0 - self.told()))
-            && (within.lo..=within.hi).contains(&w);
+        let between = at_end || (tau <= a.0 + self.told() && tau >= b.0 - self.told());
         (between && off <= WALKED + 64.0 * f64::EPSILON * p.length())
             .then_some((tau.clamp(b.0, a.0), on(w)))
     }
 }
 
 /// The lines a surface's spans meet along, and which of its partials are enclosed how.
-struct Cut {
+pub(super) struct Cut {
     /// By axis, in increasing order, the domain's ends among them where it has any, each with how
     /// deep a box may reach past it, as a part of the span beyond ([`GROWN`]).
     lines: [Vec<(f64, f64)>; 2],
@@ -330,7 +396,7 @@ struct Cut {
 
 impl Cut {
     /// Of `s`; `None` where it is one span.
-    fn of(s: &Surface) -> Option<Self> {
+    pub(super) fn of(s: &Surface) -> Option<Self> {
         let lines = |kv: &KnotVector| {
             let d = kv.domain();
             let runs = kv.knots().chunk_by(|a, b| a == b);
@@ -618,7 +684,7 @@ fn stretch(
             for (k, _) in cut.between(axis, lo, hi) {
                 // of a section along the line the plane may meet it past the stretch, by the ends' own
                 // rounding, or nowhere (row PF8352)
-                let met = match g.crossing((axis, k), a, b, held) {
+                let met = match g.crossing(cut, (axis, k), [a, b], held, work) {
                     Some(met) => met,
                     None if runs_along(g, cut, (axis, rate), held, step, work) => (b.0, b.1),
                     None => return None,

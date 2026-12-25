@@ -2597,66 +2597,111 @@ fn a_rib_within_a_rounding_of_the_start_is_part_of_the_section() {
     }
 }
 
-/// t2 1279K: a section that keeps beside a line for most of its way and then crosses it. The face is
-/// `(v, max(u, 0) - q v, min(u, 0) + h max(u, 0) - h f(v))`, `f = (v + 5/8)^2 - (r + 5/8)^2` up to
-/// 3/2 and constant from there, `q = f(1)`; its section by `z = 0` has `u = h f(v)` up to `r` and
-/// `u = f(v)` past it, so at `h = 2^-35` its start stands 6.5e-11 off the line it crosses at
-/// `r = 127/128`. Newton along the line from that start ends where `f` is constant.
-#[test]
-fn a_line_crossed_far_from_the_end_beside_it_is_crossed_there() {
+/// The nets of t2 1279K and 1282Z, by `u` then by `v` in the first direction, with the foot at
+/// `(q, 1)`: `(v, max(u, 0) - q v, min(u, 0) + h max(u, 0) - h f(v))`, `f = (v + 5/8)^2 - (r + 5/8)^2`
+/// up to 3/2 and from there constant, or with `runs_on` a straight line that would be 0 at 1/10;
+/// `q = f(1)`, `r = 127/128`.
+fn beside_then_across(h: f64, runs_on: bool) -> [(Surface, Point2); 2] {
     let (r, m) = (127.0 / 128.0, 0.625);
     let from_r = -(r + m) * (r + m);
     let f = |v: f64| (v + m) * (v + m) + from_r;
-    let q: f64 = f(1.0);
+    let (q, top): (f64, f64) = (f(1.0), f(1.5));
+    let slope = if runs_on { top / 1.4 } else { 0.0 };
     // the poles of `v` and of `f` on the two quadratic spans
-    let top = f(1.5);
     let poles = [
         (-0.5, f(-0.5)),
         (0.5, (m - 0.5) * (m + 1.5) + from_r),
         (1.5, top),
-        (2.25, top),
-        (3.0, top),
+        (2.25, top + 0.75 * slope),
+        (3.0, top + 1.5 * slope),
     ];
+    let at = |u: f64, (v, f): (f64, f64)| {
+        let (up, down) = (u.max(0.0), u.min(0.0));
+        [v, up - q * v, down + h * up - h * f]
+    };
+    let us = KnotVector::new(1, vec![-8.0, -8.0, 0.0, 8.0, 8.0]).unwrap();
+    let vs = vec![-0.5, -0.5, -0.5, 1.5, 1.5, 3.0, 3.0, 3.0];
+    let vs = KnotVector::new(2, vs).unwrap();
+    let rows = [-8.0, 0.0, 8.0];
+    let by_u = rows.iter().flat_map(|&u| poles.map(|p| at(u, p)));
+    let by_v = poles.iter().flat_map(|&p| rows.map(|u| at(u, p)));
+    let by_u = Net::new(3, 5, by_u.collect()).unwrap();
+    let by_v = Net::new(5, 3, by_v.collect()).unwrap();
+    let face = |us: &KnotVector, vs: &KnotVector, net| {
+        let net = NurbsSurface::new(us.clone(), vs.clone(), net, None).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    };
+    [
+        (face(&us, &vs, by_u), Point2::new(q, 1.0)),
+        (face(&vs, &us, by_v), Point2::new(1.0, q)),
+    ]
+}
+
+/// t2 1279K: a section that keeps beside a line for most of its way and then crosses it. On
+/// [`beside_then_across`] the section by `z = 0` has `u = h f(v)` up to `r` and `u = f(v)` past it, so
+/// at `h = 2^-35` its start stands 6.5e-11 off the line it crosses at `r = 127/128`. Newton along the
+/// line from that start ends where `f` is constant; where it runs on (t2 1282Z) it goes to and fro
+/// between 1.54 and 0.1, 6.1e-11 off the plane there.
+#[test]
+fn a_line_crossed_far_from_the_end_beside_it_is_crossed_there() {
+    let (r, m): (f64, f64) = (127.0 / 128.0, 0.625);
+    let q = (1.0 + m) * (1.0 + m) - (r + m) * (r + m);
     let arc = |s: f64| 0.5 * (s * scx_num::fmath::hypot(1.0, s) + scx_num::fmath::asinh(s));
     let slope = |v: f64| 2.0 * (v + m) - q;
     let want = r * scx_num::fmath::hypot(1.0, q) + 0.5 * (arc(slope(1.0)) - arc(slope(r)));
     assert!((want - 1.018_823_748).abs() < 1e-9, "{want}");
     for k in [0, 20, 35] {
-        let h = scx_num::fmath::powi(2.0, -k);
-        let at = |u: f64, (v, f): (f64, f64)| {
-            let (up, down) = (u.max(0.0), u.min(0.0));
-            [v, up - q * v, down + h * up - h * f]
-        };
-        let us = KnotVector::new(1, vec![-8.0, -8.0, 0.0, 8.0, 8.0]).unwrap();
-        let vs = vec![-0.5, -0.5, -0.5, 1.5, 1.5, 3.0, 3.0, 3.0];
-        let vs = KnotVector::new(2, vs).unwrap();
-        let rows = [-8.0, 0.0, 8.0];
-        let by_u = rows.iter().flat_map(|&u| poles.map(|p| at(u, p)));
-        let by_v = poles.iter().flat_map(|&p| rows.map(|u| at(u, p)));
-        let faces = [
-            (
-                Net::new(3, 5, by_u.collect()).unwrap(),
-                us.clone(),
-                vs.clone(),
-                Point2::new(q, 1.0),
-            ),
-            (
-                Net::new(5, 3, by_v.collect()).unwrap(),
-                vs,
-                us,
-                Point2::new(1.0, q),
-            ),
-        ];
-        for (axis, (net, us, vs, foot)) in faces.into_iter().enumerate() {
-            let face = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
-            let len = super::alone(|w| {
-                super::section_arc(&face, Vec3::ZERO, Vec3::Z, Vec3::ZERO, foot, w)
-            })
-            .unwrap_or_else(|| panic!("h 2^-{k}, axis {axis}: not read"));
-            assert!(
-                (len - want).abs() < 1e-8,
-                "h 2^-{k}, axis {axis}: {len} for {want}"
-            );
+        for runs_on in [false, true] {
+            let faces = beside_then_across(scx_num::fmath::powi(2.0, -k), runs_on);
+            for (axis, (face, foot)) in faces.into_iter().enumerate() {
+                let what = format!("h 2^-{k}, axis {axis}, runs on {runs_on}");
+                let len = super::alone(|w| {
+                    super::section_arc(&face, Vec3::ZERO, Vec3::Z, Vec3::ZERO, foot, w)
+                })
+                .unwrap_or_else(|| panic!("{what}: not read"));
+                assert!((len - want).abs() < 1e-8, "{what}: {len} for {want}");
+            }
+        }
+    }
+}
+
+/// The same crossing asked for by itself: it is found where it is, over the whole section and from any
+/// box of `v` that holds it, and there is none in a box that ends before it, however near the plane
+/// the line is there.
+#[test]
+fn a_crossing_is_located_along_its_line_or_not_given() {
+    let r = 127.0 / 128.0;
+    for k in [0, 20, 35] {
+        for runs_on in [false, true] {
+            let faces = beside_then_across(scx_num::fmath::powi(2.0, -k), runs_on);
+            for (axis, (face, foot)) in faces.into_iter().enumerate() {
+                let plane = (Vec3::ZERO, Vec3::Z);
+                let g = super::cover::Graph::new(&face, plane, Vec3::ZERO, foot).unwrap();
+                let cut = super::cover::Cut::of(&face).unwrap();
+                let a = g.settled(foot, 1.0).unwrap();
+                let b = super::alone(|w| g.node(&a, 0.0, w)).unwrap_or_else(|| {
+                    let start = Point2::new(0.0, 0.0);
+                    g.settled(start, 0.0).unwrap()
+                });
+                let found = |lo: f64, hi: f64| {
+                    let (u, v) = (Ivl::new(-1.0, 1.0), Ivl::new(lo, hi));
+                    let held = if axis == 0 { [u, v] } else { [v, u] };
+                    super::alone(|w| g.crossing(&cut, (axis, 0.0), [&a, &b], held, w))
+                };
+                for (lo, hi) in [(-0.25, 1.25), (0.05, 1.01), (0.99, 1.49)] {
+                    let what = format!("h 2^-{k}, axis {axis}, runs on {runs_on}, {lo} to {hi}");
+                    let (tau, at) = found(lo, hi).unwrap_or_else(|| panic!("{what}: none"));
+                    let (across, along) = if axis == 0 {
+                        (at.x, at.y)
+                    } else {
+                        (at.y, at.x)
+                    };
+                    assert_eq!(across, 0.0, "{what}");
+                    assert!((along - r).abs() < 1e-9, "{what}: at {along}");
+                    assert!((tau - r).abs() < 1e-9, "{what}: tau {tau}");
+                }
+                assert_eq!(found(-0.25, 0.9), None, "h 2^-{k}, axis {axis}");
+            }
         }
     }
 }

@@ -161564,10 +161564,15 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   the mouth and the hole's 1e-9 degrees off it, refused the same way.
 - **Cause.** The section runs along a knot line of the net, the station's plane a rounding off it. The rate across the line has
   one sign, so `cover::stretch` asked for the one place the plane meets the line, and there is none to find.
-- **Cure.** The crossing is solved for first, and a place found in the box that holds the section is a cut; one found past an end,
-  no more than 1e-9 mm from it in space, is at that end. Where none is found, an end of the stretch stands for it only if the
-  section runs along the line: its velocity across over the whole stretch, enclosed, is no more than 1e-9 mm (`cover::runs_along`).
-  Else the stretch is halved, and at the shortest the section does not read.
+- **Cure.** The crossing is solved for first (`cover::Graph::crossing`). In the box that holds the section the plane's distance
+  has one rate's sign along the line, so the line's piece in the box brackets the one meeting there can be. The bracket is closed
+  by Newton's steps, halved where they leave it or are slow, to 1e-9 mm along the line, by the partial enclosed there. A step count
+  run out, or a sign that does not change, gives no crossing. One found past an end, no more than 1e-9 mm from it, is at that end.
+  Where none is found, an end of the stretch stands for it only if the section runs along the line: its velocity across over the
+  whole stretch, enclosed, is no more than 1e-9 mm (`cover::runs_along`). Else the stretch is halved, and at the shortest the
+  section does not read.
+- **Nearness to the plane is not enough** either: Newton along the line may go to and fro and stop 6.1e-11 mm off the plane,
+  0.89 mm from the crossing (t2 1282Z; `a_crossing_is_located_along_its_line_or_not_given`).
 - **Nearness of an end is not enough,** in the parameter or in space. On a net whose parameters are 2^-35 wide a whole rib lies
   within a rounding of the start (t2 1277O: 1 mm read for 1.396112823;
   `a_rib_within_a_rounding_of_the_start_is_part_of_the_section`). A section may start 6.5e-11 mm beside a line and cross it 0.99
@@ -161582,4 +161587,4 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   379, each solid, checked clean and within the zone's bound of its integral. None is lost. The other 21 all have the hole's seam
   at 0.01 degrees, are refused on the shaft as made too, and have another cause: `SeamUndecided` for the chamfer of 0.3,
   `EdgeEndOffVertex` for the round of 0.5 under Prove (2.24e-5 where 2e-5 is allowed).
-- sampled: no new site (`Owed::ChamferAlong` as before). retries: none. slow-downs: none expected, not measured. No pin function was ported.
+- sampled: no new site (`Owed::ChamferAlong` as before). retries: none. slow-downs: each crossing takes a few reads and one enclosure more. No pin function was ported.
