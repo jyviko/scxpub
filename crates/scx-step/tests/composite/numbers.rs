@@ -2,7 +2,7 @@
 //! The number of a placed body is its place in the list all of them once stood in: the bodies of
 //! alternative shapes and of layers among the others.
 
-use scx_step::{ImportWarning, Imported, MAX_PLACED, PlacedBody, World};
+use scx_step::{ImportWarning, Imported, MAX_PLACED, OldPlaces, PlacedBody, World};
 
 use super::file::{FOUR, File, plate};
 
@@ -173,7 +173,7 @@ fn entries(read: &Imported) -> Vec<(char, &PlacedBody)> {
 fn as_once(f: &File, old: &[Old], bodies: &[u64], lists: &str, new: &str) -> Imported {
     let read = f.imported();
     let tree = &read.products;
-    assert_eq!(tree.old_places, old.len());
+    assert_eq!(tree.old_places, OldPlaces::Counted(old.len()));
     let mut found = vec!['-'; old.len()];
     let mut past = String::new();
     let mut last = None;
@@ -347,7 +347,7 @@ fn the_end_of_the_old_list_moves_no_number() {
     f.shape(part, main);
     f.alternative(part, simple);
     let read = f.imported();
-    assert_eq!(read.products.old_places, MAX_PLACED);
+    assert_eq!(read.products.old_places, OldPlaces::Counted(MAX_PLACED));
     let all: Vec<_> = entries(&read)
         .iter()
         .map(|(l, p)| (*l, p.number, p.body))
@@ -372,7 +372,8 @@ fn the_end_of_the_old_list_moves_no_number() {
     f.shape(next, three);
     let read = f.imported();
     let tree = &read.products;
-    assert_eq!((tree.old_places, tree.placed.len()), (6_000, 6_001));
+    assert_eq!(tree.old_places, OldPlaces::Counted(6_000));
+    assert_eq!(tree.placed.len(), 6_001);
     assert_eq!(
         (tree.placed[6_000].number, tree.placed[6_000].body),
         (6_000, last)
@@ -382,7 +383,8 @@ fn the_end_of_the_old_list_moves_no_number() {
     f.alternative(next, mark);
     let read = f.imported();
     let tree = &read.products;
-    assert_eq!((tree.old_places, tree.placed.len()), (6_000, 6_001));
+    assert_eq!(tree.old_places, OldPlaces::Counted(6_000));
+    assert_eq!(tree.placed.len(), 6_001);
     let past: Vec<_> = entries(&read)[6_000..].iter().map(|(l, _)| *l).collect();
     assert_eq!(past, ['P', 'A']);
 }
@@ -408,4 +410,53 @@ fn the_bodies_beside_a_loop_of_copies_keep_their_places() {
     let read = as_once(&f, old, &[b, a], "LP", "");
     let limited = |w: &ImportWarning| matches!(w, ImportWarning::AssemblyLeftOut(_));
     assert!(read.report.warnings.iter().any(limited));
+}
+
+/// A thousand copies of ten thousand meshes before a body, and no alternative or layer: the walk
+/// ends at its limit of items looked at before the body. The old one looked at no meshes and
+/// placed it, so its place is counted all the same.
+#[test]
+fn a_body_behind_too_many_meshes_keeps_its_place() {
+    let mut f = File::new();
+    let (_, part) = f.product("part", "part");
+    let [a] = f.sheets();
+    let points = f.add("COORDINATES_LIST('',2,((0.,0.,0.),(1.,0.,0.)))");
+    let set = format!("TESSELLATED_CURVE_SET('',#{points},((1,2)))");
+    let meshes: Vec<_> = (0..10_000).map(|_| f.add(&set)).collect();
+    let source = f.rep(&meshes, 4);
+    let o = f.point([0.0; 3]);
+    let at = f.add(format!("AXIS2_PLACEMENT_3D('',#{o},$,$)"));
+    let map = f.add(format!("REPRESENTATION_MAP(#{at},#{source})"));
+    let mut items: Vec<_> = (0..1_001)
+        .map(|_| f.add(format!("MAPPED_ITEM('',#{map},#{at})")))
+        .collect();
+    items.push(a);
+    let main = f.rep(&items, 4);
+    f.shape(part, main);
+    let read = as_once(&f, &[(part, a, &[])], &[a], "L", "");
+    assert!(read.products.placed.is_empty());
+    let limited = |w: &ImportWarning| matches!(w, ImportWarning::AssemblyLeftOut(_));
+    assert!(read.report.warnings.iter().any(limited));
+}
+
+/// A copy listed twice in one representation, which the standard forbids, was walked twice: its
+/// 6,000 bodies ended the old list before the last one, which is placed now.
+#[test]
+fn an_item_listed_twice_counts_twice_for_the_end_of_the_old_list() {
+    let mut f = File::new();
+    let (_, part) = f.product("part", "part");
+    let many: Vec<_> = (0..6_000)
+        .map(|_| f.add("SHELL_BASED_SURFACE_MODEL('',())"))
+        .collect();
+    let [last] = f.sheets();
+    let source = f.rep(&many, 4);
+    let copy = f.copy(source);
+    let main = f.rep(&[copy, copy, last], 4);
+    f.shape(part, main);
+    let read = f.imported();
+    let tree = &read.products;
+    assert_eq!(tree.old_places, OldPlaces::Counted(6_000));
+    assert_eq!(tree.placed.len(), 6_001);
+    let p = &tree.placed[6_000];
+    assert_eq!((p.number, p.body), (6_000, last));
 }

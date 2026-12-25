@@ -167039,17 +167039,18 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   the representations of all its shapes in one list by id, each walked depth first through its mapped items, a body met again by the same mapped items counted once. `products::number_as` gives each entry its place there.
   Sorting `placed` and `alternatives` by instance and representation is not that order: a mapped body's `representation` is the inner one.
 - **A body in two shapes** had one place. The main shape's entry has the number, before the first alternative's; where they list it in different length units, the entry of the old size has it. The other has a number past the end.
-- **`ProductTree::old_places`** (new) is how long the old list was: numbers from it on are no old places. A program that went on counting its loose meshes after `placed` counts them from there.
+- **`ProductTree::old_places`** (new, `OldPlaces::Counted`) is how long the old list was: numbers from it on are no old places. A program that went on counting its loose meshes after `placed` counts them from there.
 - **`placed_layers`** has every place an instance had and has in neither list now: the layers' and, new, the bodies of an alternative that a mapped item once copied with the shape it maps, and those a limit
   keeps the walk from now. Their `shape` is now a place in `ProductTree::shapes`; before it was one in the list of the second walk, which is not given out.
 - **A place can be gone:** that of an instance the tree no longer has (a layer's product; a part whose main shape is only there to be copied, which its alternative, or the uses of layers in the file, once kept a part). No other body has its number.
 - **Limits.** The old list held `MAX_PLACED` bodies for all shapes together and counted a body met again; `old_places` ends where it ended, also in a file with neither layers nor alternatives. At `MAX_VISITS` the old walk still
   placed what the representations it was in list themselves; the walk does so again, for bodies and meshes. It lost those since the limit of items looked at came in, and the numbers after them would have moved. That limit
-  (`MAX_LOOKED_AT`) the old walk did not have: where the count ends at it, `old_places` is `MAX_PLACED`, so no number is given twice.
+  (`MAX_LOOKED_AT`) the old walk did not have. A walk that ends at it, for its meshes say, is followed by one of the bodies alone, also in a file with neither layers nor alternatives. Where that one ends at it
+  too, the length is `OldPlaces::Unknown`: the places found are right, the other bodies have numbers from `MAX_PLACED` on, and nothing counted on after the old list can be found by its place.
 - `ImportedBody::number`, `Built::number`, `Imported::numbered` and `Import::all_built`: no change. Alternatives never left `Imported::bodies`, so those numbers are the old places already.
 - pin (d917cbe37f): no code for the mark or for layers, so nothing to number (searched for PF8841 and PF8669, not run again).
-- Tests: `scx-step/tests/composite/numbers.rs`, the old lists recorded from a141f51a92. Beside them, 6000 files made at random (parts, assemblies, alternatives,
+- Tests: `scx-step/tests/composite/numbers.rs`, the old lists recorded from a141f51a92, and `products.rs` for a count that ends at its limit. Beside them, 6000 files made at random (parts, assemblies, alternatives,
   relations, copies, loops of copies, two units, a quarter of them with a laminate) read by both releases: 49 are refused by both alike, and in the 5951 others every old place found has the body it had, `old_places` is the
   length of the old list and `bodies` is the same. In 354 of them some places are gone, each of a part that has no instance now, in files without an assembly.
-- **Not exact:** a representation that lists one item twice (a set, so the standard forbids it) counted it twice for `MAX_PLACED`. In such a file that ends there, `old_places` can be too large; no place has another body.
-- sampled: none. retries: none. slow-downs: a second walk of the placed bodies, without meshes, for a file with alternatives (one with layers had it already).
+- **An item listed twice** in one representation (a set, so the standard forbids it) was walked twice for the old list's limits. The count walks it so; a file with such an item has the second walk too. 1500 more random files, with items listed twice: 11 refused by both releases, 1489 agree.
+- sampled: none. retries: none. slow-downs: a second walk of the placed bodies, without meshes, for a file with alternatives or one that ends at `MAX_LOOKED_AT` (one with layers had it already).

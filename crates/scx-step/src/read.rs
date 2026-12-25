@@ -538,23 +538,17 @@ pub(crate) fn read_with(
         &mut holders,
         &alternatives,
     )?;
-    if without.is_some() || !alternatives.is_empty() {
-        // perf: a second walk of the bodies, for a file with layers or alternatives only.
+    let uncounted = tree.old_places == products::OldPlaces::Unknown;
+    if without.is_some() || !alternatives.is_empty() || uncounted {
+        // perf: a second walk of the bodies, for a file with layers or alternatives, with so many
+        // meshes that the first ended at its limit of items looked at, or with an item listed twice
+        // in one representation.
         // A body a part lists is read in that part's representation, wherever it is placed. Only
         // the bodies' places are asked for here.
         let of_bodies = own.iter().filter_map(|(b, &r)| Some((*b, entity(r)?)));
-        let was = products::tree(
-            &whole,
-            &products::plain_links(&whole),
-            &lengths,
-            of_bodies.collect(),
-            &BTreeMap::new(),
-            &mut tessellated::Holders::default(),
-            &shapes::Alternatives::new(),
-        )?;
+        let was = products::old_tree(&whole, &lengths, of_bodies.collect())?;
         let is_alternative =
             |d, rep| shapes::is_alternative(products, &plain, &alternatives, d, rep);
-        let was = products::Whole::new(was);
         products::number_as(&mut tree, was, &lengths, is_alternative);
     }
     if let Some(without) = &without {
