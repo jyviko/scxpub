@@ -17,6 +17,10 @@
 // square to itself, and the point they meet in sqrt(10) / 4 of that along x and along y. The
 // design's angle is asin(1 / sqrt 6) = 24.095 degrees (the edge between the planes then leans
 // atan(1 / 2) = 26.565 degrees).
+//
+// `top` blends the cuts' two top edges at `top_size` before the edge between the cuts, whose
+// smaller round then runs on along the mitre of those two (PF8694); `together` asks both
+// rounds in one blend.
 
 describe("angled_corner_block", "Angled corner block: a block's corner blended, cut back by two leaning planes whose shared edge is blended, with a hole through the corner");
 
@@ -26,6 +30,7 @@ let corner_size = param("corner_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" 
 let cut_angle   = param("cut_angle", 24.094842552110705, #{ min: 5.0, max: 45.0, unit: "deg" });
 let top         = choice("top", "none", ["none", "round", "chamfer"]);  // the cuts' top edges, before cut
 let top_size    = param("top_size", 8.0, #{ min: 0.5, max: 10.0, unit: "mm" });
+let together    = choice("together", "no", ["no", "yes"]);  // top and cut, both rounds, in one blend
 let cut         = choice("cut", "round", ["none", "round", "chamfer"]);
 let cut_size    = param("cut_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" });
 let hole_d      = param("hole_d", 18.0, #{ min: 2.0, max: 30.0, unit: "mm" });
@@ -59,7 +64,8 @@ let on = [c, c, height];
 let nz = sqrt(10.0) * lean;
 let wall_edge = meeting(keep, on, [-1.0, -3.0, nz], on, [-3.0, -1.0, nz]);
 let edges = [wall_edge];
-if top != "none" {
+let one_blend = together == "yes" && top == "round" && cut == "round";
+if top != "none" && !one_blend {
     // the cuts' top edges blended first; the cut's blend then runs on along the mitre they
     // leave above the planes' edge, picked at its middle (PF8694)
     body = blend.call(top, body, [meeting(keep, on, [-1.0, -3.0, nz], on, up), meeting(keep, on, [-3.0, -1.0, nz], on, up)], top_size);
@@ -81,7 +87,11 @@ if top != "none" {
     let s = side * sqrt(10.0) / 4.0;
     edges = [wall_edge, edges_at([[c + s, c + s, height - down]])];
 }
-if cut != "none" {
+if one_blend {
+    // the wall's edge alone is picked: its round runs on along the mitre by itself
+    let rim = [meeting(keep, on, [-1.0, -3.0, nz], on, up), meeting(keep, on, [-3.0, -1.0, nz], on, up)];
+    body = round(body, [rim[0], rim[1], wall_edge], [top_size, top_size, cut_size]);
+} else if cut != "none" {
     body = blend.call(cut, body, edges, cut_size);
 }
 
