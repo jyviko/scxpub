@@ -463,13 +463,20 @@ impl Centres {
     }
 
     /// The four contact conditions at `z` and their derivatives in `(X, m, q)` (module docs).
-    fn contact(&self, z: &Meet) -> ([f64; 4], [[f64; 5]; 4]) {
+    /// `None` where its stations are farther apart than the whole curve: a step of the solve gone
+    /// astray, of which no crease is read. With it the parts below are at most
+    /// `4 * MOST_NODES / (2 * PHASE)`, 48.
+    fn contact(&self, z: &Meet) -> Option<([f64; 4], [[f64; 5]; 4])> {
         let d = z.q.max(0.0).sqrt();
+        let span = self.span[1] - self.span[0];
+        if 2.0 * d > span {
+            return None;
+        }
         let x = z.at - ORIGIN;
         // the means between the stations, in as many parts as the series turns there: one set of
         // nodes over a whole wide crease misses a sharp bend between them (row `PF8731`)
         let [c, ..] = &self.series;
-        let turns = c.len() as f64 * 4.0 * d / (self.span[1] - self.span[0]);
+        let turns = c.len() as f64 * 4.0 * d / span;
         let parts = (turns / PHASE).ceil().max(1.0) as u32;
         let each = 1.0 / f64::from(parts);
         let mut h = [0.0; 4];
@@ -495,7 +502,7 @@ impl Centres {
                 add(3, 0.25 * w * b, g3, c3 * -2.0, g4, 0.125 * b * g5);
             }
         }
-        (h, j)
+        Some((h, j))
     }
 
     /// The angle from the centre curve's bend, either way, at which the round at `s` stops
@@ -591,7 +598,7 @@ impl Centres {
 
     /// The direction of the line at `z`, unit in the march's scale, on the side of `like`.
     fn heading(&self, z: &Meet, like: &[f64; 5]) -> Option<[f64; 5]> {
-        let (_, j) = self.contact(z);
+        let (_, j) = self.contact(z)?;
         let v = self.solved(&j, like, [0.0; 4], 1.0)?;
         let n = v.iter().map(|x| x * x).sum::<f64>().sqrt();
         Some(v.map(|x| x / n))
@@ -623,7 +630,7 @@ impl Centres {
     fn corrected(&self, mut z: Meet, row: &[f64; 5]) -> Option<Meet> {
         let mut last = f64::INFINITY;
         for _ in 0..20 {
-            let (h, j) = self.contact(&z);
+            let (h, j) = self.contact(&z)?;
             let x = self.solved(&j, row, h.map(|h| -h), 0.0)?;
             z = self.moved(&z, &x, 1.0);
             let by = x.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -2272,6 +2279,26 @@ mod tests {
                     radius: 100.0,
                 })
                 .to_vec(),
+        }
+    }
+
+    /// Review 1285B: a step of the solve may put the two stations any finite distance apart.
+    /// Past the span it is declined before anything is summed over it; just inside, near the
+    /// widest two stations of the curve stand, it is read.
+    #[test]
+    fn a_step_past_the_curves_span_is_declined() {
+        let mut c = under();
+        c.span = [-1e-3, 1e-3];
+        let apart = |q: f64| Meet {
+            at: ORIGIN,
+            m: 0.0,
+            q,
+        };
+        assert!(c.contact(&apart(0.999e-6)).is_some());
+        for q in [1.1e-6, 1.0, 1e30, f64::MAX, f64::INFINITY] {
+            assert!(c.contact(&apart(q)).is_none(), "{q}");
+            assert!(c.corrected(apart(q), &[0.0, 0.0, 0.0, 0.0, 1.0]).is_none());
+            assert!(c.heading(&apart(q), &[0.0, 0.0, 0.0, 0.0, 1.0]).is_none());
         }
     }
 
