@@ -384,3 +384,77 @@ fn a_hole_and_a_seam_beside_the_line_build_no_wrong_body() {
         }
     }
 }
+
+/// PF8417: a side that holds the touch line and ends in a corner 0.001 past it, square or turning
+/// 45 degrees away. The corner stands within the coincidence of the wall, so the wall meets the
+/// block there and on the line: no sole link, and the crevice is closed from the corner's edge to
+/// the mouth's line on the other flank, one solid of 9 faces (as the pin has it, with 19 edges).
+/// The corner's edge is cut in three and the mouth's line is one more; each rim of the cylinder
+/// keeps its arc and bounds the side inside the mouth in two pieces, parted at the touch line's
+/// end (the pin's two edges fewer), wherever the cylinder's own seam is.
+///
+/// A slot across the square corner cuts the strip in two, a third face's sections: each part is
+/// closed by itself, up to the slot's faces and no farther.
+#[test]
+fn a_side_that_ends_in_a_corner_beside_its_touch_line_is_joined_to_the_corner() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let made = |f: &Frame, size: [f64; 3]| block(f, size.map(mm), &doc).unwrap().body;
+    for (x, own_seam) in [(Vec3::X, true), (Vec3::Y, false)] {
+        let up = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let rod = cylinder(&up, mm(1.0), mm(8.0), &doc).unwrap().body;
+        for inside in [0.0, 2e-6, 5e-6] {
+            let side = 1.0 - inside;
+            let at = |o: Point3| Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let low = at(Point3::new(side, -7.0, -6.0));
+            let corner = made(&low, [9.0, 7.001, 20.0]);
+            let on = Vec3::new(1.0, 1.0, 0.0);
+            let o = Point3::new(side, 0.001, -7.0) - on * 5.0;
+            let cut = made(&Frame::new(o, Vec3::Z, on).unwrap(), [30.0, 30.0, 22.0]);
+            let turned = {
+                let (settings, mut scratch) = (Settings::new(), Scratch::new());
+                let stop = scx_num::budget::Stop::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let full = made(&low, [9.0, 15.0, 20.0]);
+                boolean(&full, &cut, BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body
+            };
+            let slotted = {
+                let (settings, mut scratch) = (Settings::new(), Scratch::new());
+                let stop = scx_num::budget::Stop::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let slot = made(&at(Point3::new(0.0, -8.0, 3.0)), [1.5, 9.0, 2.0]);
+                boolean(&corner, &slot, BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body
+            };
+            let square = 9.0 * 7.001 * 20.0;
+            let cut_off = (1.5 - side) * 7.001 * 2.0;
+            let away = 2700.0 - 0.5 * 7.999 * 7.999 * 20.0;
+            for (name, tool, alone, [faces, edges]) in [
+                ("square", &corner, square, [6, 12]),
+                ("turned", &turned, away, [7, 15]),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for (a, b, order) in [(tool, &rod, "block first"), (&rod, tool, "rod first")] {
+                        let tag =
+                            format!("{name}, own seam {own_seam} in {inside:e} {proofs:?} {order}");
+                        let (counts, volume) = united(a, b, proofs, &tag);
+                        let want = [faces + 3, edges + 9, 1];
+                        assert_eq!(counts, want, "{tag}");
+                        let want = alone + 8.0 * PI;
+                        assert!((volume - want).abs() < 1e-6, "{tag}: {volume} not {want}");
+                    }
+                }
+            }
+            for (a, b) in [(&slotted, &rod), (&rod, &slotted)] {
+                let tag = format!("slotted, own seam {own_seam} in {inside:e}");
+                let ([faces, _, solids], volume) = united(a, b, Proofs::Prove, &tag);
+                assert_eq!([faces, solids], [13, 1], "{tag}");
+                let want = square - cut_off + 8.0 * PI;
+                assert!((volume - want).abs() < 1e-6, "{tag}: {volume} not {want}");
+            }
+        }
+    }
+}

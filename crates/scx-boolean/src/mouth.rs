@@ -454,7 +454,7 @@ pub(crate) fn split_of(
     Ok(true)
 }
 
-/// The faces of `side`'s operand that `face` runs on into across edges that only split its
+/// The faces of `body` that `face` runs on into across edges that only split its
 /// surface ([`split_of`]), `face` first: one stretch of the surface, as an unsplit face would
 /// be (PF3561: a plane split by the user along a crevice's line).
 ///
@@ -463,8 +463,10 @@ pub(crate) fn split_of(
 /// # Errors
 ///
 /// As [`split_of`].
-fn sheet<'a>(ops: Operands<'a>, face: Face<'a>, side: Side) -> Result<Vec<Face<'a>>, BooleanError> {
-    let body = ops.of(side);
+pub(crate) fn sheet<'a>(
+    body: &'a scx_brep::Brep,
+    face: Face<'a>,
+) -> Result<Vec<Face<'a>>, BooleanError> {
     let mut out = vec![face];
     let mut seen: BTreeSet<FaceId> = BTreeSet::from([face.id()]);
     let mut i = 0;
@@ -541,7 +543,7 @@ fn mouth_on_faces(
             let sheet = match sheets.get_mut(k) {
                 Some(slot) => match slot {
                     Some(s) => s,
-                    None => slot.insert(sheet(ops, face, side)?),
+                    None => slot.insert(sheet(ops.of(side), face)?),
                 },
                 None => return Ok(false),
             };
@@ -780,7 +782,8 @@ fn open_past_seam(
             };
             // One stretch of each surface, the material on one side of it.
             let one = |own: Face<'_>, side: Side, to: Face<'_>| -> Result<bool, BooleanError> {
-                Ok(own.id() == to.id() || sheet(ops, own, side)?.iter().any(|f| f.id() == to.id()))
+                Ok(own.id() == to.id()
+                    || sheet(ops.of(side), own)?.iter().any(|f| f.id() == to.id()))
             };
             if !one(fa, Side::A, a)? || !one(fb, Side::B, b)? {
                 continue;

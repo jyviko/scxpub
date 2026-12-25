@@ -6487,6 +6487,8 @@ fn stage(
             besides = now;
             besided = true;
             hold_on_beside_edges(ops, &mut found.points, &out.welds);
+            let more = crate::weld::seams_crossed(ops, &found.points, &out.welds, budget, stop)?;
+            found.points.extend(more);
             seeds.clear();
             seeded = false;
             continue;
@@ -8693,8 +8695,14 @@ fn pairs<'o>(
                 && let Closed::Solved(answer) = closed
             {
                 // PF2785: a union's touch where the solids overlap is its weld's curve.
-                let (answer, weld) =
-                    crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
+                let (answer, weld) = crate::weld::weld(
+                    ops,
+                    [face_a, face_b],
+                    [&ua, &ub],
+                    [pa_acc, pb_acc],
+                    answer,
+                    (budget, stop),
+                )?;
                 match weld {
                     crate::weld::Welded::Weld(w) => {
                         welded = true;
@@ -8711,7 +8719,7 @@ fn pairs<'o>(
         // reading leaves that lens out, so the build names it (a union refused above).
         if matches!(closed, Closed::Solved(Intersection::Empty))
             && let Some(at) =
-                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
+                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])?
         {
             out.clipped.push(([fa, fb], at));
         }
@@ -9320,7 +9328,7 @@ fn pairs<'o>(
                     alone: true,
                 });
             } else if let Some(at) =
-                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
+                crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])?
             {
                 // PF3553: a plane-torus touch the place reading leaves off the faces (on or
                 // just past the plane face's rim, the closed forms' clip within reach) whose

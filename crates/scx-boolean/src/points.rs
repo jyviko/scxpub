@@ -560,6 +560,13 @@ pub(crate) struct EndCut {
     /// The crossings' points, the farthest from the end along the edge first: the sliver runs
     /// from it to the end, and the others lie on it.
     pub(crate) at: Vec<Point3>,
+    /// Which end of the edge it is at.
+    pub(crate) end: EdgeEnd,
+    /// The farthest crossing's parameter on the edge.
+    pub(crate) t: f64,
+    /// Every face of the other side a crossing was proved against ([`VertexTouch::faces`]), in
+    /// id order.
+    pub(crate) faces: Vec<FaceId>,
 }
 
 /// Row `PF6816`: the removals `touches` make ([`VertexTouch::removes`]), one per edge and end.
@@ -580,7 +587,8 @@ pub(crate) fn end_cuts(touches: &[VertexTouch]) -> Vec<EndCut> {
                 EdgeEnd::Start => q.t.total_cmp(&p.t),
                 EdgeEnd::End => p.t.total_cmp(&q.t),
             });
-            let vertex = cut.first()?.vertex;
+            let (vertex, t) = cut.first().map(|c| (c.vertex, c.t))?;
+            let faces: BTreeSet<FaceId> = cut.iter().flat_map(|c| c.faces.clone()).collect();
             let mut at: Vec<Point3> = cut.into_iter().map(|t| t.at).collect();
             at.dedup();
             Some(EndCut {
@@ -588,6 +596,9 @@ pub(crate) fn end_cuts(touches: &[VertexTouch]) -> Vec<EndCut> {
                 edge,
                 vertex,
                 at,
+                end,
+                t,
+                faces: faces.into_iter().collect(),
             })
         })
         .collect()

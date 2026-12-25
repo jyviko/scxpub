@@ -895,7 +895,12 @@ fn selected(
     // (`shortened_at`).
     // PF6816: crossings read as one end's touch are one removal, naming the pieces that hold
     // any of them ([`crate::points::end_cuts`]).
-    let cuts = crate::points::end_cuts(&ff.vertex_touches);
+    // PF8416: but for one a weld or a held neck holds whole ([`crate::loss`]).
+    let cuts = crate::loss::unheld_cuts(
+        ops,
+        crate::points::end_cuts(&ff.vertex_touches),
+        [&ff.welds, &ff.held],
+    )?;
     let touches = cuts.iter().map(|c| (c.side, c.edge, c.at.as_slice(), None));
     let shortened = ff
         .shortened
@@ -976,25 +981,31 @@ fn selected(
     // PF3421: a union's touch whose weld's band the faces cannot hold is kept, the neck
     // under the resolution removed ([`crate::weld::Welded::Held`]): named the same way, its
     // band recorded ([`crate::weld::Weld::area`], the bound the weld itself records).
-    let dips = ff
-        .dips
-        .iter()
-        .map(|d| (d.faces, d.at, d.gap, core::f64::consts::PI * d.gap * d.gap))
-        .chain(
-            ff.held
-                .iter()
-                .map(|w| (w.faces, w.at, w.radius + w.rounding, w.area())),
-        );
-    for (faces, at, gap, area) in dips {
+    // PF8416: one neck is one record: a side parted by a seam holds it once for each piece, and
+    // the seam's own dip into the other solid there is the same neck ([`crate::loss`]).
+    let necks = crate::loss::necks(ops, &ff.held)?;
+    let mut dips: Vec<(Vec<[FaceId; 2]>, Point3, f64, f64)> = Vec::new();
+    for d in &ff.dips {
+        if !crate::loss::dip_held(ops, &necks, d)? {
+            let area = core::f64::consts::PI * d.gap * d.gap;
+            dips.push((vec![d.faces], d.at, d.gap, area));
+        }
+    }
+    dips.extend(necks.into_iter().map(|n| (n.pairs, n.at, n.radius, n.area)));
+    for (pairs, at, gap, area) in dips {
         let mut named = Vec::new();
-        for (side, of) in [Side::A, Side::B].into_iter().zip(faces) {
+        let on: BTreeSet<(Side, FaceId)> = pairs
+            .iter()
+            .flat_map(|&[a, b]| [(Side::A, a), (Side::B, b)])
+            .collect();
+        for (side, of) in on {
             let Some(face) = ops.of(side).face(of) else {
                 continue;
             };
             let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
             named.extend(m.holding(side, of, &[uv]));
         }
-        recorded.push((faces, Place::Ball(at, gap)));
+        recorded.extend(pairs.into_iter().map(|p| (p, Place::Ball(at, gap))));
         corner_slivers.push((area, named));
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
@@ -1603,7 +1614,11 @@ fn selected(
             bound: w.area() * ops.a.resolution().zone().mm(),
             owed: None,
         });
-        recorded.push((w.faces, Place::Ball(w.at, w.radius + w.rounding)));
+        // On both pairs of a weld over an edge: an edge shortened there lies on either (PF8416).
+        recorded.extend(
+            w.pairs()
+                .map(|p| (p, Place::Ball(w.at, w.radius + w.rounding))),
+        );
     }
     let sheets = crate::guard::sheets(
         ops,

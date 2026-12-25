@@ -835,8 +835,16 @@ fn welded(
 /// rim on one and at the second pin's own section of the bottom on the other, 1.3 zones
 /// apart. There the second pin's section seeded its wall out of the first operand and the
 /// mouth line seeded it in (`Defect(Seeds)`).
+///
+/// A wall runs on over an edge inside the crevice into the next piece of its face, which no mouth
+/// line need bound: where the plane ends in a corner inside the mouth, the corner's edge closes
+/// the crevice on that side, and the cylinder's seam on the touch line parts the wall there from
+/// the one the mouth's one line bounds (PF8417: read as a lone piece beside the plane's part
+/// outside the crevice, it was kept, `Defect(Build)`). Such a piece is read the same way. The walk
+/// crosses the operand's own edges alone: a section or a lying edge of any pair ends it, and so
+/// does a piece another face hosts.
 // perf: one inside point and one point query per piece of a crevice's pair a mouth line
-// bounds, only in a union that closed a crevice.
+// bounds or that such a wall runs on into, only in a union that closed a crevice.
 fn mouth_walls(
     ops: Operands<'_>,
     ff: &FaceFace,
@@ -866,15 +874,38 @@ fn mouth_walls(
             let Some(pieces) = m.pieces.get(&(side, mine)) else {
                 continue;
             };
-            for &p in pieces {
-                if on.contains_key(&p) {
-                    continue;
-                }
-                let bounded = m.draft.face(p).is_some_and(|f| {
-                    f.uses()
-                        .any(|u| u.edge().is_some_and(|e| mouth.contains(&e.id())))
-                });
-                if !bounded {
+            let edges = |p: FaceId| -> Vec<EdgeId> {
+                m.draft
+                    .face(p)
+                    .map_or_default(|f| f.uses().map(|u| u.record().edge).collect())
+            };
+            let mut todo: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| edges(p).iter().any(|e| mouth.contains(e)))
+                .collect();
+            let mut read_of: BTreeSet<FaceId> = todo.iter().copied().collect();
+            let mut next = 0;
+            while let Some(&p) = todo.get(next) {
+                next += 1;
+                // The pieces across an edge of the operand's own from a wall. A section or an
+                // edge of the other operand (`m.cuts`) ends the wall: what lies past it is
+                // another face's to say.
+                let beyond = |read_of: &mut BTreeSet<FaceId>, todo: &mut Vec<FaceId>| {
+                    for e in edges(p)
+                        .into_iter()
+                        .filter(|e| m.cuts.binary_search(e).is_err())
+                    {
+                        for f in m.draft.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+                            if pieces.contains(&f.face) && read_of.insert(f.face) {
+                                todo.push(f.face);
+                            }
+                        }
+                    }
+                };
+                // A wall read before runs on too, where it is this pair's.
+                let known = on.contains_key(&p);
+                if known && hosts.get(&p).is_some_and(|h| *h != theirs) {
                     continue;
                 }
                 stop.check()?;
@@ -901,11 +932,15 @@ fn mouth_walls(
                 let Some(at) = on_theirs else {
                     continue;
                 };
-                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
+                if known {
+                    beyond(&mut read_of, &mut todo);
+                } else if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)?
+                {
                     on.insert(p, c);
                     if at.alone {
                         hosts.insert(p, theirs);
                     }
+                    beyond(&mut read_of, &mut todo);
                 }
             }
         }

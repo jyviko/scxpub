@@ -166651,3 +166651,39 @@ one, with the side face's cut back beside it.
 - Open: a side that ends in a corner beside its touch line (PF8417); main refuses it too. The block less the cylinder, nothing cut, comes back without the seam
   (9 faces, 19 edges; the pin 10 and 20).
 - sampled: none new. retries: none.
+
+## PF8415, PF8416, PF8417 as built (2026-12-24): a round body's touch beside a seam or a corner
+
+A block's side parted by a seam, or ending in a corner, 0.001 beside where a ball, a ring or a
+cylinder touches it, 2e-6 to 5e-6 deep. The three had one habit in common, a face's edge read as
+the end of its surface, and three causes.
+
+- **PF8415**, a block less a ring inside it (`NotNested`, a body returned broken). The seam cuts
+  the lining's touch in two, and the stretch between has its middle 1.7e-6 outside the skin.
+  `shell_side` cast its ray from there and read "outside". A point within the coincidence of the
+  shell now tells no side (`None`), and the next point is asked (`scx-bodyq` `shell_side.rs`).
+- **PF8416**, the union with a ball or a ring (`ThinnerThanResolution`). The weld's neck reached
+  the seam and took it for the block's rim. The rims are now read of the whole stretch of one
+  surface (`mouth::sheet`), and an edge between two of its pieces is none. A ball's weld runs on
+  over the seam as one circle, cut where it crosses the seam's line at any angle (`weld::halves`):
+  the piece that holds the touch welds, with the arc on the other for its half (one solid, 11
+  faces, 29 edges, one crevice closed and recorded once). Read by the pieces' boxes instead, a
+  diagonal's two triangles each saw the whole circle. The arcs' ends, and the seam's crossing
+  of the ball's own seam inside the band, are points in closed form (`weld::seams_crossed`). A ring is held at the touch, two solids, as
+  without a seam.
+- **PF8417**, a cylinder on a side that ends in a corner 0.001 past the line (`Defect(Build)`).
+  The crevice is closed by one mouth line and the corner's edge, and the cylinder's wall is
+  parted on the touch line: its second piece has no mouth line, was judged alone against the
+  wrong piece of the side and stayed, with an edge of one fin. The flood over a closed crevice's
+  wall (`classify.rs` `mouth_walls`) now runs on over such edges within the wall's own face, and
+  ends at any section. One solid, 9 faces, 21 edges; the pin has 19, without the two vertices at the touch line's ends.
+
+Not cured: a ring beside the block's own corner is refused as before (row PF3939; a ball there
+builds). Where the seam passes a held ring within the coincidence it is cut there, so the two
+shells share a vertex on edges of both. That is a true pinch, as at an exact touch: the Full check
+names `VertexNotManifold`, and the report says `Pinched` there, once (PF8581's writer). One neck
+is one record, however many pieces of the side it reaches: necks within the zone of each other on
+one stretch of surface a side, with a bound round all their bands. A sliver cut off an edge's end is
+left to a weld's or a neck's record only where that is on the edge's faces and the faces crossed
+(or their stretch) and the whole curve from the crossing to the end is proved inside it
+(`loss.rs`); else both are recorded, which only widens the bound.

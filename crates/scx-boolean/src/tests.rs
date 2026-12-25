@@ -37,6 +37,7 @@ mod flat_walls;
 mod imprint;
 mod joins;
 mod kept_patch;
+mod loss;
 mod nary;
 mod nonmanifold;
 mod own_crossing;

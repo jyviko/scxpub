@@ -258,5 +258,17 @@ fn shell_side_reads_one_shell() {
         assert_eq!(side(p.lining, far), Some(ShellSide::Unbounded));
         let corner = b.vertex(p.vertices[0]).unwrap().point();
         assert_eq!(side(p.lining, corner), None, "{nurbs}");
+        // A hair either side of the skin tells no side (PF8415), past the coincidence it does.
+        let out = b.bounding_box().unwrap();
+        let end = b
+            .faces()
+            .filter_map(|f| f.inner_point())
+            .find(|q| (q.x - out.max().x).abs() < 1e-3)
+            .unwrap();
+        for d in [2e-6, -2e-6] {
+            assert_eq!(side(p.skin, end + Vec3::X * d), None, "{nurbs} {d:e}");
+        }
+        let past = end + Vec3::X * 1e-4;
+        assert_eq!(side(p.skin, past), Some(ShellSide::Unbounded), "{nurbs}");
     }
 }
