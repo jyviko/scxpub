@@ -11653,6 +11653,31 @@ impl Ctx<'_> {
             let max = if high_inner { hi.min(x.max()) } else { x.max() };
             Extent1d::new(min, max).map_or(re, |x| re.with_x_interval(x))
         };
+        // row PF8844: a run along part of a closed curve runs on past both its ends, and where the
+        // net is then longer than one turn of that curve it holds the stretch it overlaps in twice,
+        // a turn apart. An end face met there cuts both copies, and the rails end on one: the net
+        // is cut within half a turn of the middle of the rails' two ends, one turn in all. Rails
+        // that end a turn or more apart have no such window that holds both, and keep the net
+        let own_turn = |re: Extent2d, rails: &[FaceRail; 2], end: usize| -> Extent2d {
+            let Some(turn) = (self.blend.spine().single()).and_then(|c| c.domain().period()) else {
+                return re;
+            };
+            if wide.length() <= turn {
+                return re;
+            }
+            let [a, b] = rails
+                .each_ref()
+                .map(|r| if end == 0 { r.over.min() } else { r.over.max() });
+            if (a - b).abs() >= turn {
+                return re;
+            }
+            let t = 0.5 * (a + b);
+            let [p, q] =
+                [t - 0.5 * turn, t + 0.5 * turn].map(|t| leader.u(t.clamp(wide.min(), wide.max())));
+            let x = re.x_interval();
+            Extent1d::new(p.min(q).max(x.min()), p.max(q).min(x.max()))
+                .map_or(re, |x| re.with_x_interval(x))
+        };
         let mut out = Vec::with_capacity(2);
         let mut crests = caps.into_iter();
         for (end, (at, short)) in ends.into_iter().zip(shorts).enumerate() {
@@ -11715,7 +11740,7 @@ impl Ctx<'_> {
                     } else {
                         // else the net cut by the face, through both rails' ends (row BL7p)
                         let (net, re) = exact_net(&surface).ok_or(general)?;
-                        let re = own_part(re);
+                        let re = own_turn(own_part(re), &rails, end);
                         self.round_cut(&net, Some(&re), &rails, end, Some(vertex), f, budget)?
                     };
                     let rib = self.rails_meet_rib(&mut rails, end, rib, budget)?;
@@ -11747,7 +11772,7 @@ impl Ctx<'_> {
                         face: chain.head.0,
                     };
                     let (net, re) = exact_net(&surface).ok_or(general)?;
-                    let re = own_part(re);
+                    let re = own_turn(own_part(re), &rails, end);
                     let (cuts, chain) =
                         self.round_cuts(&net, Some(&re), &rails, end, &chain, budget)?;
                     FaceEnd::Cuts {
