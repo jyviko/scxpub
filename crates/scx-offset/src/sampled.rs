@@ -1,9 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The sampled arms of scx-offset's sites: each takes the fork's [`Licence`] (site lint L8).
 
-use std::collections::BTreeSet;
-
-use scx_brep::{Brep, FaceId};
 use scx_curve::Curve;
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -73,23 +70,4 @@ pub(crate) fn parting(
         })
     });
     Ok(lic.unproved(Ok(read)))
-}
-
-/// The sampled arm of `DecisionSite::RoundSupports` (`drop`'s read of a stored round, row
-/// `PF7689`): the supports of the round `f` by its definition, its net held to `tol` at its samples
-/// in place of a bound ([`scx_local::blend::sampled_supports`]). A net that leaves its
-/// definition between the samples is not seen (`Owed::RoundSupports`).
-///
-/// # Errors
-///
-/// None: the route is chosen, never refused.
-// the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn round_supports(
-    lic: &Licence<'_>,
-    body: &Brep,
-    f: FaceId,
-    tol: f64,
-) -> Result<Unproved<Option<BTreeSet<FaceId>>>, core::convert::Infallible> {
-    Ok(lic.unproved(scx_local::blend::sampled_supports(body, f, tol)))
 }

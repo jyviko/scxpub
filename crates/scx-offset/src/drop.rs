@@ -50,8 +50,8 @@ use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_alo
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
 use scx_local::TANGENT_ANGLE;
-use scx_local::blend::{Recognised, identify, sampled_supports, stored_supports};
-use scx_num::cert::DecisionSite;
+use scx_local::blend::{Recognised, identify, stored_supports};
+use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
@@ -100,21 +100,15 @@ pub(crate) fn collapsing(
     // perf: each face's stored-blend read once per call (it re-reads the blend's supports and
     // places them), not once per edge and neighbour.
     let mut tangent: BTreeMap<FaceId, Option<BTreeSet<FaceId>>> = BTreeMap::new();
-    for &f in &dropped {
-        let across = body.face(f).into_iter().flat_map(|face| {
-            let edges = face.uses().map(scx_brep::Use::edge);
-            edges.flat_map(|e| e.fins().map(|n| n.face))
-        });
-        for g in across.chain([f]) {
-            tangent
-                .entry(g)
-                .or_insert_with(|| tangent_supports(body, g, tol, cx));
-        }
-    }
-    let lists = |g: FaceId, f: FaceId| {
-        let of = tangent.get(&g).and_then(Option::as_ref);
-        of.is_some_and(|s| s.contains(&f))
+    let mut lists = |g: FaceId, f: FaceId| {
+        tangent
+            .entry(g)
+            .or_insert_with(|| tangent_supports(body, g))
+            .as_ref()
+            .is_some_and(|s| s.contains(&f))
     };
+    // Whether a rail was read tangent by the definition of a round whose net has no proved bound.
+    let mut measured = false;
     for &f in &dropped {
         let Some(face) = body.face(f) else {
             continue;
@@ -139,25 +133,27 @@ pub(crate) fn collapsing(
         // rails by that definition (module docs, row PF3022): decided up front, no proof runs.
         // `f` itself is a circular round (`whole`); a face across is read only when its section
         // is tangent to its supports (`tangent_supports`: a chamfer's foot is a crease).
-        let own = tangent.get(&f).and_then(Option::as_ref);
+        let own = tangent_supports(body, f);
         for (e, fins) in edges {
             if fins != 2 {
                 return Ok(BTreeSet::new());
             }
-            let by_definition = body.edge(e).is_some_and(|x| {
-                x.fins()
-                    .map(|n| n.face)
-                    .filter(|&g| g != f)
-                    .any(|g| lists(f, g) || lists(g, f))
+            // the round whose definition names the other as a support
+            let by_definition = body.edge(e).and_then(|x| {
+                x.fins().map(|n| n.face).filter(|&g| g != f).find_map(|g| {
+                    let named = own.as_ref().is_some_and(|s| s.contains(&g));
+                    (named.then_some(f)).or_else(|| lists(g, f).then_some(g))
+                })
             });
-            if by_definition {
+            if let Some(round) = by_definition {
+                measured |= only_measured(body, round);
                 // A stored round is procedural, never a ruling (`rules`): its rails are its
                 // definition's supports (row PF7689).
                 let across = body
                     .edge(e)
                     .into_iter()
                     .flat_map(|x| x.fins().map(|n| n.face));
-                for n in across.filter(|n| own.is_some_and(|s| s.contains(n))) {
+                for n in across.filter(|n| own.as_ref().is_some_and(|s| s.contains(n))) {
                     if n != f && !rails.contains(&n) {
                         rails.push(n);
                     }
@@ -204,15 +200,27 @@ pub(crate) fn collapsing(
             return Ok(BTreeSet::new());
         }
     }
+    if measured && !dropped.is_empty() {
+        cx.scratch.rest_on(Owed::TraceAtSeam);
+    }
     Ok(dropped)
+}
+
+/// Whether the stored blend `f`'s net was fitted by samples and claims no bound
+/// ([`scx_surface::blend::BlendNet::sampled`]): its rails are tangent to its supports only as
+/// far as the samples show.
+fn only_measured(body: &Brep, f: FaceId) -> bool {
+    let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    matches!(p.definition(), Definition::Blend(b) if !b.bound().is_finite() && b.base().sampled().is_some())
 }
 
 /// The supports of `f` when it is a blend by its stored definition
 /// ([`scx_local::blend::stored_supports`]) whose section meets them tangent: a circle, conic or
-/// smooth section, of any size; one stored with a sampled net, by the decision site
-/// `RoundSupports` ([`sampled_round`], row PF7689). `None` for a [`Section::Chord`] (a chamfer, whose foot on its
+/// smooth section, of any size. `None` for a [`Section::Chord`] (a chamfer, whose foot on its
 /// support is a crease, not a tangent edge) and for every face not a stored blend.
-fn tangent_supports(body: &Brep, f: FaceId, tol: f64, cx: &mut Cx<'_>) -> Option<BTreeSet<FaceId>> {
+fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
     let Surface::Procedural(p) = body.face(f)?.surface() else {
         return None;
     };
@@ -220,35 +228,10 @@ fn tangent_supports(body: &Brep, f: FaceId, tol: f64, cx: &mut Cx<'_>) -> Option
         return None;
     };
     match b.base().blend().section() {
-        Section::Circle | Section::Conic(_) | Section::Smooth { .. } => {
-            // `stored_supports` reads a net marked sampled too (a held chamfer's, row PF1992), and
-            // owes nothing for it: here only a net with a bound goes that way.
-            if b.bound().is_finite() {
-                stored_supports(body, f)
-            } else {
-                sampled_round(body, f, tol, cx)
-            }
-        }
+        Section::Circle | Section::Conic(_) | Section::Smooth { .. } => stored_supports(body, f),
         // a chord, and any section not known tangent: the edge is proved
         _ => None,
     }
-}
-
-/// The decision site `RoundSupports` (row PF7689): the supports of a round `f` whose stored net
-/// has no bound but is held to `tol` at its samples ([`sampled_supports`]), taken by its
-/// definition under Sample; otherwise, and for a round moved or scaled since it was made, `None`,
-/// and its edges are proved tangent one by one.
-fn sampled_round(body: &Brep, f: FaceId, tol: f64, cx: &mut Cx<'_>) -> Option<BTreeSet<FaceId>> {
-    let read = cx
-        .fork_decision_when(
-            DecisionSite::RoundSupports,
-            (),
-            |_, ()| Ok(sampled_supports(body, f, tol).is_some()),
-            |_, ()| Ok(None),
-            |_, lic, ()| crate::sampled::round_supports(lic, body, f, tol),
-        )
-        .unwrap_or_else(|never: core::convert::Infallible| match never {});
-    cx.settle(read, None)
 }
 
 /// Whether the round `f`'s first two rails (to `rails`) have normals within the pin's rail
@@ -818,10 +801,11 @@ mod tests {
             stored_supports(&b, chamfer),
             Some(BTreeSet::from([wall, round]))
         );
-        let tol = b.resolution().xsect().mm();
-        let read = |f| with_cx(|cx| super::tangent_supports(&b, f, tol, cx));
-        assert_eq!(read(chamfer), None);
-        assert_eq!(read(round), stored_supports(&b, round));
+        assert_eq!(super::tangent_supports(&b, chamfer), None);
+        assert_eq!(
+            super::tangent_supports(&b, round),
+            stored_supports(&b, round)
+        );
     }
 
     /// The tower of the acid test 9, a square twisted by 45 degrees up its height, cut to a ball
@@ -868,11 +852,11 @@ mod tests {
         with_sample(|cx| blend(&b, &[ask], cx)).unwrap().done.body
     }
 
-    /// A round's sampled net goes by its definition only where it was made (1270O on row PF7689):
-    /// scaled by 4, the fit's miss is four times what it states, and its radius of 4 is not used
-    /// up by an offset of 1.5. Neither there nor past its radius is it taken by the sampled arm.
+    /// Rounds made under Sample go by their definition where they stand (1270O on row PF7689, PF8855):
+    /// of radius 1, scaled by 4, they are not used up by an offset of 1.5, and are by one of 5.
+    /// A drop that takes them owes their nets' debt, and one that takes none owes nothing.
     #[test]
-    fn a_scaled_rounds_sampled_net_is_not_read_by_its_definition() {
+    fn a_scaled_rounds_sampled_net_is_read_where_it_stands() {
         let doc = Document::default();
         let b = rounded_tower();
         let mut d = b.clone().into_draft();
@@ -888,7 +872,7 @@ mod tests {
                 let mark = cx.scratch.owed_mark();
                 let set = super::collapsing(b, &asks, cx).unwrap();
                 let owed = cx.scratch.take_owed(mark);
-                (set, owed.iter().any(|o| o.owed == Owed::RoundSupports))
+                (set, owed.iter().any(|o| o.owed == Owed::TraceAtSeam))
             })
         };
         let rounds: BTreeSet<FaceId> = b
@@ -897,14 +881,9 @@ mod tests {
             .map(scx_brep::Face::id)
             .collect();
         assert!(rounds.len() >= 16, "{}", rounds.len());
-        assert_eq!(dropped(&b, 1.5), (rounds, true));
-        for inward in [1.5, 5.0] {
-            assert_eq!(
-                dropped(&scaled, inward),
-                (BTreeSet::new(), false),
-                "{inward}"
-            );
-        }
+        assert_eq!(dropped(&b, 1.5), (rounds.clone(), true));
+        assert_eq!(dropped(&scaled, 1.5), (BTreeSet::new(), false));
+        assert_eq!(dropped(&scaled, 5.0), (rounds, true));
     }
 
     /// A round's radius is read where the face stands (1270O, 1278A on row PF7689): one of 1,

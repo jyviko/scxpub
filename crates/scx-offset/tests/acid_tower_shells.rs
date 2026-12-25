@@ -153,7 +153,7 @@ fn a_bore_not_shown_clear_of_the_walls_is_refused_or_right() {
 }
 
 /// The rounded tower blended and shelled under Sample: the rounds' nets are held at samples, not
-/// by bounds, and go by their definitions all the same, and the shell owes that. The
+/// by bounds, and go by their definitions all the same, and the shell owes that (PF8855). The
 /// volume was 1.2e-2 under the integral as built; 2e-2 is an allowance, as the others are.
 #[test]
 fn a_rounded_tower_is_shelled_under_sample() {
@@ -175,7 +175,7 @@ fn a_rounded_tower_is_shelled_under_sample() {
     let (v, want) = (vol(&s), vol(&b) - 127_875.511_45);
     assert!((v - want).abs() <= 2e-2, "volume {v:.9}, want {want:.9}");
     let owed: Vec<Owed> = s.noted().iter().filter_map(Basis::owes).collect();
-    assert!(owed.contains(&Owed::RoundSupports), "{owed:?}");
+    assert!(owed.contains(&Owed::TraceAtSeam), "{owed:?}");
     sound("under Sample", &s);
 }
 

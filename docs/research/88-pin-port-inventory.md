@@ -161635,8 +161635,9 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   halved pieces, against the radius, both accuracies and the tolerance, both sides rounded outward. A trim that reaches the cut of a net
   that repeats (the nearer of its last knot and the first and a period) is read over the whole turn, with the gap at the cut counted. A face
   that runs on past an open end is bounded by the net's own hulls and as much more as it may stand off them (`Face::net_cover_past`; 1280S). A wall not shown clear is refused as before.
-- **A net marked sampled.** `stored_supports` takes one since PF1992, under Prove too, and owes nothing. The drop does not: it reads a round's
-  supports so only where its net has a bound, and any other by `RoundSupports`, or edge by edge.
+- **A net marked sampled.** Read by `stored_supports` since PF1992, in every mode and wherever the round has been moved to; the shell then owes
+  `TraceAtSeam` (PF8855). A decision site of this row's own (239), which took one only under Sample, unmoved and within the tolerance at its
+  samples, is taken out again: it refused a block rounded under Sample and shelled under Prove, which main builds.
 - **A placed round's radius.** With the rails known, the drop reaches rounds on a placed body, and must read what the offset leaves of their
   radius where they stand: read as made, it took the rounds off a tower scaled by 4 (radius 4) at a wall of 1.5, and the cavity had sharp
   edges where it has rounds of 2.5. PF8767's `Left` decides it, for the drop and for the remake alike; what the scale's rounding leaves open keeps the
@@ -161651,13 +161652,9 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   error, some 1e-5, does not explain it.
 - Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
   0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
-- **Under Sample** a round's net is the pin's sampled fit, whose bound is infinite, so its rails were not known as its supports and the
-  shell was refused (`Blend { why: Chain }`). Where the caller takes sampled decisions, a net held to the tolerance at its samples goes by
-  its definition too (`sampled_supports`), and the shell owes `RoundSupports`, a new decision site. Only for a
-  round where it was made: a moved or scaled one has its edges proved tangent as before, and the shell may be refused. The rounded tower is then 1.2e-2 under the
-  integral. The lab's `ball_rounds`, `bot_shell` and `bore_ball` match the pin.
+- **Under Sample** the rounded tower is 1.2e-2 under the integral. The lab's `ball_rounds`, `bot_shell` and `bore_ball` match the pin.
 - **Not done.** Bore, ball and rounds together (the lab's `bore_ball_rounds`) are refused under both modes: `MeetsOtherFaces` on the bore.
   The bore is filled first, and its fill is shown clear of balls, cylinders, cones and nets, not of a blend face; that this is the only cause is
   read from the code, not tried. The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is
   picked now.
-- Tests: `scx-offset/tests/acid_tower_shells.rs`, `scx-local/src/delete/tests.rs`. Sampled: `RoundSupports` (239), new. Retries: none.
+- Tests: `scx-offset/tests/acid_tower_shells.rs`, `scx-local/src/delete/tests.rs`. Sampled: none new. Retries: none.

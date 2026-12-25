@@ -22,8 +22,9 @@ use scx_local::TANGENT_ANGLE;
 use scx_local::blend::stored_supports;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -46,8 +47,9 @@ fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-/// The block less its hole, extruded from z = 0 to z = 10, every edge rounded by 1.
-fn holed_block_rounded() -> Brep {
+/// The block less its hole, extruded from z = 0 to z = 10, every edge rounded by 1 under
+/// `proofs`.
+fn holed_block_rounded(proofs: Proofs) -> Brep {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let line = |a: Point2, b: Point2| Segment::line(a, b);
     let doc = Document::default();
@@ -85,7 +87,7 @@ fn holed_block_rounded() -> Brep {
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     };
-    with_cx(|cx| blend(&b, &[ask], cx))
+    with_proofs(proofs, |cx| blend(&b, &[ask], cx))
         .unwrap_or_else(|e| panic!("{e:?}"))
         .done
         .body
@@ -123,7 +125,7 @@ fn vol(b: &Brep) -> f64 {
 /// net), Full clean.
 #[test]
 fn the_rounded_holed_block_shells_inward_by_2() {
-    let b = holed_block_rounded();
+    let b = holed_block_rounded(Proofs::Prove);
     let body = vol(&b);
     assert!((body - 5_425.863_085_173_9).abs() <= 1e-8 * body, "{body}");
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -181,6 +183,51 @@ fn the_rounded_holed_block_shells_inward_by_2() {
             assert!(angle.lo > TANGENT_ANGLE && angle.hi < 3e-8, "{angle:?}");
         }
         t => panic!("{t:?}"),
+    }
+}
+
+/// The same shell of the block rounded by samples: its rounds' nets claim no bound, so that
+/// their rails are tangent, on which the drop rests, is only measured. The shell says so on its
+/// result under Prove too; the shell of the certified rounds has nothing of the kind to say.
+/// The volume is the certified one's (the bar as above).
+#[test]
+fn a_drop_that_rests_on_sampled_rounds_says_so() {
+    for (rounds, says) in [(Proofs::Prove, false), (Proofs::Sample, true)] {
+        let b = holed_block_rounded(rounds);
+        let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{rounds:?}: {e:?}"));
+        let cavity = vol(&b) - vol(&made.body);
+        let pin = 1_784.693_019_488_4;
+        assert!((cavity - pin).abs() <= 1e-6 * pin, "{rounds:?}: {cavity}");
+        let noted = made.body.noted();
+        let rests = noted.iter().any(|n| n.owed() == Some(Owed::TraceAtSeam));
+        assert_eq!(rests, says, "{rounds:?}: {noted:?}");
+    }
+}
+
+/// The block rounded by samples, then moved aside and turned: its rounds go by their definitions
+/// where they stand now (row PF7689), so it shells to the same volume, and owes the same.
+#[test]
+fn a_block_rounded_by_samples_and_moved_is_shelled_as_it_was() {
+    let doc = Document::default();
+    let b = holed_block_rounded(Proofs::Sample);
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let aside = Affine::translation(Vec3::new(30.0, -7.0, 2.0));
+    let turned = Affine::rotation(Point3::new(5.0, 0.0, 1.0), axis, 0.7).unwrap();
+    for (what, map) in [("aside", aside), ("turned", turned)] {
+        let mut d = b.clone().into_draft();
+        d.transform(&map, &doc).unwrap();
+        let moved = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = with_proofs(proofs, |cx| shell(&moved, &[], mm(-2.0), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e:?}"));
+            let cavity = vol(&moved) - vol(&made.body);
+            let pin = 1_784.693_019_488_4;
+            assert!((cavity - pin).abs() <= 1e-6 * pin, "{what}: {cavity}");
+            let noted = made.body.noted();
+            let rests = noted.iter().any(|n| n.owed() == Some(Owed::TraceAtSeam));
+            assert!(rests, "{what}, {proofs:?}: {noted:?}");
+        }
     }
 }
 
