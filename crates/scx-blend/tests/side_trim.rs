@@ -13,9 +13,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, GeomError, InsertError, Size, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, blend_with};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
@@ -1054,23 +1052,16 @@ fn told(
 }
 
 /// What of a blend of `d` along `edge` of `body` is not `want`, nor told that its contact goes at `limit` where it is
-/// past that. `runs_on`: whether the side runs on past both ends.
+/// past that.
 fn missed(
     what: &str,
     (body, edge): (&Brep, EdgeId),
     (round, d, proofs): (bool, f64, Proofs),
     (want, limit): (f64, f64),
-    runs_on: bool,
 ) -> Option<String> {
     let what = format!("{what}, round {round}, {d}, {proofs:?}");
     let (out, lost) = match told(body, edge, round, d, proofs) {
         Ok(made) => made,
-        // (just past where the ends meet, with the side running on past the other end too, the blend is
-        // refused by name, not yet built)
-        Err(InsertError::Geom {
-            cause: GeomError::RunOut { .. },
-            ..
-        }) if runs_on && d > limit => return None,
         Err(e) => return Some(format!("{what}: {e:?}")),
     };
     sound(&what, &out);
@@ -1124,7 +1115,6 @@ fn between_turned_walls(long: f64, turns: [f64; 2], all: bool) -> Vec<String> {
                         (body, edge),
                         (round, d, proofs),
                         (takes_between(round, d, long, k), limit),
-                        true,
                     ));
                 }
             }
@@ -1183,7 +1173,7 @@ fn a_blend_past_where_its_ends_meet_takes_the_figures_of_the_ruling() {
             let edge = edge_at(body, [0.0, 5.0, 20.0]);
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let asked = (round, d, proofs);
-                wrong.extend(missed(on, (body, edge), asked, (want, 10.0 * t), false));
+                wrong.extend(missed(on, (body, edge), asked, (want, 10.0 * t)));
             }
         }
     }
@@ -1222,7 +1212,7 @@ fn band_holds(what: &str, body: &Brep, sizes: &[f64], limit: f64, proofs: Proofs
     let edge = edge_at(body, [0.0, 5.0, 20.0]);
     for &d in sizes {
         let want = band_share(body, d);
-        let wrong = missed(what, (body, edge), (false, d, proofs), (want, limit), false);
+        let wrong = missed(what, (body, edge), (false, d, proofs), (want, limit));
         assert!(wrong.is_none(), "{wrong:?}");
     }
 }

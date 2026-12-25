@@ -165905,8 +165905,11 @@ line left on the top.
 
 - **Rule** (t2 1299D): a blend is its section between its two ends' planes, clipped to the part, at every size, through
   the one at which they meet. scx built that already; a refusal past the meeting, as first written for this row, is dropped.
-- **Refused still**, by name (`RunOut`): sizes just past the meeting where the side runs on past the edge's other end too (edge 10,
-  10.8 degrees: 1.91 and 2.00, not 3.43 on). Those are not built yet; the refusal is older than this row.
+- **Through the meeting** (PF9282, `turned_wall::ends_meet`): from the size at which the ends' planes meet, the crease trim
+  takes the region between them from the part as it stands. The routes before it ran a rail out to the one end's plane,
+  past the other's: `RunOut` from there to 1.6 to 1.8 times that size where both ends' sides run on (edge 10, 10.8
+  degrees: 1.91 and 2.00), `EdgeTooShort` or `Empty` at the meeting itself. A conic is still refused there, by name:
+  the crease trim takes none.
 - **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
   which it does (to a few resolutions where the line is lost below the face). The two planes meet along a line; the contact is lost to them where the section takes a point of that
   line inside the material. The line is met with every face and the stretches between are read by a point each, midway

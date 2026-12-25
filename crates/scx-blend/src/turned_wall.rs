@@ -25,7 +25,7 @@ use scx_surface::blend::Section;
 use crate::carry_on::{Wedge, concave_edge, stopped, stops, wedge_read};
 use crate::flat::Flats;
 use crate::insert::Blended;
-use crate::{BlendAsk, InsertError, Size};
+use crate::{BlendAsk, InsertError, Overflow, Plan, Size};
 
 /// How far apart along the edge, in resolutions over the sine of the flatter one's angle with it, the ends'
 /// planes are where the material between them is read: midway is off each by four.
@@ -37,8 +37,8 @@ struct End {
     back: [f64; 2],
     /// The sine of the plane's angle with the edge.
     facing: f64,
-    /// Whether it is a wall's turned out past the end.
-    turned: bool,
+    /// The wall turned out past the end that it is the plane of.
+    turned: Option<FaceId>,
 }
 
 /// The end of `w`'s edge at its vertex `i`, for no other asked edge there. `None` where the blend ends on
@@ -55,7 +55,7 @@ fn end_of(
     let square = End {
         back: [0.0; 2],
         facing: 1.0,
-        turned: false,
+        turned: None,
     };
     let Some(&v) = w.vertices.get(i) else {
         return Ok(None);
@@ -106,7 +106,7 @@ fn end_of(
     Ok(Some(End {
         back: w.into.map(|x| -x.dot(out) / facing),
         facing: facing.abs(),
-        turned,
+        turned: turned.then_some(wall),
     }))
 }
 
@@ -239,9 +239,6 @@ pub(crate) fn noted(
         .iter()
         .flat_map(|a| a.edges.iter().map(move |e| (a, e)))
     {
-        if matches!(ask.size, Size::Law(_)) || !may_turn(body, e) {
-            continue;
-        }
         let lost = match lost_contact(body, (ask, e), &asked, &mut flats, &mut budget, cx) {
             Ok(Some(lost)) => lost,
             Ok(None) => continue,
@@ -273,21 +270,37 @@ pub(crate) fn noted(
     Ok(made)
 }
 
-/// The face whose contact line the blend of `edge` by `ask` loses where its ends' planes meet, and the size up to
-/// which it has one, `None` where that is not read. `None` for no such face: an edge between two planes,
-/// of a fixed size, with no other asked edge at its ends, one of which is on a wall turned out.
+/// A blend between two planes whose two ends are planes, one or both a wall's turned out.
+struct Between {
+    /// The edge and its faces.
+    w: Wedge,
+    /// How far in along either face the section reaches.
+    legs: [f64; 2],
+    /// The cosine of the angle between the faces.
+    cosine: f64,
+    /// Its ends, at the edge's start and its end.
+    ends: [End; 2],
+    /// How far the two planes close on each other along the edge, for each unit in along either face.
+    back: [f64; 2],
+}
+
+/// The blend of `edge` by `ask` between its ends' planes. `None` for an edge not between two planes, a
+/// concave one, a size by a law, another asked edge at an end, or ends neither of which is on a wall turned out.
 ///
 /// # Errors
 ///
 /// A spent budget, a stop, or a bend not read.
-fn lost_contact(
+fn between(
     body: &Brep,
     (ask, edge): (&BlendAsk, EdgeId),
     asked: &dyn Fn(EdgeId) -> bool,
     flats: &mut Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<(FaceId, Option<f64>)>, InsertError> {
+) -> Result<Option<Between>, InsertError> {
+    if matches!(ask.size, Size::Law(_)) || !may_turn(body, edge) {
+        return Ok(None);
+    }
     let size = ask.size.scale().mm();
     // (a NURBS face proved a plane is read on it, as the ends are)
     let read = wedge_read(
@@ -320,10 +333,96 @@ fn lost_contact(
     let [Some(near), Some(far)] = ends else {
         return Ok(None);
     };
-    if !(near.turned || far.turned) {
+    if near.turned.is_none() && far.turned.is_none() {
         return Ok(None);
     }
     let back = [near.back[0] + far.back[0], near.back[1] + far.back[1]];
+    Ok(Some(Between {
+        w,
+        legs,
+        cosine,
+        ends: [near, far],
+        back,
+    }))
+}
+
+/// The end of the first blend of `plan` whose two ends' planes meet before its contact line on a face: that
+/// line has no length on the face, so no loop of rails closes the blend's own, and a rail run out to the one end's plane is
+/// past the other's (row `PF9282`). The crease trim takes the region between the two planes from the body
+/// as it stands ([`crate::crease`]). `None` where every contact line is left some length, and in a plan the trim
+/// does not cut.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+// perf: PF9282: [`between`] for every edge of a plan that comes here
+pub(crate) fn ends_meet(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let mut flats = Flats::default();
+    for (chain, planned) in plan.chains().iter().enumerate() {
+        let ([link], Some(ask)) = (planned.chain().links(), asks.get(planned.ask())) else {
+            continue;
+        };
+        // (the crease trim takes no conic)
+        if !matches!(ask.section, Section::Chord | Section::Circle) {
+            continue;
+        }
+        let e = link.sole();
+        let Some(b) = between(body, (ask, e), &asked, &mut flats, budget, cx)? else {
+            continue;
+        };
+        let room = (b.w.end - b.w.start).length() - body.resolution().zone().mm();
+        if gone(b.back, b.legs, room).is_none() {
+            continue;
+        }
+        let mut ends = b.w.vertices.into_iter().zip(&b.ends);
+        let turned = ends.find_map(|(v, end)| Some((v, end.turned?)));
+        if let Some((vertex, face)) = turned
+            && crate::crease::crease_shaped(body, plan, cx.doc.resolution().approx().mm())
+        {
+            return Ok(Some(Overflow::End {
+                chain,
+                vertex,
+                face,
+                met: None,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The face whose contact line the blend of `edge` by `ask` loses where its ends' planes meet, and the size up to
+/// which it has one, `None` where that is not read. `None` for no such face: an edge between two planes,
+/// of a fixed size, with no other asked edge at its ends, one of which is on a wall turned out.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn lost_contact(
+    body: &Brep,
+    (ask, edge): (&BlendAsk, EdgeId),
+    asked: &dyn Fn(EdgeId) -> bool,
+    flats: &mut Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(FaceId, Option<f64>)>, InsertError> {
+    let Some(b) = between(body, (ask, edge), asked, flats, budget, cx)? else {
+        return Ok(None);
+    };
+    let size = ask.size.scale().mm();
+    let Between {
+        w,
+        legs,
+        cosine,
+        ends: [near, far],
+        back,
+    } = b;
     // the two planes meet along a line; where it runs in the part, within the section, the blend ends
     // there (a contact no longer than the zone is none)
     let long = (w.end - w.start).length();

@@ -146,20 +146,6 @@ fn takes(round: bool, s: f64, d: f64) -> f64 {
     takes_on(LENGTH, round, s, d)
 }
 
-/// Whether a blend of `d` is refused as one whose side runs on past both ends of its edge is, just past the size at
-/// which the ends meet: by name, not built yet (row `PF9282`).
-fn runs_past_both<T>(what: &str, got: &Result<T, InsertError>, d: f64, limit: f64) -> bool {
-    what.starts_with("both ends")
-        && d >= limit
-        && matches!(
-            got,
-            Err(InsertError::Geom {
-                cause: GeomError::RunOut { .. },
-                ..
-            })
-        )
-}
-
 /// The closed form at every size, and told of from the one on at which the ends meet.
 fn check(what: &str, b: &Brep, s: f64, proofs: Proofs) {
     let limit = LENGTH / s;
@@ -178,9 +164,6 @@ fn check(what: &str, b: &Brep, s: f64, proofs: Proofs) {
             ] {
                 let case = format!("{what} {proofs:?} round {round} d {d}");
                 let got = both(b, edges, round, d, proofs);
-                if runs_past_both(what, &got, d, limit) {
-                    continue;
-                }
                 let (done, lost) = got.unwrap_or_else(|x| panic!("{case}: {x:?}"));
                 sound(&case, &done);
                 let (took, want) = (vol(b) - vol(&done), takes(round, s, d));
@@ -226,7 +209,7 @@ fn the_same_part_as_nurbs_takes_the_same() {
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for (b, s, round, past) in [
             (one_end(2.0), 2.5, true, 1.01),
-            (both_ends(2.0), 5.0, false, 2.5),
+            (both_ends(2.0), 5.0, false, 1.5),
         ] {
             let twin = nurbs_twin(&b, &[]).unwrap().body;
             let edges = [edge_at(&twin, [0.0, 5.0, 20.0])];
