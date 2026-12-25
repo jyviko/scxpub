@@ -163427,7 +163427,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
 
-## PF8742 as built (2026-12-25, area-lab-sector-prism-1): one touch of two edges is one point
+## PF8742 as built (2026-12-25, area-lab-sector-prism-1, area-lab-sector-cut-2): one touch of two edges is one point
 
 - The case: PF8589's block with a leaning bore through its top front edge. A round of one piece ends square at the pick's end, where the end plane of the round's prism touches the bore's wall. Under Sample some of these were
   refused (`RunsIntoUnpicked`), depending on the seam of the bore's wall, the size and the piece; Prove built all of them.
@@ -163435,15 +163435,20 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   is met on a face beside the other, so the one touch gives two contacts. Where a touch stands along its edges is badly conditioned: Sample's fitted rim is 3.3e-7 mm from the arc, and its two contacts stood 1.5e-5 mm apart, past the merge's
   reach of 1e-5. Under Prove the rim is 3.3e-9 mm off and the two were 4.5e-7 apart. So Sample made two points and an edge 1.5e-5 long between them. The second Boolean read a wall 1.6e-11 mm thick along that edge, on a curve no lean bounds,
   and refused (`ThinnerThanResolution`).
-- **As built** (`one_touch`). Two touches of the same two edges are one contact where, over the whole stretch between the two places, the edges are proved to stay within the contacts' reach, in both directions across them, and not to
-  meet. Their separations across have second derivatives of at most `k`, so over the distance `L` they stray by at most `k L^2 / 8` from the straight run between their end values. Where the edges bend away from each other they are
-  also shown nearest once; where they overlap, as all 48 touches of the sweep below do, only the one near stretch is claimed. There the edges stand 1.3e-7 to 1.1e-6 apart, over 1.0e-5 to 1.5e-5, and stray by at most 3e-11.
-- **Near at both ends is not near between.** An arc and a chord line 9e-6 apart at two places can be 1.35e-5 apart in the middle: two near stretches, kept two.
+- **As built** (`one_touch`). Two touches of the same two edges give way to one contact at a representative, the middle of the two places on each curve, where four things are shown, each with either curve read over the other's
+  stretch, so the operands' order does not matter. (1) Each contact's point on each curve is within the contacts' reach of the representative's. (2) The edges do not meet between the places: their separation stays off zero by more than
+  the `k L^2 / 8` it can stray, and no crossing is recorded there. (3) They are within the reach all the way, in both directions across. (4) No second nearest place: the squared distance of a place on one and a place on the other is
+  strictly convex over the stretch (one nearest pair), or bends down along both at once at every pair (none, the two ends included: the edges overlap there). What is not shown stays two.
+- **The sweep's touches** are all of the overlapping kind: 43 in the 480 blends below and 5 in this file's other tests. Against a reach of 1e-5, contacts move by 5.1e-6 to 7.5e-6 and the edges are at most 1.13e-6 apart; the separation is at
+  least 4600 times what it can stray; the bend that rules out a nearest place is at least 34 times the tilt that could make one. None was lost to the tighter rule.
+- **Near at both ends is not near between, and near all the way is not one event.** An arc and a chord line 9e-6 apart at two places can be 1.35e-5 apart in the middle. And a circle leaning a little over a line can be nearest it at
+  two places with every place between them within the reach (`a = 6e-6`, `b^2 = 0.75 a`: 5.81e-6 off at both, 6e-6 between, 3.5e-3 apart). Both stay two; so does the second drawn in to 1.4e-5 apart, where the move alone would allow one.
 - **Not a dip within the reach.** The first rule counted that as one touch too. Two circles that overlap by a zone cross at two places 0.015 mm apart, or are met at one crossing and at the deepest place, gaps 1e-15 and 1e-5; joined, the build
   failed (`BooleanDefect::Trace`) in `a_rail_touching_an_edge_bending_away_from_its_face_stays_on_it_as_the_pin` and `a_boss_standing_on_the_open_face_over_a_round_is_refused_by_name`. A crossing has no gap, so it is never joined now.
 - **What it proves.** The one touch of the curves as they are held. A recorded accuracy bounds where the true curve is, not how it bends, so for a fitted edge this is no proof. A fitted edge is read as held in the
   sampled arm of `OneTouchHeld` (234) alone, and the finished body says so: the mark is the operation's, since the rim is an edge of the first Boolean's piece only. In the other modes its two contacts stay two.
 - **Measured.** Rounds of 1.8, 2, 2.5, 3 and 4 on both pieces, 12 seams, the bore leaning off the top or the front, Prove and Sample: 480 of 480 take the section's area times 29.398 to 1e-6 mm3.
-- Cost: a pass over the tangent contacts of two edges; the curvatures are enclosed only where two of one pair stand past the reach. Not measured in instructions.
-- Tests: `a_blend_wider_than_the_bore_takes_only_the_picked_piece` has three more pairs of seam and size, each with a piece refused before under Sample; `a_square_end_on_a_fitted_rim_says_what_it_rests_on` reads the debt off the finished body; in the module `two_places_of_one_touch_are_told_from_a_run_and_from_two_crossings` and `two_curves_near_twice_or_apart_sideways_are_no_one_touch`.
-- sampled: `OneTouchHeld` (234), decision, prove+sample; the Prove arm leaves a fitted edge's two contacts two. retries: none new. splits: none. pin-shape: none. The pin was not run on these.
+- Cost: a pass over the tangent contacts of two edges; the curvatures are enclosed only where two of one pair stand past the reach. In instructions of the operation alone, before and after, Sample then Prove: a block less one bore 4.5442 to 4.5444 M and 3.6274 to 3.6276 M; a plate of 225 holes less a bar over three rows
+  245.801 to 245.809 M and 190.621 to 190.626 M; a bar joined to 40 pegs whose rims it touches 164.03 to 164.14 M and 157.97 to 158.64 M (0.4 percent, the most seen).
+- Tests: `a_blend_wider_than_the_bore_takes_only_the_picked_piece` has three more pairs of seam and size, each with a piece refused before under Sample; `a_square_end_on_a_fitted_rim_says_what_it_rests_on` reads the debt off the finished body; in the module `two_places_of_one_touch_are_told_from_a_run_and_from_two_crossings`, `two_curves_near_twice_or_apart_sideways_are_no_one_touch`, `two_nearest_places_stay_two_however_close` and `the_order_of_the_operands_does_not_matter`.
+- sampled: `OneTouchHeld` (234), decision, prove+sample; the Prove arm leaves a fitted edge's two contacts two. retries: none new. splits: none. pin-shape: none. solidcore d917cbe37f refuses the five of these asked (`TooLarge`: rounds of 4 at seam -0.6131, 2.5 at 1.0, 2 at -2.5 and 1.8 at 0 off the top, 4 at 0.785 off the front); it names radii of 0.37 to 0.63 as what fits.
