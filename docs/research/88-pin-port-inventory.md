@@ -163471,8 +163471,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   touch. The other curve's seed is then left over within the pin's reach of a found end (`reaches_found_end`, 7.7e-3 mm here), so it is set aside as a point of that end, by marking it as if
   an arc held it. The walk of its own curve, from a seed farther off, comes to it on its way to the touch and takes the mark for a curve traced twice: stalled. At 0.1 degrees the seed is
   outside the reach, and it built.
-- **Now.** A seed set aside is kept apart from one an arc holds (`SeedRec::aside`). A walk that comes to it takes it. One an arc holds stalls the walk as before. The answer owes
-  `Owed::FoundCurveEnd` only where a seed is still aside when the march is done.
+- **Now.** A seed set aside is kept apart from one an arc holds (`SeedRec::aside`). A walk that comes to it takes it. One an arc holds stalls the walk as before. No arc is
+  ended by moving it to such a seed (`shallow_seed`), and the answer owes `Owed::FoundCurveEnd` from when a seed is set aside, whether or not a walk takes it later.
 - The pin has no such mark: `reaches_found_curve_end` stops a trace that has reached the end, and says nothing of other traces.
-- Tests: scx-ssi `a_walk_takes_a_seed_that_was_only_set_aside` (and one an arc holds stops it); scx-make `spindles_join_with_two_seams_a_hair_beside_one_touch`.
+- Tests: scx-ssi `a_walk_takes_a_seed_that_was_only_set_aside` (and one an arc holds stops it),
+  `an_exit_does_not_go_back_to_a_seed_set_aside`, `a_seed_set_aside_and_walked_over_is_still_owed`; scx-make `spindles_join_with_two_seams_a_hair_beside_one_touch`.
 - Sampled: none new. Retries: none.

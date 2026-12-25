@@ -2068,6 +2068,9 @@ pub(crate) fn search(
             _ => None,
         });
         if !lost.contains(&point) && reaches_found_end(m.tol, point, normals, reached) {
+            // Owed from here on, whatever walk comes to the seed later: it is taken on a chord
+            // that may yet be cut back, before any branch is made of it.
+            m.found_curve_end = true;
             if let Some(s) = m.seeds.get_mut(i) {
                 s.aside = true;
             }
@@ -2096,8 +2099,6 @@ pub(crate) fn search(
             runs.extend(join(bwd, fwd));
         }
     }
-    // A walk from another seed may have come to one set aside, and no debt is left for it.
-    m.found_curve_end |= m.seeds.iter().any(|s| s.aside);
     if let Err(e) = m.tie(runs.get_mut(old_runs..).unwrap_or_default()) {
         return Err(m.still_owing(e));
     }
@@ -5662,7 +5663,9 @@ impl March<'_, '_> {
         let sin = t.cross(rim).length() / (rl * tl);
         let mut best: Option<(f64, usize)> = None;
         for (i, s) in self.seeds.iter().enumerate() {
-            if s.taken() || s.rim.is_none() {
+            // One set aside is no exit either: this rule moves the arc's end to the seed, and
+            // nothing shows the curve gets there (row PF8658).
+            if s.used || s.rim.is_none() {
                 continue;
             }
             let d = s.point - e.p;
@@ -8916,6 +8919,119 @@ mod start_tests {
                 }
             }
         }
+    }
+
+    /// A bilinear sheet over `x` by `y`, its `uv` its `x` and `y`, `z` at its corners (`x` slower).
+    fn sheet(x: [f64; 2], y: [f64; 2], z: [f64; 4]) -> Surface {
+        let kv = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let at = [(x[0], y[0]), (x[0], y[1]), (x[1], y[0]), (x[1], y[1])];
+        let net = at.iter().zip(z).map(|(&(x, y), z)| [x, y, z]).collect();
+        let net = Net::new(2, 2, net).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(kv(x), kv(y), net, None).unwrap(),
+        ))
+    }
+
+    /// The floor cut at `y = 0`, met by `z = (y + x / 1000) / 100`: their line leaves the floor at the
+    /// origin, a thousandth off its rim's way. A seed set aside on the line a thousandth *before* that,
+    /// within the rim's reach and on the line to rounding, is no end of it: the arc leaves at the origin
+    /// and does not go back to the seed (row PF8658).
+    #[test]
+    fn an_exit_does_not_go_back_to_a_seed_set_aside() {
+        let slope = |x: f64, y: f64| 0.01 * (y + 0.001 * x);
+        let floor = sheet([-1.0, 1.0], [0.0, 1.0], [0.0; 4]);
+        let across = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, y)| slope(x, y));
+        let across = sheet([-1.0, 1.0], [-1.0, 1.0], across);
+        let cut = Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(
+            [&floor, &across],
+            [&cut, &whole],
+            &[],
+            TOL,
+            TOL,
+            None,
+            &mut budget,
+            &stop,
+        );
+        m.rule = Rule::SAMPLED.at_starts();
+        for (x, aside) in [(-0.01, false), (-0.001, true)] {
+            let uv = [Point2::new(x, -0.001 * x); 2];
+            let st = m.state(uv).unwrap();
+            m.seeds.push(SeedRec {
+                point: st.p,
+                uv,
+                rim: m.seed_rim(&st),
+                end: false,
+                used: true,
+                aside,
+            });
+        }
+        m.by_x = vec![0, 1];
+        assert!(m.seeds[1].rim.is_some(), "the seed is on the rim");
+        let st = m.state(m.seeds[0].uv).unwrap();
+        let on = f64::copysign(1.0, frame(&st).unwrap().t.x);
+        let runs = m.walk(st, on, Cut::Start, Some(0), None, &[]).unwrap();
+        let to = runs.last().unwrap().verts.last().unwrap().p;
+        assert!((to - Point3::ORIGIN).length() < 1e-9, "{to:?}");
+        assert!(m.seeds[1].aside, "no walk ended at it");
+    }
+
+    /// The floor and a shallow saddle `z = x y / 500`, which touch at the origin and cross along both
+    /// axes. The curve along `x` is walked into the touch from its two rims; the seed a thousandth up
+    /// the other one is then set aside, within a found end's reach. The walk from the seed half way
+    /// up passes it on its way in, and the curve along `y` is whole. The debt for having set it aside
+    /// stays (row PF8658).
+    #[test]
+    fn a_seed_set_aside_and_walked_over_is_still_owed() {
+        let (span, c) = ([-1.0, 1.0], 0.002);
+        let floor = sheet(span, span, [0.0; 4]);
+        let saddle = sheet(span, span, [c, -c, -c, c]);
+        let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let end = TouchEnd {
+            point: Point3::ORIGIN,
+            uv: [Point2::new(0.0, 0.0); 2],
+            err: TOL,
+            by: TOL,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+        };
+        let seeds = [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-3], [0.0, 0.5]].map(|[x, y]| {
+            let uv = [Point2::new(x, y); 2];
+            Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+        });
+        let got = march(
+            [&floor, &saddle],
+            [&e, &e],
+            &seeds,
+            &[],
+            &[],
+            &[end],
+            TOL,
+            TOL,
+            None,
+            None,
+            false,
+            Rule::SAMPLED.at_starts(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let ends = |b: &Branch| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            [lo, hi].map(|t| b.curve.point(t, Approach::Above).unwrap())
+        };
+        let up = got.branches.iter().map(ends).any(|e| {
+            let (lo, hi) = (e[0][1].min(e[1][1]), e[0][1].max(e[1][1]));
+            lo.abs() < 1e-5 && (hi - 1.0).abs() < 1e-9
+        });
+        assert!(up, "the curve up `y` is not whole");
+        assert!(got.found_end);
     }
 
     /// The line `y = 0` from one start in its middle: it leaves the floor at both ends where no
