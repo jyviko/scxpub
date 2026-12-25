@@ -166419,3 +166419,30 @@ chamfer's plane at every size; at 25 degrees, chamfer 8, rounds 1, the blend put
 - **Tests.** `round_on_bevel` (sizes, pocket, nets, the refusal), `t_blend_replay`: the block of PF2442 moves from 998.497760026391 to 998.502484761; its three steps (900.687064798171, 884.869157400370,
   858.829779521959) are refused; `a_step_all_blended_keeps_a_patch_where_no_order_fits_and_says_so` holds PF2421's four bodies, their volumes as they were, and the post with one chamfer and with two.
 - sampled: none added. retries: none new; `crossing_in_turns` (`Owed::PinRetry`, RD64) is now reached from the second pass. slow-downs: none, 1.2 to 7.6 ms where the patch took 7.3 to 10.6 (four sizes, both modes, CI's test build, best of 15).
+## PF8960 as built, first slice (2026-12-25): solidcore's lofts, sweeps and tapers of 12-24
+
+Each body was asked of scx before anything was ported. Truths are closed forms, or integrals made apart from both kernels.
+
+- **Right already, now with a test:** #37707 (a groove, a step and a twisted square at any angle), #37376 (a corner's
+  plane met again further on), #38183 (a bar a rounding beside the turn's axis), #36792 (a turn of 359.999 degrees far
+  out), #37908 (`loft-leave-creases-circles`), and five of #39182's tapers. #38439: square ends between circles
+  leave no crease here, their one length being the mean over the section's control points; solidcore now
+  takes the distance between the curves' points, so its wall is another round one.
+- **#38139, a groove typed to a few decimals.** Its floor's direction differs a little from section to section, so
+  `loft/reverse.rs` passed the wall over, and the crossed loft was built. A wall may now lie off one direction by a
+  64th of its greatest width and still be looked at (`Net::leaning`). That only says where to look: the
+  refusal still needs the two walls beside it proved to go through each other (`pierce.rs`).
+- **#38429, a connector where a space curve crosses itself.** `loft_open_space_paired_points` took the first pass
+  through the point. Both ends of the pairing now take the pass that goes the point's way (`points.rs`, `same_pass`), among places as near as the best but for
+  rounding. solidcore takes any place within 1e-5 of the point's size, which far out pairs a corner with a place beside it.
+- **#38038, a curved rail between parallel sections.** Where the sections' middles move sideways, a station turned
+  about the loft's direction is tipped out of its plane, at worst through the next. `Railed::axis` turns such
+  a span about the planes' normal. As in solidcore, a span whose stations do not go back keeps the
+  loft's direction. solidcore decides from the stations it has built, by their Bernstein coefficients; here it is
+  decided before, and **sampled**: 32 trial stations of the span at 8 places of each of their knot spans. A finer
+  fold is not seen, and a trial station that cannot be made says nothing. The result owes `StationAxis` (72) in both
+  modes, whichever axis was taken, a space loft's too. It owes nothing where the axis cannot matter: one
+  rail through the middles, three rails or more, or sections that are each exactly their own half turn about one
+  line along the normal, a coordinate axis; those turn about the normal.
+- **Open:** #35031 is not asked. #39182's slot that closes at its mouth, and two of #38521's coils
+  (height 10, pitch 1, 1.5 turns; height 1, pitch 0.3, 1 turn), are refused. solidcore builds them.
