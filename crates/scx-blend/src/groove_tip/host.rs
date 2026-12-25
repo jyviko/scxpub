@@ -640,7 +640,7 @@ impl Slit<'_> {
 ///
 /// Along the axis the walls stand `|w . (p - at)|` apart at a point `p` of the section, `w` the
 /// difference of their normals each over its part along the axis; the bevels run round where the
-/// widest of that on the groove's side is not over `2 s`.
+/// widest of that across the rod from the groove, past the tips, is not over `2 s`.
 fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64) -> bool {
     let (z, r) = (Vec3::from(c.frame().z()), c.radius().mm());
     let from = c.frame().origin() - at;
@@ -651,8 +651,8 @@ fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64
         return false;
     }
     let mut w = a0 * (1.0 / up0) - a1 * (1.0 / up1);
-    // towards the groove's air, off both walls' material
-    if w.dot(a0 + a1) > 0.0 {
+    // away from the groove, into both walls' material
+    if w.dot(a0 + a1) < 0.0 {
         w = -w;
     }
     to_axis.dot(w) + r * w.length() > 2.0 * s
