@@ -358,6 +358,13 @@ fn quantity(name: &str) -> Option<Quantity> {
     })
 }
 
+/// Whether `name` is an entity type that is a unit (AP242's `named_unit`, `derived_unit` and their
+/// subtypes). The other types whose names end alike have one: `LENGTH_MEASURE_WITH_UNIT`,
+/// `GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT`.
+fn is_unit(name: &str) -> bool {
+    name.ends_with("_UNIT") && !name.contains("_WITH_") || name.ends_with("CURRENCY")
+}
+
 /// What derived unit `e` (`DERIVED_UNIT`, `AREA_UNIT`, `VOLUME_UNIT`) lists as its elements.
 /// `None` when it is not one.
 pub(super) fn listed(e: &Instance) -> Option<&[Param]> {
@@ -431,8 +438,9 @@ fn power_of_mm(ex: &Exchange, id: u64, dimension: i32) -> Option<f64> {
 ///
 /// # Errors
 /// [`Reason::TooLong`] past `most` bytes. [`Reason::Dangling`] when the unit, an element or an
-/// element's unit is not in the file, and [`Reason::Unread`] when an element cannot be read
-/// ([`element`]) or a derived unit says nothing: a value is not given as if it had no unit.
+/// element's unit is not in the file, and [`Reason::Unread`] when one of these is no unit
+/// ([`is_unit`]), an element cannot be read ([`element`]) or a derived unit says nothing: a value is
+/// not given as if it had no unit.
 fn unit_name(
     ex: &Exchange,
     id: u64,
@@ -442,6 +450,9 @@ fn unit_name(
     let mut stated = |id: u64| {
         let name = known.entry(id).or_insert_with(|| {
             let e = ex.get(id).ok_or(Reason::Dangling { entity: id })?;
+            if !e.records().iter().any(|r| is_unit(&r.name)) {
+                return Err(Reason::Unread { entity: id });
+            }
             stated_name(e, most).map(Arc::from)
         });
         name.clone()
@@ -473,10 +484,8 @@ fn unit_name(
     }
     if out.is_empty()
         && let Some(r) = e.records().iter().find(|r| {
-            !matches!(
-                r.name.as_str(),
-                "NAMED_UNIT" | "DERIVED_UNIT" | "RATIO_UNIT"
-            )
+            let plain = ["NAMED_UNIT", "DERIVED_UNIT", "RATIO_UNIT"];
+            is_unit(&r.name) && !plain.contains(&r.name.as_str())
         })
     {
         // A unit of a kind the file says and no more.

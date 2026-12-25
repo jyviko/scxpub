@@ -10,7 +10,8 @@
 //!   `PROPERTY_DEFINITION_REPRESENTATION` gives the value;
 //! - a `PROPERTY_DEFINITION` alone, which older files use. Nothing marks it as an attribute, so
 //!   it is one only where it is named, on a part, and says one text, and where its name is not one
-//!   that another reader looks for (a validation property's, a note's, a material's).
+//!   that another reader looks for (a validation property's, a note's, a material's) or that the
+//!   practices give to a check of the file (`attribute validation property`).
 //!
 //! The value is a text, an integer, a real, yes or no, or a measure with its unit ([`Value`]); a
 //! length and an angle are converted as the geometry is. Attributes come in groups by a
@@ -49,6 +50,16 @@ pub use value::{Measure, Quantity, Unit, Value};
 
 /// The most bytes of a property's name that is compared with the names read elsewhere.
 const MAX_KNOWN_NAME: usize = 128;
+
+/// The names of the validation properties that [`crate::validation`] and [`crate::pmi`] read.
+const VALIDATION: [&str; 2] = ["geometric validation property", "pmi validation property"];
+
+/// The names of the validation properties of the recommended practices that no reader takes. With
+/// an association such a property is an attribute like any other; alone it is none.
+const CHECKS: [&str; 2] = [
+    "attribute validation property",
+    "tessellated validation property",
+];
 
 /// How much of a file's attributes [`read`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +158,7 @@ pub enum Reason {
     /// It is the text of a PMI note (`semantic text`, or an unnamed property of a note's
     /// aspect).
     Note,
-    /// It is a validation property.
+    /// It is a validation property that [`crate::validation`] or [`crate::pmi`] reads.
     Validation,
     /// It is a material, which [`crate::material::read`] gives.
     Material,
@@ -240,8 +251,10 @@ pub(crate) fn taken(ex: &Exchange) -> BTreeSet<u64> {
     for (_, e) in all.iter() {
         if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
             let general = reference(p, 2);
-            out.extend(general);
-            out.extend(reference(p, 3).and_then(|property| links.group(property, general)));
+            let group = reference(p, 3).and_then(|property| links.group(property, general));
+            // Either may name any entity: only a general property is this reader's.
+            let is = |id: &u64| ex.get(*id).is_some_and(|e| e.has("GENERAL_PROPERTY"));
+            out.extend(general.into_iter().chain(group).filter(is));
         }
     }
     out
@@ -311,23 +324,6 @@ fn property(e: &Instance) -> Option<&[Param]> {
 pub(crate) fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Param]> {
     let mut filled = records.into_iter().filter_map(|name| e.record(name));
     filled.find(|p| !p.is_empty())
-}
-
-/// Where else a property named `name` ([`Reader::trimmed`]) is read, if it is and whatever it is
-/// on: a material is not ([`Reader::is_material`]).
-fn elsewhere(name: &str) -> Option<Reason> {
-    // A longer name is none of these: many attributes may share one long name.
-    if name.len() > MAX_KNOWN_NAME {
-        return None;
-    }
-    let name = name.to_ascii_lowercase();
-    if name == "semantic text" {
-        Some(Reason::Note)
-    } else if name.ends_with("validation property") {
-        Some(Reason::Validation)
-    } else {
-        None
-    }
 }
 
 /// An attribute on its way to its values.
@@ -407,10 +403,7 @@ impl<'a> Reader<'a> {
             Some(of) => self.targets.on(of),
             None => Err(Reason::NotOnAPart { entity: property }),
         };
-        let place = names
-            .into_iter()
-            .flatten()
-            .find_map(|(_, _, trimmed)| elsewhere(trimmed));
+        let place = self.elsewhere(property);
         let material = self.is_material(property);
         let unnamed_note = name.1.is_empty() && of.is_some_and(|of| self.targets.is_note(of));
         let heads = &self.links.heads;
@@ -465,7 +458,8 @@ impl<'a> Reader<'a> {
         let Some(Ok(on @ On::Part(part))) = reference(p, 2).map(|of| self.targets.on(of)) else {
             return;
         };
-        if elsewhere(trimmed).is_some() || self.is_material(id) {
+        let check = CHECKS.iter().any(|n| trimmed.eq_ignore_ascii_case(n));
+        if check || self.elsewhere(id).is_some() || self.is_material(id) {
             return;
         }
         // The part number a writer gives a second time, to say it was given
@@ -482,14 +476,33 @@ impl<'a> Reader<'a> {
         self.take(&found, &on);
     }
 
+    /// The name in the `PROPERTY_DEFINITION` record of property `#property`, without the spaces
+    /// around it: what the other readers know a property by. A general property's name is the
+    /// user's.
+    fn own_name(&mut self, property: u64) -> Option<&'a str> {
+        let p = self.ex.get(property)?.record("PROPERTY_DEFINITION")?;
+        Some(self.trimmed(property, text(p, 0)))
+    }
+
+    /// Which other reader takes property `#property`, if one does and whatever it is on: a material
+    /// is not asked for here ([`Self::is_material`]).
+    fn elsewhere(&mut self, property: u64) -> Option<Reason> {
+        let name = self.own_name(property)?;
+        if name.eq_ignore_ascii_case("semantic text") {
+            return Some(Reason::Note);
+        }
+        // Those readers go by a property's own representations.
+        (VALIDATION.iter().any(|n| name.eq_ignore_ascii_case(n))
+            && self.links.values.contains_key(&property))
+        .then_some(Reason::Validation)
+    }
+
     /// Whether [`crate::material::read`] gives every value of property `#property`. One of which it
     /// gives less is an attribute: what is left of it would be lost there.
     fn is_material(&mut self, property: u64) -> bool {
         let ex = self.ex;
-        let named = ex
-            .get(property)
-            .and_then(|e| e.record("PROPERTY_DEFINITION"))
-            .map(|p| self.trimmed(property, text(p, 0)))
+        let named = self
+            .own_name(property)
             .is_some_and(|name| name.eq_ignore_ascii_case(material::NAME));
         named
             && self

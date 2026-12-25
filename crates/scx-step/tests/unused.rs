@@ -1127,6 +1127,23 @@ fn a_general_property_no_attribute_has_is_reported() {
     assert_eq!((&*a.name, a.group.as_deref()), ("colour", Some("finish")));
 }
 
+/// An association or a group that names another entity for its general property does not make that
+/// one the attribute reader's: it is reported as ever.
+#[test]
+fn an_entity_named_for_a_general_property_is_reported() {
+    let records = "#30=DOCUMENT_TYPE('');
+#31=DOCUMENT_FILE('a.pdf','','',#30,'',$);
+#32=DOCUMENT_FILE('b.pdf','','',#30,'',$);
+#33=PROPERTY_DEFINITION('colour','',#7);
+#34=GENERAL_PROPERTY_ASSOCIATION('','',#31,#33);
+#35=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#32,#33);
+#36=GENERAL_PROPERTY('','supplier',$);";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("attributes", 1, 36), ("documents", 2, 31)]
+    );
+}
+
 /// A body no product's representation lists is not read, and the import says so.
 #[test]
 fn a_body_of_no_product_is_reported() {

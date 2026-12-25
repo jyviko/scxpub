@@ -608,6 +608,86 @@ fn what_is_read_elsewhere_is_not_an_attribute() {
     assert_eq!((a.entity, &a.on), (145, &On::Occurrence(41)));
 }
 
+/// The other readers know a property by its own whole name. One that only ends like theirs is an
+/// attribute, with an association or alone, and so is one whose general property has the name of
+/// theirs. A property of their name is theirs whatever its general property is called, but not
+/// where it has no value of its own, which they do not look for in the general one.
+#[test]
+fn only_a_name_another_reader_takes_is_left_to_it() {
+    let own = |name: &str| format!("PROPERTY_DEFINITION('{name}'");
+    let renamed = |at, general: &str, name: &str| {
+        attribute(at, general, PART, &text("blue")).replace(&own(general), &own(name))
+    };
+    let entities = attribute(100, "supplier validation property", PART, &text("blue"))
+        + &renamed(110, "geometric validation property", "colour")
+        + &renamed(120, "semantic text", "colour")
+        + &alone(130, "supplier validation property", PART, "blue")
+        + &attribute(140, "attribute validation property", PART, &text("blue"))
+        + &renamed(150, "colour", " PMI Validation Property ")
+        + &renamed(160, "colour", "geometric validation property")
+            .replace("REPRESENTATION(#161,", "REPRESENTATION(#160,");
+    let read = all(&file(MM, &entities));
+    let found: Vec<(u64, &str)> = read
+        .attributes
+        .iter()
+        .inspect(|a| assert_eq!(a.value, is("blue")))
+        .map(|a| (a.entity, &*a.name))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (105, "supplier validation property"),
+            (115, "geometric validation property"),
+            (125, "semantic text"),
+            (130, "supplier validation property"),
+            (145, "attribute validation property"),
+            (165, "colour"),
+        ]
+    );
+    assert_eq!(reasons(&read.left_out), [(155, Reason::Validation)]);
+}
+
+/// A value whose unit is an entity of another kind is listed with that entity, not returned under
+/// its kind's name: named itself, by an element of a derived unit, or a measure for its unit. A unit
+/// that says no more than its kind keeps that for a name, and one with an undefined prefix its own.
+#[test]
+fn an_entity_that_is_no_unit_is_none() {
+    let shared = "#40=CARTESIAN_POINT('',(0.,0.,0.));\n#41=DERIVED_UNIT_ELEMENT(#40,1.);\n\
+         #42=DERIVED_UNIT((#41));\n#43=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
+         #44=DERIVED_UNIT_ELEMENT(#43,1.);\n#45=DERIVED_UNIT((#44,#41));\n\
+         #46=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#43);\n\
+         #47=(LENGTH_UNIT()NAMED_UNIT(#49));\n#48=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.KILOO.,.METRE.));\n\
+         #49=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
+    for (unit, expected) in [
+        (40, Err(40)),
+        (42, Err(40)),
+        (45, Err(40)),
+        (46, Err(46)),
+        (47, Ok("length unit")),
+        (48, Ok("kiloometre")),
+    ] {
+        let item = format!("MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(2.),#{unit})");
+        let read = all(&file(
+            MM,
+            &(shared.to_owned() + &attribute(100, "a", PART, &item)),
+        ));
+        match expected {
+            Err(entity) => {
+                assert_eq!(read.attributes, [], "#{unit}");
+                assert_eq!(reasons(&read.left_out), [(105, Reason::Unread { entity })]);
+            }
+            Ok(name) => {
+                assert_eq!(read.left_out, [], "#{unit}");
+                let unit = Unit::Named(name.into());
+                assert_eq!(
+                    read.attributes[0].value,
+                    measure(Quantity::Length, 2.0, unit)
+                );
+            }
+        }
+    }
+}
+
 /// Each thing that cannot be read is listed with its reason and keeps what is known of it: its
 /// name and what it is on. The attribute after them is read.
 #[test]
