@@ -38,6 +38,17 @@ const HALVED: u32 = 4;
 /// box, a billionth of it is enough. Each place kept is proved.
 const HALVINGS: u32 = 30;
 
+/// How much of the way to a cone's apex a stopped side leaves, at least: a share of the distance
+/// from the face's own side to where it stops, and so the row it ends in has this share of the length
+/// of the face's own side, whatever the part's size. Stopped at the apex to rounding, that row is
+/// neither a pole nor a side with a length (the health check's `NearlySingular`).
+const SHORT_OF_APEX: f64 = 1e-3;
+
+/// The least length of that row, in the accuracy the net is known to ([`About::within`]): beside a
+/// small apex more than [`SHORT_OF_APEX`] is left, and a face whose own side is no longer than this
+/// is not continued toward it.
+const LEAST_ROW: f64 = 4.0;
+
 /// [`extend_by_margin`] of `s` over the face box `fb`, where [`crate::recognize`] proves `s` the
 /// surface `known` there to `within`, stopped short of coming round onto itself: past each side the
 /// continuation turns round `known`'s axis by at most half of the turn the face leaves open.
@@ -50,7 +61,8 @@ const HALVINGS: u32 = 30;
 ///
 /// The turn is proved over the whole box (the module docs). Growth that is not proved is not made:
 /// a side is drawn in to where it is, and a face whose own turn is not proved is not continued. So
-/// a cone's net is not continued past its apex, but by `within` at most.
+/// a cone's net is not continued to its apex, but stops short of it by a thousandth of the way there
+/// ([`SHORT_OF_APEX`]), or more on a small face ([`LEAST_ROW`]).
 ///
 /// The pin stops at a quarter of the open turn (`analytic_extended_sides`). Half is what a net
 /// with a period is given ([`super::grown_by_sides`]): the two sides then meet and no part of the
@@ -224,7 +236,24 @@ impl About<'_> {
                         lost = t;
                     }
                 }
-                *end = kept;
+                // the length of the net's row across at `t`, by two chords
+                let row = |t: f64| {
+                    let at = |c: f64| match axis {
+                        ParamAxis::U => self.surface.point(Point2::new(t, c)),
+                        ParamAxis::V => self.surface.point(Point2::new(c, t)),
+                    };
+                    let mid = at(across.mid());
+                    at(across.min()).distance(mid) + mid.distance(at(across.max()))
+                };
+                let own = row(side);
+                let left = SHORT_OF_APEX.max(LEAST_ROW * self.within / own);
+                *end = if row(kept) > left * own {
+                    kept
+                } else if left < 1.0 {
+                    kept + left * (side - kept)
+                } else {
+                    side
+                };
             }
             if *end != side {
                 had = had.union(strip(*end)?);
@@ -528,8 +557,11 @@ mod tests {
 
     /// A cone's net, 286 degrees round, from `from` to 6 from its apex, continued half as far again
     /// past each side, past the apex to 3 beyond it and out to 9. The part past the apex is the other
-    /// way from the axis: no angle is proved over both, so that side stops at the apex, and the rest
-    /// goes a turn round and out to 9. Where the face starts at the apex, a row there is one point.
+    /// way from the axis: no angle is proved over both, so that side stops short of the apex, and the
+    /// rest goes a turn round and out to 9. It stops a thousandth of its way there short, or where
+    /// the row it ends in is still 4 of the net's accuracy long: a row shorter than that, and no
+    /// point, is a side the health check names (`NearlySingular`). Where the face starts at the
+    /// apex, a row there is one point.
     #[test]
     fn a_cone_s_net_stops_at_its_apex() {
         let axis = Frame::new(
@@ -540,7 +572,7 @@ mod tests {
         .unwrap();
         let cone = Cone::new(axis, Length::from_mm(0.0), TAU / 8.0, Sense::Forward).unwrap();
         let turn = Surface::Cone(cone).domain().u.period().unwrap();
-        for from in [1.0, 0.01, 0.0] {
+        for from in [1.0, 0.01, 1e-4, 0.0] {
             let fb = Extent2d::from_bounds(0.0, from, turn * 286.0 / 360.0, 6.0).unwrap();
             let s = Surface::Nurbs(Arc::new(cone.to_nurbs(&fb).unwrap()));
             let out = 0.5 * fb.x_interval().length();
@@ -561,8 +593,13 @@ mod tests {
             assert_eq!(short.y_max(), 9.0, "{from}");
             for u in [short.x_min(), 1.0, short.x_max()] {
                 let up = axis.to_local(grown.point(Point2::new(u, short.y_min()))).z;
-                assert!(up.abs() < 1e-5, "{from}: {up}");
+                // a thousandth of the way, and what the least row and the proof near the axis add
+                assert!(up.abs() <= 1.1e-3 * from + 1e-5, "{from}: {up}");
             }
+            let end = |u: f64| grown.point(Point2::new(u, short.y_min()));
+            let [a, m, b] = [short.x_min(), short.x_interval().mid(), short.x_max()].map(end);
+            let row = a.distance(m) + m.distance(b);
+            assert!(from == 0.0 || row > 3e-6, "{from}: a side {row} long");
             let whole = about.turn(short, fb.mid(), 0.0).unwrap();
             let (lo, hi) = whole.range();
             // the net's distance off the cone, 1e-6, at 6 from the apex and more
