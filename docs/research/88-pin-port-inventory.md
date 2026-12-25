@@ -161567,10 +161567,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **The plain rod.** A wall's plane runs on through whatever else the part has: the rod's end, a hole, a step. The
   bevels are therefore made on the rod alone (`plain_rod`), long enough for both whole rims, and what they take is taken off
   the part. Where other material stands on the rod over a bevel that cut would go in under it, and is refused, `RunsUnder`.
-- **Other solids.** What is taken off the part is the grooved rod less the bevelled one, so the groove's opening is no
-  part of the tool and a solid standing in it stays. One the bevels do reach, in a hole they cross, is refused,
-  `OtherSolid`, asked of the result (`others_stand`). The same question refuses a solid in a turned torus slit's opening,
-  which the walls' own cuts take out of the whole body: swallowed silently before.
+- **Other solids.** The construction runs on the picked solid by itself (`isolated`, on the torus too), and only what
+  its bevels take is taken off the part, so the rest of the body goes through untouched: a bar over the slit, a ball
+  in its opening, in a void, or in a hole a bevel crosses. On the torus each wall's slab cut the whole body before and
+  took such a solid, or its middle, silently. A picked solid that does not come apart from the others (`Brep::part`) is
+  refused, `OtherSolid`.
 - **Its seam** lies across from the groove. Along the part's own seam each bevel came out in two faces, one order of
   two leans was refused in the union, and Prove refused s 1.2.
 - **Slits the bisector does not mirror** (turned, or of two leans) stay with the blend while the bevels stop at each

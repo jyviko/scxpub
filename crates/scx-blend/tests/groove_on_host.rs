@@ -1464,37 +1464,109 @@ fn a_solid_in_the_grooves_opening_stays() {
     assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
-/// Another solid the bevels would cut is refused by name, never swallowed: in a turned torus slit's
-/// opening, which each wall's own cut takes out of the whole body, and in a hole that crosses a
-/// rod's bevel (row `PF7999`).
+/// The rest of a body goes through the chamfer of a slit's rims untouched (row `PF7999`): a bar clear
+/// of a turned torus slit that both walls' slabs cross (it lost its middle), a ball in that slit's
+/// opening, one in a void of the torus, one in a hole a rod's bevel crosses; and a void of the torus
+/// alone and beside the bar. Each against the same chamfer without it: the volume, the solids, the
+/// voids, and a point of it still in it.
 #[test]
-fn a_solid_in_the_bevels_way_is_refused() {
+fn the_rest_of_the_body_is_not_cut_with_the_slit() {
     let ball = |at: [f64; 3], r: f64| {
         with_cx(|cx| {
             let f = frame(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
             scx_make::sphere(&f, mm(r), cx).unwrap().body
         })
     };
+    let (sn, cs) = fmath::sin_cos(15.0_f64.to_radians());
+    let bar = with_cx(|cx| {
+        let o = [-0.55 * cs + 0.02 * sn, -0.55 * sn - 0.02 * cs, 10.05];
+        let f = frame(o, [0.0, 0.0, 1.0], [cs, sn, 0.0]);
+        scx_make::block(&f, [mm(1.1), mm(0.04), mm(0.04)], cx)
+            .unwrap()
+            .body
+    });
+    assert!((vol(&bar) - 0.001_76).abs() < 1e-12);
+    let voids = |b: &Brep| {
+        let inner = |r: &scx_brep::Region<'_>| !r.is_solid() && !r.is_outside();
+        b.regions().filter(inner).count()
+    };
+    let mut off = Vec::new();
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let torus = leaning(0.0, true, 6.15, [5.0; 2], 15.0, proofs);
-        let in_slit = ball([0.0, 0.0, 8.5], 0.05);
+        let straight = leaning(0.0, true, 6.15, [5.0; 2], 0.0, proofs);
+        let hollow = boolean_under(
+            &torus,
+            &ball([4.0, 0.0, 2.0], 0.5),
+            BooleanOp::Subtract,
+            proofs,
+        );
         // the rim's top is at (2, 0, 10); over x 2.15 the bevel runs at z 9.94
-        let rod = leaning(0.0, false, 8.0, [45.0; 2], 0.0, proofs);
         let hole = with_cx(|cx| {
             let f = frame([2.15, 0.0, 9.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
             scx_make::cylinder(&f, mm(0.08), mm(2.0), cx).unwrap().body
         });
-        let holed = boolean_under(&rod, &hole, BooleanOp::Subtract, proofs);
-        let in_hole = ball([2.15, 0.0, 9.97], 0.02);
-        for (what, host, other, s) in [
-            ("torus", torus, in_slit, 0.6),
-            ("hole", holed, in_hole, 0.3),
+        let holed = boolean_under(
+            &leaning(0.0, false, 8.0, [45.0; 2], 0.0, proofs),
+            &hole,
+            BooleanOp::Subtract,
+            proofs,
+        );
+        for (what, picked, other, at, s) in [
+            ("a bar over it", &torus, &bar, [0.0, 0.0, 10.07], 0.6),
+            ("a bar, past s*", &torus, &bar, [0.0, 0.0, 10.07], 1.5),
+            ("a bar, untilted", &straight, &bar, [0.0, 0.0, 10.07], 0.6),
+            ("a bar and a void", &hollow, &bar, [0.0, 0.0, 10.07], 0.6),
+            (
+                "in the opening",
+                &torus,
+                &ball([0.0, 0.0, 8.5], 0.05),
+                [0.0, 0.0, 8.5],
+                0.6,
+            ),
+            (
+                "in a void",
+                &hollow,
+                &ball([4.0, 0.0, 2.0], 0.2),
+                [4.0, 0.0, 2.0],
+                0.6,
+            ),
+            (
+                "in a hole",
+                &holed,
+                &ball([2.15, 0.0, 9.97], 0.02),
+                [2.15, 0.0, 9.97],
+                0.3,
+            ),
         ] {
-            let body = boolean_under(&host, &other, BooleanOp::Union, proofs);
+            let what = format!("{what} {proofs:?}");
+            let body = boolean_under(picked, other, BooleanOp::Union, proofs);
             assert_eq!(body.lumps().count(), 2, "{what}");
-            let got = chamfer_under(&body, &rims(&body), s, proofs).map(|(b, _)| vol(&b));
-            let named = |e: &InsertError| e.to_string().contains("another solid of the body");
-            assert!(got.as_ref().is_err_and(named), "{what} {proofs:?}: {got:?}");
+            let without = chamfer_under(picked, &rims(picked), s, proofs);
+            let with = chamfer_under(&body, &rims(&body), s, proofs);
+            let ((without, _), (with, _)) = match (without, with) {
+                (Ok(a), Ok(b)) => (a, b),
+                (a, b) => {
+                    let said = [a, b].map(|r| r.err().map(|e| e.to_string()));
+                    off.push(format!("{what}: {said:?}"));
+                    continue;
+                }
+            };
+            let extra = vol(&with) - vol(&without) - vol(other);
+            let at = Point3::new(at[0], at[1], at[2]);
+            let inside =
+                scx_bodyq::classify_point(&with, at, &mut Budget::unlimited(), &Stop::new());
+            let held =
+                matches!(inside, Ok(scx_bodyq::PointClass::In(r)) if with.lumps().any(|l| l == r));
+            let (n, v) = (
+                with.lumps().count(),
+                [voids(&with), voids(&without), voids(picked)],
+            );
+            if extra.abs() > 1e-7 || n != 2 || !held || v != [v[2]; 3] {
+                off.push(format!(
+                    "{what}: {extra} over, {n} solids, voids {v:?}, {inside:?}"
+                ));
+            }
         }
     }
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }
