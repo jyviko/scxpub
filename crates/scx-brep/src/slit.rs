@@ -183,6 +183,12 @@ fn split_out(
 /// outer loop from a hole. There all three must close in uv, clear of the poles
 /// ([`closes_in_uv`]): the loop closing puts its runs and the slit in one unrolled copy of the
 /// surface, a plane, and the plane's reading holds.
+///
+/// Where one run alone closes, clockwise, it is a hole and the other run stays the loop, whatever
+/// that one passes: the closed run bounds a disc of the unrolled surface on its right, clear of
+/// the poles, and the face lies on its left, so outside the disc, as do the slit, which runs in
+/// the face, and the other run at the slit's far end. A closed run counter-clockwise beside one
+/// that does not close says nothing.
 fn kept_by_area(
     rec: &FaceRecord,
     whole: &[EdgeUse],
@@ -192,12 +198,15 @@ fn kept_by_area(
 ) -> Option<bool> {
     let dom = rec.surface.domain();
     let wraps = [period(dom.u), period(dom.v)];
-    if wraps.iter().any(Option::is_some)
-        && ![whole, inner, outer]
-            .iter()
-            .all(|run| closes_in_uv(&rec.surface, run, wraps, held))
-    {
-        return None;
+    if wraps.iter().any(Option::is_some) {
+        let closes = |run| closes_in_uv(&rec.surface, run, wraps, held);
+        let hole = |run| loop_signs(rec, &[run]) == [Some(Ordering::Less)];
+        match (closes(inner), closes(outer)) {
+            (true, true) if closes(whole) => {}
+            (true, false) => return hole(inner).then_some(false),
+            (false, true) => return hole(outer).then_some(true),
+            _ => return None,
+        }
     }
     let signs = loop_signs(rec, &[whole, inner, outer]);
     match signs.as_slice() {
@@ -642,16 +651,21 @@ mod tests {
     }
 
     /// A sphere's cap cut from its rim to a hole, written up the seam, through the pole and
-    /// down the seam a period on: the cut stays, whether the pole's use is there (its point
-    /// closes no run) or the loop jumps the period at it.
+    /// down the seam a period on, whether the pole's use is there (its point closes no run) or the
+    /// loop jumps the period at it: the run round the hole closes clear of the pole, clockwise, and
+    /// becomes the hole (PF8449). Written the other way round it is no hole, and the cut stays.
     #[test]
-    fn a_cut_in_a_cap_round_a_pole_is_left() {
+    fn a_cut_in_a_cap_round_a_pole_parts_the_hole_that_closes() {
         let r = Length::from_mm(2.0);
         let ball = scx_surface::Sphere::new(Frame::WORLD, r, Sense::Forward).unwrap();
         // a sphere's `u` runs 0 to 1 round it, its `v` 0 to 1 from pole to pole
         let (t, top) = (1.0, 1.0);
-        let hole = [(0.4, 0.7), (0.3, 0.7), (0.3, 0.8), (0.4, 0.8)];
-        for pole in [true, false] {
+        let clockwise = [(0.4, 0.7), (0.3, 0.7), (0.3, 0.8), (0.4, 0.8)];
+        let counter = [(0.4, 0.7), (0.4, 0.8), (0.3, 0.8), (0.3, 0.7)];
+        for (pole, hole) in [true, false]
+            .map(|p| [(p, clockwise), (p, counter)])
+            .concat()
+        {
             let mut uses = vec![seg(1, (0.0, 0.5), (0.4, 0.5), true)];
             uses.push(seg(9, (0.4, 0.5), (0.4, 0.7), true));
             uses.extend((0..4).map(|i| seg(11 + i as u32, hole[i], hole[(i + 1) % 4], true)));
@@ -666,7 +680,10 @@ mod tests {
             let s = ShellId::from_raw(0);
             let loops = vec![LoopRecord::new(uses)];
             let f = FaceRecord::new(Surface::Sphere(ball), [s, s], loops);
-            assert!(taken(&f, &slits(&[9])).is_none(), "pole {pole}");
+            let got = taken(&f, &slits(&[9]));
+            let edges = got.map(|l| ids(&l).into_iter().map(|l| l.len()).collect::<Vec<_>>());
+            let parted = (hole == clockwise).then(|| vec![4 + usize::from(pole), 4]);
+            assert_eq!(edges, parted, "pole {pole}");
         }
     }
 
