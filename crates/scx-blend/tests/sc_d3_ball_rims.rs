@@ -501,7 +501,8 @@ impl Hole {
 /// whatever is a net: the plate's planes with the wall kept, the wall alone, or both. A ball leaning in
 /// an upright plate stays a sphere in the twin of the whole part. The
 /// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
-/// plane, and the blend is refused.
+/// plane: the chamfers roll on the nets, their sheets trimmed at the side, within 1e-6 of the
+/// volume they take off, and so does one round (row `PF8635`); the other rounds are refused.
 #[test]
 fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
     let cases = [
@@ -570,7 +571,8 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                         cx,
                     );
                     let done = done.map(|b| b.done.body);
-                    if !promoted {
+                    let one_round = (hole, gap, *nets) == (Hole::Bore, 5.5, "planes");
+                    if !promoted && round && !one_round {
                         let e = refused(done);
                         assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
                         continue;
@@ -578,7 +580,9 @@ fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
                     let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     sound(&case, &after);
                     let taken = vol(b) - vol(&after);
-                    assert!((taken - want).abs() < 1e-7, "{case}: {taken} for {want}");
+                    // a chamfer or a round on a net is a sampled ring (row PF8635)
+                    let within = if promoted { 1e-7 } else { 1e-6 * want };
+                    assert!((taken - want).abs() < within, "{case}: {taken} for {want}");
                 }
             }
         }
