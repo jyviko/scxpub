@@ -163134,3 +163134,33 @@ A Boolean returned a body that touches itself at one vertex without a word: two 
 - The pin says nothing of such a body and calls it valid.
 - sampled: none. retries: none. pin-shape: none.
 - **Cost** (release, instructions, one block less one that cuts its corner): the pass is one walk without a sort, 0.2 to 0.4 % of this cut, no figure for other Booleans: 5 k of 3.1 M on a plate with 1 hole, 32 k of 8.0 M with 25, 0.25 M of 69 M with 225. A result with a touch walks its operands too.
+
+
+
+## PF8307 as built (12-24, PR #403 by @jyviko): a torus with a narrow hole is meshed by its tube and its own rings, in a proved mesh
+
+- Proved meshes only: a display (Sample, Defer) keeps the lesser of the tube's radius and the hole's, its spacing, edges and chart, as before. The author's display half waits in PF8585:
+  it draws far more rings and foots right, but some that were clean came out folded, facing away or refused.
+- A ring torus whose hole is narrower than its tube was meshed everywhere as finely as its inner equator asks. Now a triangle's sag is the tube's bound (radius `r`, over its smallest
+  enclosing circle) plus `2 d sin^2(span / 4)`, `d` its widest ring, as a horn torus's already was. The lattice's rows, edges along parallels and cut boundary sides use the same two
+  parts, and a triangle faces the surface at each corner.
+- The bound, checked apart from the PR's test: 420,000 random triangles on 7 holes (0 to 0.99 of the tube), at the origin and 300 and 100,000 mm off, many across the inner equator and
+  the seam: none past it, the tightest at 1.0000 of it. That is the triangle through the surface's own points. At an edge the mesh's corners are off them by the edge's gap, so the
+  circle is taken round the surface's points and the farthest gap added once (PF4016 took it round the mesh's: radii 1.2 and 1, two corners 8e-6 inside, stated 0.133980331 where the
+  side's middle is 0.133981524 off). It holds for every torus and sphere, in the display modes too, where the closed form's gap was not added at all; a corner with no surface point
+  states nothing.
+- Ours, `FaceRecord`: `meet` and `mend` mesh a face again, but what the plan says of it (`over_chord`, `folds_held` and the rest) stayed that of its first mesh. The last mesh's record now
+  replaces it: a fold still held is named, one that went is not (`a_face_meshed_again_is_named_as_it_stands`).
+- A boundary side far round a narrow hole can hold the chord and cross the hole: its triangle faces away at an end however many points go in, until a centroid repeats (`Folded`). Such
+  a side, the triangle's longest, is cut (`side_faces_away`). A ring of hole 0.2 less a rod of 0.8 at chords 0.25 and 0.4 is meshed again as on main.
+- Tube 1.3, chord 0.05, hole 0.023: whole ring proved 482,588 triangles before and 1,060 after, a quarter foot round 13,390 and 54.
+- 3,000 random rings and pin foots, whole or cut by a block, rod or ball, holes 0.012 to 2.5 of the tube, main and branch at the same chords, proved: of the 2,302 plain bodies with a
+  hole narrower than the tube none is refused (main 3), none past the chord, open or folded, 2.7 million triangles for 120.7 million; the 456 with a hole as wide as the tube keep
+  their triangle counts; 14 spline twins are refused as on main.
+- Ours on top, `face::meet`: a chord across an edge's corner that is a side of both faces' triangles was split once. A face meshed again for one chord could lie on another, and one
+  meshed again for a fold forgot the chords split and could make new ones; both ended as `Doubled`. The coarser torus met this where main did not. The chords are now split until none
+  is shared, at most `CUT_ROUNDS` times, all asks kept (a display once, its folds alone, as before), and again after the folds. It runs only where a chord is shared or a fold is left.
+- Left: holes under 0.0015 of the tube can end as `Refinement` (30 of 1,114; main gave no mesh of any of them in 60 s and 8 GB).
+- A grid of 3,600 proved meshes (a ring of tube 1, hole 0.2 to 1.5, and a rod across it, chords 0.1 to 0.4): none main makes is lost, 13 it refuses as `Doubled` are made, 4 are
+  refused on both (`Duplicate`); 864,364 triangles for 3,387,764.
+- sampled: no new site. Tests: `tight_ring_mesh`, `tight_ring_slant_cut`, `the_sag_bounded_apart_holds_a_torus_with_a_narrow_hole` (the author's), `ring_and_rod_coarse` (ours).
