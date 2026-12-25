@@ -550,14 +550,15 @@ fn overlap_on(
 /// bands of two asked edges overlap, or meet within the edges' accuracy, on a face they share and one of the faces read there is a
 /// NURBS face proved a plane, every such face round the asked edges. Everything that reads
 /// overlapping bands ([`find`], [`each_alone`], the insert's tie of crossing bands) reads
-/// planes, so a body on nets answers as the body does. Empty where no bands overlap so: the
-/// nets then stay.
+/// planes, so a body on nets answers as the body does. So too where a boss, a hole or a pocket on
+/// one of an asked edge's two faces comes into its band ([`feature_in_band`], row `PF8697`): what
+/// keeps it ([`crate::keep_features`]) reads planes. Empty where neither holds: the nets then stay.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 // perf: the lines of the asked edges beside a net; its recognition only where two of them on
-// one face are parallel
+// one face are parallel, or where a face beside a net has an inner loop, whose edges' boxes are read
 pub(crate) fn nets(
     body: &Brep,
     asks: &[BlendAsk],
@@ -580,6 +581,23 @@ pub(crate) fn nets(
         })
         .collect();
     let mut flats = crate::flat::Flats::default();
+    let all = || asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    for &(e, on, ..) in &picks {
+        if !on.iter().any(|&f| net(f))
+            || !on.iter().any(|&f| inner_loops(body, asks, f).count() > 0)
+        {
+            continue;
+        }
+        let [Some(a), Some(b)] = [
+            flats.outward(body, on[0], budget, cx)?,
+            flats.outward(body, on[1], budget, cx)?,
+        ] else {
+            continue;
+        };
+        if feature_in_band(body, asks, e, (on, [a, b]), tol) == Some(true) {
+            return flats.round_edges(body, &all(), budget, cx);
+        }
+    }
     for (k, &(e, on_e, t, long)) in picks.iter().enumerate() {
         for &(g, on_g, u, other) in picks.iter().skip(k + 1) {
             if !on_e.iter().chain(&on_g).any(|&f| net(f))
@@ -607,12 +625,59 @@ pub(crate) fn nets(
                 .map(|x| 2.0 * crate::chain::accuracy(body, x))
                 .fold(0.0, f64::max);
             if overlap_on(body, asks, [e, g], [n, n_e, n_g], tol, more) == Some(true) {
-                let all = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-                return flats.round_edges(body, &all, budget, cx);
+                return flats.round_edges(body, &all(), budget, cx);
             }
         }
     }
     Ok(Vec::new())
+}
+
+/// The boxes of the loops of `f` with no asked edge, where it has others: a boss's foot or the
+/// mouth of a hole or pocket.
+fn inner_loops<'a>(
+    body: &'a Brep,
+    asks: &'a [BlendAsk],
+    f: FaceId,
+) -> impl Iterator<Item = Extent3d> + 'a {
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    body.face(f)
+        .into_iter()
+        .filter(|f| f.loops().count() > 1)
+        .flat_map(scx_brep::Face::loops)
+        .filter(move |l| l.uses().all(|u| !asked(u.edge().id())))
+        .filter_map(|l| {
+            l.uses()
+                .filter_map(|u| u.edge().bounding_box())
+                .reduce(Extent3d::union)
+        })
+}
+
+/// Whether the band of the asked line edge `e` may reach a loop inside one of its two faces `on`,
+/// planes facing out along the normals given: the loop's box comes within the band's width
+/// ([`overlap_on`]'s) of the edge's line. A box too large only puts nets on their planes that
+/// could have stayed.
+fn feature_in_band(
+    body: &Brep,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    (on, [a, b]): ([FaceId; 2], [Vec3; 2]),
+    tol: f64,
+) -> Option<bool> {
+    let (at, t, _) = line(body, e, tol)?;
+    let width = tol
+        + match pick_of(asks, e)? {
+            Pick::Round(r) => r * half_turn_tan(a, b),
+            Pick::Chamfer(d) => d,
+        };
+    Some([(on[0], a), (on[1], b)].into_iter().any(|(f, n)| {
+        let across = n.cross(t);
+        inner_loops(body, asks, f).any(|over| {
+            let off = over.corners().map(|p| (p - at).dot(across));
+            let least = off.iter().copied().fold(f64::INFINITY, f64::min);
+            let most = off.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            least < width && most > -width
+        })
+    }))
 }
 
 /// The flats in a row on each of which the bands of two asked edges overlap, each flat beside
