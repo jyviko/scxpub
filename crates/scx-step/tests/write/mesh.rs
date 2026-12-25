@@ -379,7 +379,7 @@ fn a_mesh_read_from_a_file_is_written_as_it_was() {
 }
 
 #[test]
-fn a_normal_of_no_length_is_written_as_the_first_of_its_face() {
+fn a_normal_of_no_length_is_written_as_that_of_its_triangle() {
     let mut mesh = plain_box();
     mesh.faces[0].normals = vec![
         [Vec3::ZERO, Vec3::new(0.0, 0.0, -2.0), Vec3::ZERO],
@@ -392,10 +392,217 @@ fn a_normal_of_no_length_is_written_as_the_first_of_its_face() {
     assert_eq!(m.faces[0].given, GivenNormals::One);
     assert!(drawn(m)[..2].iter().all(|t| t.1 == [down; 3]));
     assert_eq!(m.faces[1].given, GivenNormals::None);
+
+    // A face of two sides of the box: the triangles of the second are square to the first's.
+    let mut bent = plain_box();
+    let side = bent.faces.remove(2);
+    bent.faces[0].triangles.extend(side.triangles);
+    bent.faces[0].normals = vec![[Vec3::ZERO; 3]; 4];
+    bent.faces[0].normals[0] = [Vec3::new(0.0, 0.0, -1.0); 3];
+    let (_, _, imp) = with(&[], vec![bent]);
+    let read = drawn(tessellation(&imp.meshes[0]));
+    let normals: Vec<_> = read[..4].iter().map(|t| t.1).collect();
+    let front = [0.0, -1.0, 0.0];
+    assert_eq!(normals, [[down; 3], [down; 3], [front; 3], [front; 3]]);
+}
+
+/// `mesh` with every triangle turned over.
+fn turned_over(mut mesh: Mesh) -> Mesh {
+    for t in mesh.faces.iter_mut().flat_map(|f| &mut f.triangles) {
+        t.swap(1, 2);
+    }
+    mesh
+}
+
+/// The two meshes as one, the points of the second `scale` times as far out and moved by `by`.
+fn joined(mut a: Mesh, b: Mesh, scale: f64, by: V) -> Mesh {
+    let first = a.positions.len() as u32;
+    let moved = |p: Point3| {
+        let [x, y, z] = p.to_array().map(|c| c * scale);
+        Point3::new(x + by[0], y + by[1], z + by[2])
+    };
+    a.positions.extend(b.positions.into_iter().map(moved));
+    for mut f in b.faces {
+        for i in f.triangles.iter_mut().flatten() {
+            *i += first;
+        }
+        a.faces.push(f);
+    }
+    a
+}
+
+/// `mesh` with points of its own for each triangle.
+fn unshared(mut mesh: Mesh) -> Mesh {
+    let from = std::mem::take(&mut mesh.positions);
+    for i in mesh
+        .faces
+        .iter_mut()
+        .flat_map(|f| &mut f.triangles)
+        .flatten()
+    {
+        mesh.positions.push(from[*i as usize]);
+        *i = mesh.positions.len() as u32 - 1;
+    }
+    mesh
 }
 
 #[test]
-fn a_mesh_that_cannot_be_written_refuses_the_file() {
+fn a_mesh_is_a_solid_only_where_it_closes_and_faces_outwards() {
+    let plain = plain_box;
+    let hole = |m| joined(plain(), m, 0.5, [0.25; 3]);
+    let mut flat = plain();
+    flat.faces.truncate(1);
+    let back = turned_over(flat.clone());
+    let cases = [
+        ("whole", plain(), MeshKind::Solid, 6.0),
+        ("inside out", turned_over(plain()), MeshKind::Shell, -6.0),
+        ("no shared points", unshared(plain()), MeshKind::Solid, 6.0),
+        (
+            "two pieces",
+            joined(plain(), plain(), 1.0, [5.0, 0.0, 0.0]),
+            MeshKind::Solid,
+            12.0,
+        ),
+        (
+            "a cavity",
+            hole(turned_over(plain())),
+            MeshKind::Solid,
+            5.25,
+        ),
+        // The two meet along the edge x = 1, y = 2, where four triangles are.
+        (
+            "two pieces with an edge in common",
+            joined(plain(), plain(), 1.0, [1.0, 2.0, 0.0]),
+            MeshKind::Shell,
+            12.0,
+        ),
+        (
+            "both sides of a flat face",
+            joined(flat, back, 1.0, [0.0; 3]),
+            MeshKind::Shell,
+            0.0,
+        ),
+    ];
+    for (what, mesh, kind, volume_is) in cases {
+        let triangles: Vec<_> = mesh.faces.iter().flat_map(|f| &f.triangles).collect();
+        let want: Vec<[V; 3]> = triangles
+            .iter()
+            .map(|t| t.map(|i| mesh.positions[i as usize].to_array()))
+            .collect();
+        let (_, _, imp) = with(&[], vec![mesh]);
+        let got = &imp.meshes[0];
+        assert_eq!(got.kind, kind, "{what}");
+        let m = tessellation(got);
+        let read: Vec<[V; 3]> = drawn(m).into_iter().map(|t| t.0).collect();
+        assert_eq!(read, want, "{what}");
+        assert!((volume(m) - volume_is).abs() < 1e-12, "{what}");
+    }
+}
+
+#[test]
+fn a_mesh_of_a_body_past_a_limit_is_left_out_and_listed() {
+    let unit = block([0.0; 3], [1.0; 3]);
+    let parts = [Part {
+        name: "P",
+        bodies: vec![Body::new("B", &unit)],
+        ..Part::default()
+    }];
+    let near = mesh_of(&unit, 0.1, 0);
+    let mut far = near.clone();
+    far.positions[0].x = 1e9;
+    let mut many = near.clone();
+    many.positions.resize(MAX_VERTICES + 1, Point3::ORIGIN);
+    // Six thousand short of the limit, so that what is left out must take nothing of it.
+    let mut large = near.clone();
+    large.positions.resize(MAX_VERTICES - 6_000, Point3::ORIGIN);
+    let all = [far, many, large, near.clone()];
+    let opts = WriteOptions::default().with_meshes(all.clone());
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    let left = [
+        (0, MeshCause::TooFar),
+        (1, MeshCause::TooMany(Counted::Points)),
+    ]
+    .map(|(mesh, cause)| (0, Omitted::Mesh { mesh, cause }));
+    assert_eq!(w.omitted, left);
+    assert_eq!(w.meshes.iter().map(|m| m.0).collect::<Vec<_>>(), [2, 3]);
+    let planned = run(|cx| scx_step::write::plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(planned.omitted, w.omitted);
+    // The file is the one without them, and the same each time.
+    let text = w.into_parts().0.text;
+    let [_, _, large, near] = all.clone();
+    let without = WriteOptions::default().with_meshes([large, near]);
+    let without = run(|cx| write(&parts, 0, &without, cx)).unwrap();
+    assert_eq!(without.into_parts().0.text, text);
+
+    let strict = opts.refusing_unwritable();
+    let e = run(|cx| write(&parts, 0, &strict, cx)).unwrap_err();
+    let cause = MeshCause::TooFar;
+    assert_eq!(e, WriteError::Mesh { mesh: 0, cause });
+}
+
+#[test]
+fn a_solid_and_a_shell_are_placed_where_their_turned_assembly_puts_them() {
+    // `Top` has `Pair` turned a quarter about z and moved; `Pair` has `Block` twice, once turned
+    // a quarter about x. A frame has no mirrored form, so no child is mirrored.
+    let turn_z = frame([10.0, 20.0, 30.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    let turn_x = frame([0.0, 7.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let child = |part, placement| Child {
+        part,
+        placement,
+        name: "",
+    };
+    let parts = [
+        Part {
+            name: "Top",
+            children: vec![child(1, turn_z)],
+            ..Part::default()
+        },
+        Part {
+            name: "Pair",
+            children: vec![child(2, at([0.0; 3])), child(2, turn_x)],
+            ..Part::default()
+        },
+        Part {
+            name: "Block",
+            ..Part::default()
+        },
+    ];
+    let mut solid = plain_box();
+    solid.part = 2;
+    let mut shell = solid.clone();
+    shell.faces.pop();
+    let opts = WriteOptions::default().with_meshes([solid.clone(), shell]);
+    let text = || {
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        w.into_parts().0.text
+    };
+    let first = text();
+    assert_eq!(first, text());
+    let (_, imp) = read_back(&first);
+    let kinds: Vec<_> = imp.meshes.iter().map(|m| &m.kind).collect();
+    assert_eq!(kinds, [&MeshKind::Solid, &MeshKind::Shell]);
+    // By hand: (x, y, z) goes to (10 - y, 20 + x, 30 + z), after (x, 7 - z, y) for the second.
+    let outer = |[x, y, z]: V| [10.0 - y, 20.0 + x, 30.0 + z];
+    let inner = |[x, y, z]: V| [x, 7.0 - z, y];
+    let placed = &imp.read.products.meshes;
+    assert_eq!(placed.len(), 4);
+    for item in &imp.meshes {
+        let of: Vec<_> = placed.iter().filter(|p| p.mesh == item.entity).collect();
+        let world = |k: usize, p: Point3| of[k].world.placed().unwrap().apply(p);
+        assert_eq!(of.len(), 2);
+        for p in &tessellation(item).positions {
+            let a = p.to_array();
+            for (k, want) in [(0, outer(a)), (1, outer(inner(a)))] {
+                let got = world(k, *p).to_array();
+                let off = got.iter().zip(&want).map(|(g, w)| (g - w).abs());
+                assert!(off.fold(0.0, f64::max) < 1e-12, "{got:?} {want:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mesh_with_a_fault_or_of_no_body_refuses_the_file() {
     let unit = block([0.0; 3], [1.0; 3]);
     let refused = |mesh: Mesh| {
         // After one that writes: the error names the second.
@@ -423,7 +630,7 @@ fn a_mesh_that_cannot_be_written_refuses_the_file() {
         changed(&|m| m.positions[3].y = f64::NAN),
         MeshCause::Coordinate
     );
-    assert_eq!(changed(&|m| m.positions[3].y = -1e9), MeshCause::Coordinate);
+    assert_eq!(changed(&|m| m.positions[3].y = -1e9), MeshCause::TooFar);
     let normals = vec![[Vec3::Z; 3]];
     assert_eq!(
         changed(&|m| m.faces[0].normals.clone_from(&normals)),

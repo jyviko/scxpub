@@ -162572,3 +162572,25 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - **solidcore** (d917cbe37f) has no code for the mark or for these tessellated kinds (searched, not run).
 - **Files we have:** no STEP file of the test data, of the SolidCraft calls or of NIST's PMI set has the mark, so none loses a body from `placed`.
 - Tests: `scx-step/tests/tessellated/{items,shapes}.rs`. sampled: none. retries: none. pin-shape: none.
+
+## PF8934 as built (2026-12-25): a STEP export writes meshes given to it as tessellated solids and shells (PR #491)
+- **As built.** `WriteOptions::meshes` takes meshes for the parts, each alone or tied to a body of its part (`write::Mesh`). One is written as a
+  `TESSELLATED_SOLID` or a `TESSELLATED_SHELL` of `TRIANGULATED_FACE`s on one `COORDINATES_LIST`, with names, normals, colours and a layer, and
+  linked to the body's solid or shell and to its `ADVANCED_FACE`s. `Written::meshes` says which entity each is. The kernel makes no mesh here:
+  the caller gives them, and none is written by default. Curves, points, wires and sets are read and not written.
+- **Solid or shell.** Corners at equal coordinates are one, whether or not the mesh shares them. A solid is a mesh that then closes, two triangles
+  on every edge, with a positive volume. So a mesh turned inside out, two pieces that share an edge and a flat face with both sides are shells;
+  separate pieces and a cavity are one solid. The mesh of a sheet body is a shell though it closes.
+- **What is not written.** A mesh of a body that meets a limit (1,000,000 points, 2,000,000 triangles or 1,000,000 faces for the file, 1,000,000
+  points with a normal for a face, 1e9 mm) is left out and listed (`Omitted::Mesh`), in `plan` too, or refuses the file with
+  `OnUnwritable::Refuse`; it takes nothing of the limits. A mesh of no body can be all the shape its part has, so it refuses the file, as does a
+  fault in any mesh: a missing point, body or face, a number that is not finite, normals for other than its triangles.
+- **Reading, changed with it.** (1) A face listed beside its solid is read by itself where the solid does not read, also where only the points left
+  for the file did not suffice: `import` then reads the file's lists a second time. (2) A repositioned item is refused where a corner of the box
+  around its points is put 1e9 mm out or more. (3) `ImportReport::assumed` is in the order of the representations.
+- **Ours on top.** The leaving out and listing (the PR refused the file); inside out is no solid; a normal with no direction is written as that of
+  its triangle (the PR took another corner's).
+- **Limit left.** A file of little but a mesh with short coordinates and no normals has fewer than four bytes for each parameter, which `scx-p21`
+  refuses as solidcore's parser does (`BYTES_PER_PARAM`), so scx does not read back such a file of its own.
+- **solidcore** (d917cbe37f) reads tessellated solids and writes none (searched, not run).
+- Tests: `scx-step/tests/write/mesh.rs`, `tests/tessellated/{items,nist,placed,units}.rs`. sampled: none. retries: none. pin-shape: none.

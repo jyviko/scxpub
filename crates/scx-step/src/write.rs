@@ -98,7 +98,8 @@ pub enum ContextUncertainty {
 
 /// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
 /// requirement (a dimension of 0), one the writer has no form for, or one the edition named
-/// for the file does not hold. A fault in a body refuses the file in either case.
+/// for the file does not hold; and about a mesh of a body that meets a limit of the file
+/// ([`Omitted::Mesh`]). A fault in a body or a mesh refuses the file in either case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -111,7 +112,8 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]).
+    /// Refuse the whole file with the first such record or mesh ([`WriteError::Pmi`],
+    /// [`WriteError::Mesh`]).
     Refuse,
 }
 
@@ -138,7 +140,9 @@ pub struct WriteOptions {
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
     /// The meshes the parts are written with as tessellated geometry; none by default. One of a
-    /// part the root does not reach is left out with the part, whatever is in it.
+    /// part the root does not reach is left out with the part, whatever is in it. The points,
+    /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
+    /// body that is past it is left out and listed ([`Omitted::Mesh`]).
     ///
     /// The parser of `scx-p21` refuses a text of fewer than four bytes for each parameter, and a
     /// mesh of short coordinates (`10.`) is less than that. A file that holds little else is
@@ -375,11 +379,12 @@ pub struct Written {
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// What is not in the file, each with the index of its part and why. For a part, that none
-    /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
-    /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, and its validation properties: those of single records that the
-    /// edition does not take ([`Omitted::Check`]), then what could not be measured.
+    /// What is not in the file, each with the index of its part and why. For a part, its meshes
+    /// come first ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then
+    /// each record in the order the writer comes to them (datums, dimensions, datum targets,
+    /// tolerances), the sets of datum targets that got smaller, and its validation properties:
+    /// those of single records that the edition does not take ([`Omitted::Check`]), then what
+    /// could not be measured.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -439,6 +444,14 @@ pub enum Omitted {
     WholePmi {
         /// How many records it was given.
         records: usize,
+    },
+    /// A mesh of a body ([`Mesh::body`]) that meets a limit of the file
+    /// ([`MeshCause::TooFar`], [`MeshCause::TooMany`]). The body is in the file.
+    Mesh {
+        /// The mesh, by its index in [`WriteOptions::meshes`].
+        mesh: usize,
+        /// Why.
+        cause: MeshCause,
     },
     /// The mass integrals failed.
     Mass(MassError),
@@ -800,16 +813,16 @@ fn instances(
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
+    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
     if !order
         .iter()
         .filter_map(|&i| parts.get(i))
         .flat_map(|p| &p.bodies)
         .any(|b| b.body.faces().len() > 0)
-        && !mesh::any(&opts.meshes, &reach)
+        && drawn.kept.is_empty()
     {
         return Err(WriteError::Nothing);
     }
-    mesh::check(&opts.meshes, parts, &reach)?;
     // A material's density is refused before anything is written (the pin's
     // `ExportError::Material`).
     for &pi in &order {
@@ -1137,6 +1150,7 @@ fn instances(
         let meshes = mesh::write(
             &mut w,
             &opts.meshes,
+            &drawn.kept,
             &mesh::Anchors {
                 part: pi,
                 name: &name,
@@ -1149,6 +1163,12 @@ fn instances(
             },
         )?;
         out.meshes.extend(meshes.items);
+        let left = drawn.left.iter();
+        let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
+        out.omitted.extend(left.map(|(mesh, cause)| {
+            let (mesh, cause) = (*mesh, cause.clone());
+            (pi, Omitted::Mesh { mesh, cause })
+        }));
         styled.extend(meshes.styled);
         for (layer, item) in meshes.layers {
             on_layer(&mut layers, layer, &[item]);

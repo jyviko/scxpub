@@ -18,6 +18,7 @@ use core::fmt;
 use std::collections::{BTreeMap, HashMap};
 
 use scx_brep::{Document, Entity, FaceId};
+use scx_mesh::mesh_mass;
 use scx_num::error::ErrorKind;
 use scx_num::hash::FixedState;
 use scx_num::vector3d::{Point3, Vec3};
@@ -25,7 +26,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
 use super::style::{Colour, style};
-use super::{Body, Part, WriteError, r, refs, s};
+use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
     Counted, GivenNormals, ImportedMesh, MAX_COORDINATE, MAX_ITEMS, MAX_TRIANGLES, MAX_VERTICES,
@@ -66,7 +67,7 @@ pub struct MeshFace {
     /// outside.
     pub triangles: Vec<[u32; 3]>,
     /// The normal at each corner of each triangle, or empty for none in the file. One that has
-    /// no direction is written as the first of the face that has one.
+    /// no direction is written as that of its triangle.
     pub normals: Vec<[Vec3; 3]>,
     /// The face of the body it is a mesh of, if the mesh is of a body.
     pub face: Option<FaceId>,
@@ -130,7 +131,8 @@ impl Mesh {
 
     /// A mesh a file gave, for part `part`, with its names, colours, normals and first layer;
     /// `None` where it did not read or has no triangles. Its polylines and points are not
-    /// written, nor the exact entities it stood for in that file.
+    /// written, nor the exact entities it stood for in that file, nor that it was invisible
+    /// there ([`ImportedMesh::invisible`]) or on more layers.
     #[must_use]
     pub fn of_import(imported: &ImportedMesh, part: usize) -> Option<Self> {
         let from = imported.mesh.as_ref().ok()?;
@@ -186,8 +188,10 @@ pub enum MeshCause {
     Empty,
     /// A triangle names a point it does not have.
     Index,
-    /// A point's coordinate is not a number smaller than 1e9 in size.
+    /// A point's coordinate is not a finite number.
     Coordinate,
+    /// A point's coordinate is 1e9 mm or more in size: no reader of this crate takes it.
+    TooFar,
     /// A face has normals, but not three for each triangle.
     NormalCount,
     /// The meshes of the file have more points, triangles or faces together than a file may
@@ -206,6 +210,11 @@ impl MeshCause {
         }
     }
 
+    /// Whether it is a limit of the file that a sound mesh met, not a fault in the mesh.
+    const fn is_limit(&self) -> bool {
+        matches!(self, Self::TooFar | Self::TooMany(_))
+    }
+
     /// The stable name of the cause.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -216,6 +225,7 @@ impl MeshCause {
             Self::Empty => "step_write_mesh_empty",
             Self::Index => "step_write_mesh_index",
             Self::Coordinate => "step_write_mesh_coordinate",
+            Self::TooFar => "step_write_mesh_too_far",
             Self::NormalCount => "step_write_mesh_normal_count",
             Self::TooMany(_) => "step_write_mesh_too_many",
         }
@@ -230,7 +240,8 @@ impl fmt::Display for MeshCause {
             Self::NotItsFace { .. } => "it names a face its body does not have",
             Self::Empty => "it has no triangle, or a face of it has none",
             Self::Index => "a triangle names a point it does not have",
-            Self::Coordinate => "a coordinate is not a number smaller than 1e9 in size",
+            Self::Coordinate => "a coordinate is not a finite number",
+            Self::TooFar => "a coordinate is 1e9 mm or more in size",
             Self::NormalCount => "a face has normals for other than its triangles",
             Self::TooMany(_) => "the meshes of the file are too large together",
         })
@@ -248,57 +259,107 @@ impl scx_brep::Located for MeshCause {
     }
 }
 
-/// Whether `meshes` has one for a part of `reach`.
-pub(super) fn any(meshes: &[Mesh], reach: &[bool]) -> bool {
-    meshes.iter().any(|m| reach.get(m.part) == Some(&true))
+/// Which meshes are written ([`check`]).
+#[derive(Default)]
+pub(super) struct Checked {
+    /// Those written, by index, in order.
+    pub kept: Vec<usize>,
+    /// Those left out, with their causes, in order.
+    pub left: Vec<(usize, MeshCause)>,
 }
 
-/// Checks those of `meshes` that are for a part of `reach` against `parts` and the limits, before
-/// anything is written. One for no part at all is refused too.
-pub(super) fn check(meshes: &[Mesh], parts: &[Part<'_>], reach: &[bool]) -> Result<(), WriteError> {
-    let (mut points, mut triangles, mut faces) = (0_usize, 0_usize, 0_usize);
+/// Which of `meshes` are written: those for a part of `reach` that are sound and within the
+/// limits, looked at in order and before anything is written. One left out takes nothing of the
+/// limits.
+///
+/// A mesh of a body that meets a limit ([`MeshCause::is_limit`]) is left out, or refuses the file
+/// as `unwritable` says: the body still has the shape. One of no body can be all the shape its
+/// part has, so it refuses the file, and so does a fault in any mesh, one for no part included.
+pub(super) fn check(
+    meshes: &[Mesh],
+    parts: &[Part<'_>],
+    reach: &[bool],
+    unwritable: OnUnwritable,
+) -> Result<Checked, WriteError> {
+    let mut out = Checked::default();
+    let mut taken = [0_usize; 3];
     for (k, m) in meshes.iter().enumerate() {
-        let mut look = || {
-            let part = parts.get(m.part).ok_or(MeshCause::NotAPart)?;
-            if reach.get(m.part) != Some(&true) {
-                return Ok(());
-            }
-            if m.body.is_some_and(|b| b >= part.bodies.len()) {
-                return Err(MeshCause::NotItsBody);
-            }
-            if m.faces.is_empty() || m.faces.iter().any(|f| f.triangles.is_empty()) {
-                return Err(MeshCause::Empty);
-            }
-            let fits = |p: &Point3| [p.x, p.y, p.z].iter().all(|c| c.abs() < MAX_COORDINATE);
-            if !m.positions.iter().all(fits) {
-                return Err(MeshCause::Coordinate);
-            }
-            for f in &m.faces {
-                let mut corners = f.triangles.iter().flatten();
-                if corners.any(|&i| i as usize >= m.positions.len()) {
-                    return Err(MeshCause::Index);
-                }
-                if !f.normals.is_empty() && f.normals.len() != f.triangles.len() {
-                    return Err(MeshCause::NormalCount);
-                }
-                triangles = triangles.saturating_add(f.triangles.len());
-            }
-            faces = faces.saturating_add(m.faces.len());
-            points = points.saturating_add(m.positions.len());
-            for (what, count, limit) in [
-                (Counted::Points, points, MAX_VERTICES),
-                (Counted::Triangles, triangles, MAX_TRIANGLES),
-                (Counted::Items, faces, MAX_ITEMS),
-            ] {
-                if count > limit {
-                    return Err(MeshCause::TooMany(what));
-                }
-            }
-            Ok(())
+        let looked = match parts.get(m.part) {
+            None => Err(MeshCause::NotAPart),
+            Some(_) if reach.get(m.part) != Some(&true) => continue,
+            Some(part) => sound(m, part).and_then(|()| within(m, taken)),
         };
-        look().map_err(|cause| WriteError::Mesh { mesh: k, cause })?;
+        match looked {
+            Ok(with) => {
+                taken = with;
+                out.kept.push(k);
+            }
+            Err(cause)
+                if cause.is_limit() && m.body.is_some() && unwritable == OnUnwritable::LeaveOut =>
+            {
+                out.left.push((k, cause));
+            }
+            Err(cause) => return Err(WriteError::Mesh { mesh: k, cause }),
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses `m`, a mesh for `part`, where something in it is wrong.
+fn sound(m: &Mesh, part: &Part<'_>) -> Result<(), MeshCause> {
+    if m.body.is_some_and(|b| b >= part.bodies.len()) {
+        return Err(MeshCause::NotItsBody);
+    }
+    if m.faces.is_empty() || m.faces.iter().any(|f| f.triangles.is_empty()) {
+        return Err(MeshCause::Empty);
+    }
+    if !m.positions.iter().all(|p| p.is_finite()) {
+        return Err(MeshCause::Coordinate);
+    }
+    for f in &m.faces {
+        let mut corners = f.triangles.iter().flatten();
+        if corners.any(|&i| i as usize >= m.positions.len()) {
+            return Err(MeshCause::Index);
+        }
+        if !f.normals.is_empty() && f.normals.len() != f.triangles.len() {
+            return Err(MeshCause::NormalCount);
+        }
     }
     Ok(())
+}
+
+/// The points, triangles and faces of the file with `m`, sound, beside the `taken` ones.
+fn within(m: &Mesh, taken: [usize; 3]) -> Result<[usize; 3], MeshCause> {
+    let near = |p: &Point3| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE);
+    if !m.positions.iter().all(near) {
+        return Err(MeshCause::TooFar);
+    }
+    let triangles = m.faces.iter().map(|f| f.triangles.len()).sum();
+    let mut with = taken;
+    for ((count, more), (what, limit)) in with
+        .iter_mut()
+        .zip([m.positions.len(), triangles, m.faces.len()])
+        .zip([
+            (Counted::Points, MAX_VERTICES),
+            (Counted::Triangles, MAX_TRIANGLES),
+            (Counted::Items, MAX_ITEMS),
+        ])
+    {
+        *count = count.saturating_add(more);
+        if *count > limit {
+            return Err(MeshCause::TooMany(what));
+        }
+    }
+    // perf: only a face with that many corners is numbered here too, and again as it is written.
+    let many = |f: &&MeshFace| f.triangles.len() > MAX_VERTICES / 3;
+    if m.faces
+        .iter()
+        .filter(many)
+        .any(|f| Couples::of(m, f).points.len() > MAX_VERTICES)
+    {
+        return Err(MeshCause::TooMany(Counted::Points));
+    }
+    Ok(with)
 }
 
 /// The part whose meshes are written, and what of it is in the file.
@@ -327,14 +388,16 @@ pub(super) struct Out<'a> {
     pub layers: Vec<(&'a str, u64)>,
 }
 
-/// Writes those of `meshes`, all checked ([`check`]), that are of the part of `anchors`.
+/// Writes those of `meshes` that are of the part of `anchors`; `kept` names those that are
+/// written at all ([`Checked::kept`]).
 pub(super) fn write<'a>(
     w: &mut Writer,
     meshes: &'a [Mesh],
+    kept: &[usize],
     anchors: &Anchors<'_>,
 ) -> Result<Out<'a>, WriteError> {
     let mut out = Out::default();
-    for (k, m) in meshes.iter().enumerate() {
+    for (k, m) in kept.iter().filter_map(|&k| Some((k, meshes.get(k)?))) {
         if m.part != anchors.part {
             continue;
         }
@@ -390,14 +453,13 @@ fn one(
                 },
             })?),
         };
-        let id = face(w, k, list, f, link)?;
+        let id = face(w, list, m, f, link)?;
         if let Some(c) = &f.colour {
             styled.push(style(w, id, c)?);
         }
         faces.push(id);
     }
-    let triangles = m.faces.iter().flat_map(|f| &f.triangles);
-    let closed = found_closed(&m.positions, triangles, anchors.doc).is_ok();
+    let closed = encloses(m, anchors.doc);
     let items = m.body.and_then(|b| anchors.items.get(b));
     let (solids, shells) = items.map_or_else(Default::default, |items| written_as(w, items));
     // The mesh of a surface is a shell though it closes: the body has no material.
@@ -455,75 +517,104 @@ fn coordinates(w: &mut Writer, m: &Mesh) -> Result<u64, P21Error> {
     ))
 }
 
-/// Writes `f`, a face of mesh `k` whose points are in the `COORDINATES_LIST` `list`, tied to
-/// `link`.
+/// Whether the triangles of `m` close and face outwards, so that they bound a solid. One that
+/// closes facing inwards bounds everything around it, and one with no more volume than its
+/// rounding bounds nothing: both are shells.
+fn encloses(m: &Mesh, doc: Document) -> bool {
+    let triangles: Vec<[u32; 3]> = m.faces.iter().flat_map(|f| &f.triangles).copied().collect();
+    found_closed(&m.positions, &triangles, doc).is_ok()
+        && mesh_mass(&m.positions, &triangles)
+            .is_ok_and(|v| !v.inside_out && v.mass.volume > v.mass.error.volume)
+}
+
+/// The points of a face, each with a normal where it has one of its own.
 ///
-/// Its triangles index couples of a point and a normal. A face with no normals or one for all
-/// of it has a couple for each point it uses, any other one for each point and normal.
-fn face(w: &mut Writer, k: usize, list: u64, f: &MeshFace, link: Param) -> Result<u64, WriteError> {
-    let normals = unit_normals(&f.normals);
-    let bits = |n: &Vec3| n.to_array().map(f64::to_bits);
-    let one = normals
-        .iter()
-        .flatten()
-        .all(|n| normals.first().is_some_and(|[a, ..]| bits(a) == bits(n)));
-    let mut couples: HashMap<(u32, [u64; 3]), i64, FixedState> = HashMap::default();
-    let (mut points, mut given) = (Vec::new(), Vec::new());
-    let mut triangles = Vec::with_capacity(f.triangles.len());
-    let vector = |n: &Vec3| Param::List(n.to_array().map(Param::Real).to_vec());
-    for (t, corners) in f.triangles.iter().enumerate() {
-        let of = normals.get(t).filter(|_| !one);
-        let mut at = |i: u32, n: Option<&Vec3>| {
-            *couples
-                .entry((i, n.map_or([0; 3], bits)))
-                .or_insert_with(|| {
-                    points.push(Param::Int(i64::from(i) + 1));
-                    given.extend(n.map(vector));
-                    points.len() as i64
-                })
-        };
-        let [a, b, c] = *corners;
-        let [na, nb, nc] = of.map_or([None; 3], |[a, b, c]| [Some(a), Some(b), Some(c)]);
-        let corners = [at(a, na), at(b, nb), at(c, nc)];
-        triangles.push(Param::List(corners.map(Param::Int).to_vec()));
+/// A face with no normals or one for all of it has a couple for each point it uses, any other
+/// one for each point and normal.
+struct Couples {
+    /// The place of the point of each, from 1.
+    points: Vec<i64>,
+    /// The normal of each; one for all of them, or none.
+    normals: Vec<Vec3>,
+    /// The couples of each triangle, from 1.
+    triangles: Vec<[i64; 3]>,
+}
+
+impl Couples {
+    /// Those of `f`, a face of `m`, in the order its triangles meet them.
+    fn of(m: &Mesh, f: &MeshFace) -> Self {
+        let normals = unit_normals(m, f);
+        let bits = |n: &Vec3| n.to_array().map(f64::to_bits);
+        let first = normals.first().map(|[n, ..]| *n);
+        let one = first.filter(|a| normals.iter().flatten().all(|n| bits(a) == bits(n)));
+        let mut places: HashMap<(u32, [u64; 3]), i64, FixedState> = HashMap::default();
+        let (mut points, mut given) = (Vec::new(), Vec::new());
+        let mut triangles = Vec::with_capacity(f.triangles.len());
+        for (t, corners) in f.triangles.iter().enumerate() {
+            let of = normals.get(t).filter(|_| one.is_none());
+            let mut at = |i: u32, n: Option<Vec3>| {
+                *places
+                    .entry((i, n.as_ref().map_or([0; 3], bits)))
+                    .or_insert_with(|| {
+                        points.push(i64::from(i) + 1);
+                        given.extend(n);
+                        points.len() as i64
+                    })
+            };
+            let [a, b, c] = *corners;
+            let [na, nb, nc] = of.map_or([None; 3], |n| n.map(Some));
+            triangles.push([at(a, na), at(b, nb), at(c, nc)]);
+        }
+        given.extend(one);
+        Self {
+            points,
+            normals: given,
+            triangles,
+        }
     }
-    if points.len() > MAX_VERTICES {
-        return Err(WriteError::Mesh {
-            mesh: k,
-            cause: MeshCause::TooMany(Counted::Points),
-        });
-    }
-    if let Some([n, ..]) = normals.first().filter(|_| one) {
-        given.push(vector(n));
-    }
-    Ok(w.add_distinct(Instance::simple(
+}
+
+/// Writes `f`, a face of `m` whose points are in the `COORDINATES_LIST` `list`, tied to `link`.
+fn face(w: &mut Writer, list: u64, m: &Mesh, f: &MeshFace, link: Param) -> Result<u64, P21Error> {
+    let of = Couples::of(m, f);
+    let normals = of.normals.iter();
+    let normals = normals.map(|n| Param::List(n.to_array().map(Param::Real).to_vec()));
+    let triangles = of.triangles.iter();
+    let triangles = triangles.map(|t| Param::List(t.map(Param::Int).to_vec()));
+    w.add_distinct(Instance::simple(
         "TRIANGULATED_FACE",
         vec![
             s(&f.name),
             r(list),
-            Param::Int(points.len() as i64),
-            Param::List(given),
+            Param::Int(of.points.len() as i64),
+            Param::List(normals.collect()),
             link,
-            Param::List(points),
-            Param::List(triangles),
+            Param::List(of.points.iter().copied().map(Param::Int).collect()),
+            Param::List(triangles.collect()),
         ],
-    ))?)
+    ))
 }
 
-/// `normals` made unit, one with no direction replaced by the first that has one; none where
-/// none has.
-fn unit_normals(normals: &[[Vec3; 3]]) -> Vec<[Vec3; 3]> {
+/// The normals of `f`, a face of `m`, made unit. One with no direction is that of its triangle,
+/// as a reader takes it where a file gives none, or where that has none either the first of the
+/// face; there are none where none has one.
+fn unit_normals(m: &Mesh, f: &MeshFace) -> Vec<[Vec3; 3]> {
     // One that is unit already is kept to the bit: made unit again it can lose the last one.
     let unit = |n: &Vec3| {
-        let of = n.length();
-        if (of - 1.0).abs() < 1e-15 {
+        if (n.length() - 1.0).abs() < 1e-15 {
             return Some(*n);
         }
         n.normalized().map(|n| *n)
     };
-    let Some(first) = normals.iter().flatten().find_map(unit) else {
+    let Some(first) = f.normals.iter().flatten().find_map(unit) else {
         return Vec::new();
     };
-    let each = |n: Vec3| unit(&n).unwrap_or(first);
-    normals.iter().map(|t| t.map(each)).collect()
+    let own = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| m.positions.get(i as usize).copied());
+        let (a, b, c) = (a?, b?, c?);
+        (b - a).cross(c - a).normalized().map(|n| *n)
+    };
+    let each = f.normals.iter().zip(&f.triangles);
+    each.map(|(n, t)| n.map(|n| unit(&n).or_else(|| own(t)).unwrap_or(first)))
+        .collect()
 }
