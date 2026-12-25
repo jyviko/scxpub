@@ -153,7 +153,7 @@ fn a_laminate_as_a_layer_brings_its_mesh_and_identifier_with_it() {
             identifiers,
             relationships,
         });
-        ids.map_or(o.clone(), |ids| o.identifying(ids))
+        ids.map_or_else(|| o.clone(), |ids| o.identifying(ids))
     };
     for placed in [false, true] {
         let on = placed.then(|| Child::new(1, frame([0.0, 0.0, 5.0], [1.0, 0.0, 0.0])));

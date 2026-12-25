@@ -44,10 +44,10 @@ use scx_testkit::bodies::{Kind, loose};
 #[path = "write/attributes.rs"]
 mod attributes;
 
-#[path = "write/mesh.rs"]
-mod mesh;
 #[path = "write/everything.rs"]
 mod everything;
+#[path = "write/mesh.rs"]
+mod mesh;
 #[path = "write/pmi.rs"]
 mod pmi;
 #[path = "x/same_file.rs"]
