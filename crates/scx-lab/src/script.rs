@@ -78,7 +78,9 @@
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
-//!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
+//!   pin's rounds stop and its chamfers cut under, whatever is asked); a chamfer's may give
+//!   `one_plane: true` (both edges of a flat chamfered wider than it: one plane in the flat's place,
+//!   scx's option, where both kernels leave a ridge when not given); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
@@ -649,6 +651,7 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 struct Options {
     overflow: Option<Overflow>,
     wall_foot: Option<Foot>,
+    one_plane: bool,
     law: Option<Law>,
     setback: Option<f64>,
 }
@@ -683,6 +686,7 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
     let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
+    let mut one_plane = false;
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -698,6 +702,14 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 wall_foot = Some(Foot::named(&foot).ok_or_else(|| {
                     format!("{name} wall_foot: {foot} is not \"stop\" or \"cut_under\"")
                 })?);
+            }
+            "one_plane" => {
+                one_plane = v
+                    .as_bool()
+                    .map_err(|_| format!("{name} one_plane: not true or false"))?;
+                if one_plane && kind != BlendKind::Chamfer {
+                    return fail(format!("{name}: one_plane is a chamfer's"));
+                }
             }
             "law" => stations = Some(stations_of(name, v)?),
             "setback" => {
@@ -773,6 +785,7 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
     Ok(Options {
         overflow,
         wall_foot,
+        one_plane,
         law,
         setback,
     })
@@ -826,6 +839,7 @@ fn blend(
     let Options {
         overflow,
         wall_foot,
+        one_plane,
         law,
         setback,
     } = match opts {
@@ -857,6 +871,7 @@ fn blend(
         sizes,
         overflow,
         wall_foot,
+        one_plane,
         law,
         setback,
     }))

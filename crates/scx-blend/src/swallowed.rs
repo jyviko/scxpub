@@ -21,8 +21,11 @@
 //! part on the flat's outline, read up front: `flat_corner::find` takes a flat of four edges, whose
 //! deletion leaves the corner's edge to blend; a flat that notches or openings cut has no such
 //! deletion where the strip goes on past the picks, and comes here. The pin cuts one round so too,
-//! where the radii are equal and nothing else is picked; else, and for chamfers, it lets each pick
-//! stand alone (docs/12 `strip-chamfers-each-stand-alone`).
+//! where the radii are equal and nothing else is picked; else it lets each pick stand alone.
+//!
+//! **Chamfers** ([`ridges`], row `PF8849`, Brett D159, which turned the 12-14 ruling round): each
+//! stands alone, as the pin has it, and the two meet in a ridge, on a whole flat as on a split one,
+//! whatever the faces past it do. One corner only under [`ChamfersMeet::OnePlane`].
 //!
 //! **Not planned** (the blend answers): a pick that is no straight convex edge between planes, or
 //! that ends at a concave edge; a vertex or a face with every edge picked (a ball corner, a polygon
@@ -104,7 +107,8 @@ fn taken_whole(body: &Brep, picks: &[EdgeId], faces: [FaceId; 2], ends: [VertexI
 ///
 /// # Errors
 ///
-/// [`InsertError`] only where the budget runs out or the call is stopped.
+/// [`InsertError`] where the budget runs out or the call is stopped, and [`InsertError::TooLarge`]
+/// where one chamfer beside a strip leaves nothing of the other ([`ridges`]).
 pub(crate) fn plan(
     body: &Brep,
     kind: Kind,
@@ -140,10 +144,7 @@ pub(crate) fn plan(
     // chamfers either side of a strip each stand alone, unless one plane is asked for (row PF8849)
     let alone_each = kind == Kind::Chamfer && meet.is_ridge();
     let strips = if alone_each {
-        match ridges(&wedges, &plans, tolerance) {
-            Some(ridges) => ridges,
-            None => return Ok(None),
-        }
+        ridges(body, &wedges, &plans, tolerance)?
     } else {
         strips(&wedges, &plans, tolerance)
     };
@@ -315,13 +316,18 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
 /// The strips two chamfers share whose bands on them overlap, with the picks' places, each chamfer
 /// to stand alone (row `PF8849`, Brett D159; the pin's `plan_past_swallowed_edges` for chamfers):
 /// the picks side by side, facing each other across the strip, parallel or not, whatever the faces
-/// past it do and whatever the two sizes are. `None` where one chamfer takes the other's contact
-/// line on the face past the strip: nothing of that pick would be left, and the two make no ridge.
+/// past it do and whatever the two sizes are.
+///
+/// # Errors
+///
+/// [`InsertError::TooLarge`] where one chamfer takes the other's contact line on the face past the
+/// strip: nothing of that pick would be left, and the two make no ridge.
 fn ridges(
+    body: &Brep,
     wedges: &[Wedge],
     plans: &[RunOut],
     tolerance: f64,
-) -> Option<Vec<(usize, usize, FaceId)>> {
+) -> Result<Vec<(usize, usize, FaceId)>, InsertError> {
     let mut out = Vec::new();
     for (i, (a, pa)) in wedges.iter().zip(plans).enumerate() {
         for (j, (c, pc)) in wedges.iter().zip(plans).enumerate().skip(i + 1) {
@@ -331,68 +337,83 @@ fn ridges(
             let Some(&face) = a.faces.iter().find(|f| c.faces.contains(f)) else {
                 continue;
             };
-            let (Some(a_in), Some(c_in)) = (Sides::of(a, face), Sides::of(c, face)) else {
+            let (Some(near), Some(far)) = (Bevel::of(a, face, pa), Bevel::of(c, face, pc)) else {
                 continue;
             };
             let along = [c.start, c.end].map(|p| (p - a.start).dot(a.along));
             let beside = along[0].max(along[1]).min((a.end - a.start).length())
                 - along[0].min(along[1]).max(0.0);
-            // how far each end of the far pick's contact line on the strip lies past the near one's
-            let past = [c.start, c.end]
-                .map(|p| pa.reach - (p + c_in.strip * pc.reach - a.start).dot(a_in.strip));
+            // how far the far pick's contact line on the strip lies inside the near one's band, at
+            // either end: straight between them
+            let inside =
+                |p: Point3| near.size - (p + far.strip * far.size - a.start).dot(near.strip);
             if beside <= tolerance
-                || a_in.strip.dot(c_in.strip) >= 0.0
-                || past.iter().all(|p| *p <= tolerance)
+                || near.strip.dot(far.strip) >= 0.0
+                || [c.start, c.end].into_iter().all(|p| inside(p) <= tolerance)
             {
                 continue;
             }
-            if a_in.takes(a, pa, (c, c_in.beyond * pc.reach), tolerance)?
-                || c_in.takes(c, pc, (a, a_in.beyond * pa.reach), tolerance)?
-            {
-                return None;
+            for (one, other) in [((a, near), (c, far)), ((c, far), (a, near))] {
+                if let Some(fits) = one.1.most(one.0, other, tolerance)
+                    && one.1.size >= fits - tolerance
+                {
+                    // open: at the bound the other chamfer is a line
+                    let edge = one.0.edge;
+                    let accuracy = body
+                        .edge(edge)
+                        .map_or(tolerance, |e| crate::chain::accuracy(body, e));
+                    let named = (fits - crate::plan::FIT_MARGIN * accuracy).max(0.0);
+                    let site = crate::FitSite { face, at: None };
+                    return Err(InsertError::too_large_at(edge, named, Some(site)));
+                }
             }
             out.push((i, j, face));
         }
     }
-    Some(out)
+    Ok(out)
 }
 
-/// The directions square to a pick into the strip beside it and into its other face.
+/// One chamfer beside a strip: the unit directions square to its edge into the strip and into its
+/// other face, and its size.
 #[derive(Clone, Copy)]
-struct Sides {
+struct Bevel {
     strip: Vec3,
     beyond: Vec3,
+    size: f64,
 }
 
-impl Sides {
-    /// Those of the pick `w` on `strip`.
-    fn of(w: &Wedge, strip: FaceId) -> Option<Self> {
+impl Bevel {
+    /// That of the pick `w`, planned as `p`, on `strip`.
+    fn of(w: &Wedge, strip: FaceId, p: &RunOut) -> Option<Self> {
         let s = w.faces.iter().position(|&f| f == strip)?;
         Some(Self {
             strip: *w.into.get(s)?,
             beyond: *w.into.get(1 - s)?,
+            size: p.reach,
         })
     }
 
-    /// Whether the chamfer `p` of `w` takes an end of the line `foot` off the pick `o`, or comes
-    /// within `tolerance` of it. `None` where the chamfer has no plane.
-    fn takes(
-        self,
-        w: &Wedge,
-        p: &RunOut,
-        (o, foot): (&Wedge, Vec3),
-        tolerance: f64,
-    ) -> Option<bool> {
-        // square to the chamfer's plane, out of the part: the plane holds the edge's direction
-        // and lies as far along both faces
-        let (_, out) = (self.strip + self.beyond).length_and_unit()?;
-        let out = -Vec3::from(out);
-        let on = w.start + self.beyond * p.reach;
-        Some(
-            [o.start, o.end]
-                .iter()
-                .any(|q| (*q + foot - on).dot(out) >= -tolerance),
-        )
+    /// The size of this chamfer, of the edge of `w`, at which its plane reaches the contact line of
+    /// the chamfer `far` of `o` on the face past the strip, at its nearer end. Two chamfers of one
+    /// size grow together; else `far` stays as it is. `None` where no size does.
+    fn most(self, w: &Wedge, (o, far): (&Wedge, Self), tolerance: f64) -> Option<f64> {
+        // the plane holds the edge's direction and lies as far along both faces, so it is square
+        // to the two directions' sum, `n`, at `size (strip . n)` from the edge
+        let n = self.strip + self.beyond;
+        let per = self.strip.dot(n);
+        let gain = far.beyond.dot(n);
+        let together = (self.size - far.size).abs() <= tolerance;
+        let reach = |p: Point3| {
+            let across = (p - w.start).dot(n);
+            let fits = if together {
+                across / (per - gain)
+            } else {
+                (across + gain * far.size) / per
+            };
+            (fits.is_finite() && fits > 0.0).then_some(fits)
+        };
+        let ends = [reach(o.start), reach(o.end)];
+        ends.into_iter().flatten().reduce(f64::min)
     }
 }
 

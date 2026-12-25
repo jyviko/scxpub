@@ -26,6 +26,7 @@
 //! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
 //! | option `#{ wall_foot: "stop" / "cut_under" }` | none: the pin's rounds stop at a wall's foot and its chamfers cut under, whatever is asked |
+//! | option `#{ one_plane: true }` | none: the pin builds the ridge, whatever is asked |
 //! | option `#{ setback: d }` | a `SetBack` of `d` at every vertex three or more of the edges share |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
@@ -892,6 +893,7 @@ fn build(
             overflow,
             // scx's choice alone: the pin's rounds stop at a wall's foot, its chamfers cut under
             wall_foot: _,
+            one_plane: _,
             law,
             setback,
         }) => {

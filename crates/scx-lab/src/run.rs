@@ -40,7 +40,7 @@ mod smooth;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack, Size, WallFoot,
+    BlendAsk, BlendOptions, Chamfer, ChamfersMeet, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack, Size, WallFoot,
     blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
@@ -937,6 +937,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             sizes,
             overflow,
             wall_foot,
+            one_plane,
             law,
             setback,
         }) => {
@@ -956,6 +957,11 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 setbacks: setback.map_or_else(Vec::new, |d| set_back(&m.body, &edges, d)),
                 // as a new design asks it, and as solidcore builds it (row PF7424)
                 mixed_chamfers: MixedChamfers::Flat,
+                chamfers_meet: if *one_plane {
+                    ChamfersMeet::OnePlane
+                } else {
+                    ChamfersMeet::Ridge
+                },
                 ..BlendOptions::default()
             };
             if !sizes.is_empty() {

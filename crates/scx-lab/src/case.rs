@@ -341,6 +341,10 @@ pub enum Node {
         overflow: Option<Overflow>,
         /// What the blend does at a wall's foot inside its band, else scx's default (it stops).
         wall_foot: Option<Foot>,
+        /// One plane in place of a flat both of whose edges are chamfered wider than it, and of its
+        /// two edges, where the default is a ridge (`#{ one_plane: true }`: scx's
+        /// `scx_blend::ChamfersMeet`, PF8849). The pin has no such choice and builds the ridge.
+        one_plane: bool,
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,

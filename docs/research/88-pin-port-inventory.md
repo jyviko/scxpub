@@ -156858,7 +156858,7 @@ where a space's box comes on another face; such a move and a curved face's pay t
 - Route: every swallowed chain goes this way, the ones the corners built on main too, so there is one route for all of them. Both give the
   same closed form (six cases, 10 faces, 22 edges, 14 vertices).
 - A whole flat of four edges stays `flat_corner::find`'s, whose deletion leaves an edge to blend; a flat split by notches has none. The two part on
-  the flat's outline. The answer is one: one round of the larger radius, one chamfer across (docs/12 `strip-chamfers-each-stand-alone`).
+  the flat's outline. The answer is one: one round of the larger radius, one chamfer across (docs/12 `strip-unlike-rounds-each-stand-alone`; chamfers meet in a ridge since PF8849).
 - Built now where a whole flat's deletion cannot close the corner: a spike's 0.7 flat 0.3 under an arm (was `TooLarge`), and a flat under a dome
   whose pole stands over the corner. Held to closed form, and to the body cut by a rounded column (`corner_flat.rs`). The pin was not run on these.
 - Refused still, as the pin: picks on opposite spans of a split strip, and a notch askew whose picks end 0.2 apart beside a corner that starts
