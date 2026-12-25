@@ -393,9 +393,14 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
 /// whole turn already, or the whole of a sphere. `None` where it could not grow (a pole, an apex,
 /// a side with no speed): the box it gives there falls short, and says nothing of what is past it.
 ///
-/// A net whose two ends along a direction are one line, or two within `margin` of each other, and
-/// that records no period there: where the margin reaches an end, what is past it lies at the
-/// other end, so the box holds the net's whole range in that direction (row PF7739).
+/// A net whose two ends along a direction are proved one line, or two within `margin` of each other
+/// ([`ends_within`]), and that records no period there: where the margin reaches an end, what is
+/// past it lies at the other end, so the box holds the net's whole range in that direction (row
+/// PF7739). The growth must have gone past both sides of `fb` there all the same: a face the whole way
+/// round has no chord to read a speed from, and is `None`.
+///
+/// The growth is read in each direction by itself, from chords ([`grown_by`]'s sizing), and is no
+/// proved bound where the two run into each other (a skewed net).
 #[must_use]
 pub fn grown_to_hold(s: &Surface, fb: Extent2d, margin: f64) -> Option<Extent2d> {
     if matches!(s, Surface::Sphere(_)) {
@@ -403,30 +408,31 @@ pub fn grown_to_hold(s: &Surface, fb: Extent2d, margin: f64) -> Option<Extent2d>
         let u = fb.x_interval().min();
         return Extent2d::from_bounds(u, 0.0, u + 1.0, 1.0);
     }
-    let to = grown_by(s, fb, margin);
+    // Not stopped at the ends of a net that closes: whether it went past them is what decides.
+    let to = grown_sides(s, fb, SideMargins::all(margin), false);
     let d = s.domain();
     let holds = |axis: ParamAxis, d: ParamDomain, from: Extent1d, to: Extent1d| {
         // A turn as whole as its ends' rounding tells.
-        let turn = (d.period()).is_some_and(|p| to.length() >= p * (1.0 - 8.0 * f64::EPSILON));
-        let to = match s {
-            Surface::Nurbs(n) if n.period(axis).is_none() => {
-                let own = own_range(n, axis);
-                let round = n.closes_smoothly(axis);
-                if (to.min() <= own.min() || to.max() >= own.max())
-                    && (round || ends_within(n, axis, margin))
-                {
-                    let whole = to.union(own);
-                    if round {
-                        return Some(whole);
-                    }
-                    whole
-                } else {
-                    to
+        if (d.period()).is_some_and(|p| to.length() >= p * (1.0 - 8.0 * f64::EPSILON)) {
+            return Some(to);
+        }
+        if !(to.min() < from.min() && to.max() > from.max()) {
+            return None;
+        }
+        if let Surface::Nurbs(n) = s
+            && n.period(axis).is_none()
+        {
+            let own = own_range(n, axis);
+            if to.min() <= own.min() || to.max() >= own.max() {
+                if n.closes_smoothly(axis) {
+                    return Some(from.union(own));
+                }
+                if ends_within(n, axis, margin) {
+                    return Some(to.union(own));
                 }
             }
-            _ => to,
-        };
-        (turn || (to.min() < from.min() && to.max() > from.max())).then_some(to)
+        }
+        Some(to)
     };
     let u = holds(ParamAxis::U, d.u, fb.x_interval(), to.x_interval())?;
     let v = holds(ParamAxis::V, d.v, fb.y_interval(), to.y_interval())?;
@@ -445,6 +451,12 @@ fn own_range(n: &NurbsSurface<3>, axis: ParamAxis) -> Extent1d {
 /// least chord speed across the box in its direction.
 #[must_use]
 pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent2d {
+    grown_sides(s, fb, margins, true)
+}
+
+/// [`grown_by_sides`]; with `capped` false, a net that closes and records no period is grown past
+/// its ends as any other, for [`grown_to_hold`] to see that it was.
+fn grown_sides(s: &Surface, fb: Extent2d, margins: SideMargins, capped: bool) -> Extent2d {
     let (u, v) = (fb.x_interval(), fb.y_interval());
     let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
     // The least chord speed across the box in one direction, at the other's ends and middle.
@@ -478,7 +490,7 @@ pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent
     // other end: it is grown to its ends at most, past which it would lie over itself (the pin
     // leaves such a side, `SideExtension::Closed`, `surface/extend/analytic.rs`).
     let ends = |axis: ParamAxis| match s {
-        Surface::Nurbs(n) if n.period(axis).is_none() && n.closes_smoothly(axis) => {
+        Surface::Nurbs(n) if capped && n.period(axis).is_none() && n.closes_smoothly(axis) => {
             Some(own_range(n, axis))
         }
         _ => None,

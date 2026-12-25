@@ -3042,3 +3042,89 @@ fn a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period() {
         }
     }
 }
+
+/// A face the whole way round a closed net has no chord there, so its box does not grow and holds
+/// nothing. The net: a circle of 10 in `u`, straight up in `v`, each point raised by 4 times its
+/// `y`. A point 0.9 from the face's bottom rim at the cut is its own foot 3.594 up in `v`, where a margin of 2
+/// read along `v` alone gives 3 past the face (row PF7739). As it is, and the net exchanged.
+#[test]
+fn a_box_round_the_whole_of_a_skewed_net_holds_nothing() {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+        [-10.0, 0.0],
+        [-10.0, -10.0],
+        [0.0, -10.0],
+        [10.0, -10.0],
+        [10.0, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|[x, y]| [0.0, 30.0].map(|v| [*x, *y, v + 4.0 * y]))
+        .collect();
+    let weights = (0..9)
+        .flat_map(|i| [if i % 2 == 0 { 1.0 } else { c }; 2])
+        .collect();
+    let u = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let n = NurbsSurface::new(
+        KnotVector::new(2, u.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    assert!(n.closes_smoothly(ParamAxis::U));
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let foot = s.point(Point2::new(3.9375, 13.594_178));
+    assert!(foot.distance(Point3::new(10.0, 0.0, 10.0)) < 0.9);
+    let face = Extent2d::from_bounds(0.0, 10.0, 4.0, 11.0).unwrap();
+    assert!(grown_to_hold(&s, face, 2.0).is_none());
+    let s = Surface::Nurbs(Arc::new(n.swapped()));
+    let face = Extent2d::from_bounds(10.0, 0.0, 11.0, 4.0).unwrap();
+    assert!(grown_to_hold(&s, face, 2.0).is_none());
+}
+
+/// A net that closes at a crease, a square loop of 10 drawn straight up from one of its corners:
+/// a face 1 from the corner on one side, and a point 0.5 from it on the other, at the net's other
+/// end. The box grown by 2 holds it (row PF7739), as it is and the net exchanged.
+#[test]
+fn a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease() {
+    let loop_ = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 0.0],
+    ];
+    let points = loop_
+        .iter()
+        .flat_map(|[x, y]| [0.0, 5.0].map(|z| [*x, *y, z]))
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 5.0, 5.0]).unwrap(),
+        Net::new(5, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(n.closes(ParamAxis::U) && !n.closes_smoothly(ParamAxis::U));
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let face = Extent2d::from_bounds(0.1, 1.0, 1.5, 4.0).unwrap();
+    let far = Point2::new(3.95, 2.0);
+    assert!(s.point(far).distance(s.point(Point2::new(0.1, 2.0))) < 1.2);
+    let to = grown_to_hold(&s, face, 2.0).unwrap();
+    assert!(
+        to.x_min() < 0.1 && to.x_max() >= 4.0 && to.y_min() <= 1.0,
+        "{to:?}"
+    );
+    let s = Surface::Nurbs(Arc::new(n.swapped()));
+    let face = Extent2d::from_bounds(1.0, 0.1, 4.0, 1.5).unwrap();
+    let to = grown_to_hold(&s, face, 2.0).unwrap();
+    assert!(
+        to.y_min() < 0.1 && to.y_max() >= 4.0 && to.x_min() <= 1.0,
+        "{to:?}"
+    );
+}

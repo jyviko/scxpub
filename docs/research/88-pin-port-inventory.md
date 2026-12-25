@@ -161607,8 +161607,9 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
   margins does too: `grown_by_sides` grows such a net to its ends at most (`NurbsSurface::closes_smoothly`, proved on the control points).
   A net closed at a crease is grown as before; the pin leaves it too.
   `grown_to_hold`, whose box says where every foot within a margin lies, does not stop there: what is past the cut lies at the net's other end, so where
-  the margin reaches an end of a net that closes, or whose ends are within the margin of each other, the box takes the whole direction. Before, its box ran past
-  the end and left the other end out.
+  the margin reaches an end of a net that closes, or whose ends are proved within the margin of each other, the box takes the whole direction. Before, its
+  box ran past the end and left the other end out. It is `None` wherever it was before: a face the whole way round has no chord to grow by. The growth in each
+  direction is read by itself, so on a skewed net the box is no proved bound; that is as it was.
 - **A bore's filling naming its neighbour (three bores, the ring).** `delete_faces` holds what it fills in a box along the deleted faces' own axes
   (PF808), read from planes, cylinders, cones and tori. A net gave none, so a bore turned about the drum was held in a world box
   that its neighbour enters (`MeetsOtherFaces`). `Held::of` now reads a net that is a revolution (`net_revolution`) or flat as the surface it
@@ -161619,5 +161620,6 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
 - **PF8819, read and not cured.** acid-7's twelve rounds as nets are one band with two cycles, as with the body's own faces: the cone is several runs of it, and
   `band_try`'s closure of such a side (PF7688) asks that the cap be a `Surface::Plane`, for the region gate (`bounds_region`). The cap here is a flat net, so
   the band declines and `MixedLoops` is what is left. The rest of that closure on nets has not run.
-- **Tests.** `acid_shells::a_drum_s_bores_of_nets_are_shelled_as_their_own_faces_are` (two and three bores), `a_net_that_closes_smoothly_is_not_grown_past_its_seam`, `a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period`,
+- **Tests.** `acid_shells::a_drum_s_bores_of_nets_are_shelled_as_their_own_faces_are` (two and three bores), `a_net_that_closes_smoothly_is_not_grown_past_its_seam`, `a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period`, `a_box_round_the_whole_of_a_skewed_net_holds_nothing`,
+  `a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease`,
   `a_net_of_a_cylinder_or_a_plane_gives_the_frame_it_would`; the ring is the lab's.
