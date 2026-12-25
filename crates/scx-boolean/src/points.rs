@@ -2522,8 +2522,8 @@ fn ruling_over_rim(
         return None;
     }
     // The seam lies in one half-plane of the axis, so each point of it has one foot on the rim.
-    let (p, t) = rim_foot(ring, round, line.point(along.mid()), reach)?;
-    let (q, u) = rim_foot(ruling, along, p, reach)?;
+    let (p, t, _) = rim_foot(ring, round, line.point(along.mid()), reach)?;
+    let (q, u, _) = rim_foot(ruling, along, p, reach)?;
     (q.distance(p) <= reach).then(|| {
         let mine = Member {
             on: On::Edge { edge: s, t: u },
@@ -2573,8 +2573,8 @@ fn rests_on_rim(
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
     };
-    let (foot, t) = rim_foot(curve, interval, p, reach)?;
-    let off = p - foot;
+    // Read square to the rim: how far past its end the corner stands is no strip of wall.
+    let (foot, t, off) = rim_foot(curve, interval, p, reach)?;
     let wall = match (other.face(g)?.surface(), curve) {
         (Surface::Plane(w), Curve::Line(_)) => Vec3::from(w.frame().z()),
         (Surface::Cone(w), Curve::Circle(_)) => {
@@ -2646,8 +2646,13 @@ fn height_over(wall: &Surface, p: Point3) -> Option<f64> {
 }
 
 /// The foot of `p` on a straight or a round rim, at the rim's end itself where it is past it by
-/// no more than `reach`, with its parameter; `None` past an end by more, or for any other curve.
-fn rim_foot(curve: &Curve, interval: &Extent1d, p: Point3, reach: f64) -> Option<(Point3, f64)> {
+/// no more than `reach`, with its parameter and `p` from the whole line or circle; `None` past an end by more, or for any other curve.
+fn rim_foot(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    reach: f64,
+) -> Option<(Point3, f64, Vec3)> {
     match curve {
         Curve::Line(line) => {
             let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
@@ -2657,16 +2662,17 @@ fn rim_foot(curve: &Curve, interval: &Extent1d, p: Point3, reach: f64) -> Option
             if !(s >= -reach && s <= length + reach) {
                 return None;
             }
+            let off = p - (lo + along * (s / length));
             let s = s.clamp(0.0, length);
             let t = interval.min() + (interval.max() - interval.min()) * (s / length);
-            Some((lo + along * (s / length), t))
+            Some((lo + along * (s / length), t, off))
         }
         Curve::Circle(ring) => {
             let r = ring.radius().mm();
             let at = ring.invert(p, Some(interval)).into_foot().at;
             let t = at.clamp(interval.min(), interval.max());
             // Past an end the foot is the end, `p` off it along the rim by its turn.
-            ((at - t).abs() * r <= reach).then(|| (ring.point(t), t))
+            ((at - t).abs() * r <= reach).then(|| (ring.point(t), t, p - ring.point(at)))
         }
         _ => None,
     }
