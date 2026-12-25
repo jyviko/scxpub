@@ -2500,8 +2500,8 @@ pub(crate) fn run_on(
 /// (see [`crate::trace`]). A rail that must run on further at one
 /// end (`further`) may take the turn the other end does not need: where the other end's rails
 /// all crossed their edges inside its trace, at `crossed` past its vertex at most, that end
-/// is run to `crossed` and this one up to `g` less it, so the two runs past the ends never
-/// reach the same section and no point of the spine is held twice. The trace takes both runs
+/// is run to `crossed` and this one up to `g` less it, so the two runs past the ends do not
+/// overlap: where they take the whole turn between them they meet in one section. The trace takes both runs
 /// as given where they fit in the turn together ([`turn_shared`]). A hinge's knuckle cap
 /// circle, open 26.9° where the leaf joins it, has its rail on the cap's plane cross the
 /// leaf's side 17.9° past one end and its top 3.3° past the other: the closing extension
