@@ -805,14 +805,12 @@ enum Judged {
 
 /// `stated` against what was built: whether they are at most `limit` apart, in their own unit;
 /// not when that is no number. Nothing is said of values past what a number holds: not where one
-/// of the two is, where there is no `limit` for the size, or where both the distance and the limit
-/// are. A distance past it alone is a difference.
+/// of the two or the distance between them is, or where there is no `limit` for the size. A
+/// distance that comes out infinite may be one that a number just holds, rounded up.
 fn near(stated: Value, found: Value, limit: Option<f64>) -> Judged {
     let off = stated.distance(found).unwrap_or(f64::NAN);
-    let Some(limit) = limit.filter(|limit| {
-        let past = off.is_infinite() && limit.is_infinite();
-        stated.is_finite() && found.is_finite() && !past
-    }) else {
+    let known = stated.is_finite() && found.is_finite() && off.is_finite();
+    let Some(limit) = limit.filter(|_| known) else {
         return Judged::Skipped(Why::TooLarge);
     };
     let compared = Some(Compared { off, limit });

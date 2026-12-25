@@ -24,6 +24,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft::two_prod;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -2084,6 +2085,78 @@ fn nurbs_wires_reach_their_true_box_within_the_tolerance() {
         assert_eq!(got.outer, body_box(&body));
         assert_inner("wire", &got, truth, 1e-3 * zone(&body) + 1e-12);
     }
+}
+
+/// PF8904: `inner_error` bounds how far the values reached are from the true box where a point's
+/// evaluation cancels, on whichever side of it they come out.
+///
+/// A circle of radius R about (-R, -R, 0) in the plane z = 0, its frame's x at an angle: along x
+/// it reaches -R + R h, h the length of the x parts of the frame's two axes. As h² = 1 + d for a d
+/// of a few roundings (found with error-free products), that is R d / 2 to a part in 1e16 of
+/// itself, and the same along y. A point there is the difference of two numbers of size R.
+#[test]
+fn the_error_of_the_values_reached_holds_where_they_cancel() {
+    for r in [1e6, 1e9, 1e12] {
+        for i in 0..200 {
+            let a = 0.01 + 0.031 * f64::from(i);
+            let f = frame(
+                [-r, -r, 0.0],
+                [0.0, 0.0, 1.0],
+                [fmath::cos(a), fmath::sin(a), 0.0],
+            );
+            let circle = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let got = boxes(&wire(&Curve::Circle(circle), 0.0, TAU), None);
+            let top = |x: f64, y: f64| {
+                let ((xx, lost_x), (yy, lost_y)) = (two_prod(x, x), two_prod(y, y));
+                let lost = lost_x + lost_y;
+                let (big, small) = (xx.max(yy), xx.min(yy));
+                0.5 * r * ((big - 1.0) + small + lost)
+            };
+            let (x, y) = (f.x(), f.y());
+            let error = got.inner_error()[1];
+            let reached = got.inner.max();
+            for (truth, reached, error) in [
+                (top(x.x, y.x), reached.x, error[0]),
+                (top(x.y, y.y), reached.y, error[1]),
+            ] {
+                let off = (reached - truth).abs();
+                assert!(off <= error, "{r:e} {i}: {off:e} past {error:e}");
+                assert!(error <= 2e-5 + 1e-14 * r, "{r:e} {i}: {error:e}");
+            }
+        }
+    }
+}
+
+/// PF8904: a rational curve in a plane x = X has X for its largest x and its least, exactly, while
+/// the float value of a point of it is a quotient of two rounded sums and can come out past X. The
+/// certified side, a rounding or two past X, then lies nearer to that value than X does, and only
+/// a point proved to be reached bounds the error. X is far out, where the zone the box is grown by
+/// is less than a coordinate's last place.
+#[test]
+fn a_value_reached_past_the_true_side_is_within_the_error() {
+    let mut past = 0;
+    for i in 0..600 {
+        let k = f64::from(i);
+        let x = 1.9e12 + 1234.567 * k;
+        let weights = (0..7u32).map(|j| 1.0 + 0.9 * fmath::sin(k + 1.7 * f64::from(j)));
+        let points: Vec<[f64; 3]> = (0..7u32)
+            .map(|j| [x, 10.0 * f64::from(j), f64::from(j % 2)])
+            .collect();
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.21, 0.47, 0.83, 1.0, 1.0, 1.0, 1.0];
+        let curve = nurbs_curve(3, &knots, &points, Some(weights.collect()));
+        let got = boxes(&wire(&curve, 0.0, 1.0), None);
+        let [low, high] = got.inner_error();
+        for (reached, side, error, sign) in [
+            (got.inner.max().x, got.outer.max().x, high[0], 1.0),
+            (got.inner.min().x, got.outer.min().x, low[0], -1.0),
+        ] {
+            let off = (reached - x).abs();
+            assert!(off <= error, "{i}: {off:e} past {error:e}");
+            assert!(error <= 1e-14 * x, "{i}: {error:e}");
+            past += usize::from(sign * (side - reached) < sign * (reached - x));
+        }
+    }
+    assert!(past > 0, "no value came out past the true side");
 }
 
 // ---- conic spans in closed form (PF1689, SD222) ---------------------------------------------

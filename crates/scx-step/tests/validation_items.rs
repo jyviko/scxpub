@@ -1167,7 +1167,8 @@ fn boxed(body: &Brep) -> Boxed {
 }
 
 /// The box of a curved body that stands at a slant is that of its points, with an error that
-/// holds, and is right when it is read back.
+/// holds, and is right when it is read back; so it is of the same body moved by 2^20 and by 2^29 mm
+/// along each axis, where a coordinate has 1e-10 and 1e-7 mm to its last place.
 /// - A cylinder of radius 3 and height 10 from the origin along a = (0.48, 0.6, 0.64): on axis i it
 ///   reaches 3 √(1 - aᵢ²) before the origin, and 10 aᵢ more than that past it.
 /// - A torus of radii 8 and 2 about (1, 2, 3) with that axis: 8 √(1 - aᵢ²) + 2 to either side.
@@ -1177,48 +1178,61 @@ fn boxed(body: &Brep) -> Boxed {
 ///   control points is higher by 4.9 mm. Along x it ends with its edges, at 0 and 19.2.
 #[test]
 fn the_box_of_a_slanting_curved_body_is_that_of_its_points() {
-    let axis = [0.48, 0.6, 0.64];
-    let slant = |o: [f64; 3]| frame(o, axis, [0.8, 0.0, -0.6]);
-    let across = axis.map(|a: f64| (1.0 - a * a).sqrt());
-    let mm = Length::from_mm;
-    let rod = run(|cx| scx_make::cylinder(&slant([0.0; 3]), mm(3.0), mm(10.0), cx));
-    let ring = run(|cx| scx_make::torus(&slant([1.0, 2.0, 3.0]), mm(8.0), mm(2.0), cx));
-    let mut net = Vec::new();
-    for (i, x) in [0.0, 10.0, 20.0].into_iter().enumerate() {
-        for (j, y) in [0.0, 5.0, 10.0].into_iter().enumerate() {
-            let z = if i == 1 && j == 1 { 8.0 } else { 0.0 };
-            net.push([0.96 * x - 0.28 * z, y, 0.28 * x + 0.96 * z]);
+    for far in [0.0, 1_048_576.0, 536_870_912.0] {
+        let axis = [0.48, 0.6, 0.64];
+        let slant = |o: [f64; 3]| frame(o, axis, [0.8, 0.0, -0.6]);
+        let across = axis.map(|a: f64| (1.0 - a * a).sqrt());
+        let mm = Length::from_mm;
+        let rod = run(|cx| scx_make::cylinder(&slant([far; 3]), mm(3.0), mm(10.0), cx));
+        let ring = run(|cx| {
+            scx_make::torus(
+                &slant([1.0 + far, 2.0 + far, 3.0 + far]),
+                mm(8.0),
+                mm(2.0),
+                cx,
+            )
+        });
+        let mut net = Vec::new();
+        for (i, x) in [0.0, 10.0, 20.0].into_iter().enumerate() {
+            for (j, y) in [0.0, 5.0, 10.0].into_iter().enumerate() {
+                let z = if i == 1 && j == 1 { 8.0 } else { 0.0 };
+                net.push([0.96 * x - 0.28 * z, y, 0.28 * x + 0.96 * z].map(|x| x + far));
+            }
         }
-    }
-    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-    let net = Net::new(3, 3, net).unwrap();
-    let net = NurbsSurface::new(knots.clone(), knots, net, None).unwrap();
-    let bump = run(|cx| scx_make::nurbs_sheet(net, None, cx));
-    let u: f64 = 0.5 + 5.6 / 15.36;
-    let around = [0, 1, 2].map(|i| 8.0 * across[i] + 2.0);
-    for (body, low, high) in [
-        (
-            rod.unwrap().body,
-            across.map(|c| -3.0 * c),
-            [0, 1, 2].map(|i| 10.0 * axis[i] + 3.0 * across[i]),
-        ),
-        (
-            ring.unwrap().body,
-            [0, 1, 2].map(|i| (i + 1) as f64 - around[i]),
-            [0, 1, 2].map(|i| (i + 1) as f64 + around[i]),
-        ),
-        (
-            bump.unwrap().body,
-            [0.0; 3],
-            [19.2, 10.0, 5.6 * u + 7.68 * u * (1.0 - u)],
-        ),
-    ] {
-        let (corners, error, omitted, read) = boxed(&body);
-        assert!(omitted.is_empty(), "{omitted:?}");
-        let off = Value::Box(corners.unwrap()).distance(Value::Box([low, high]));
-        let off = off.unwrap();
-        assert!(off <= error && error <= 1e-3, "{off} {error} {corners:?}");
-        assert_eq!(read, [Outcome::Matches]);
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 3, net).unwrap();
+        let net = NurbsSurface::new(knots.clone(), knots, net, None).unwrap();
+        let bump = run(|cx| scx_make::nurbs_sheet(net, None, cx));
+        let u: f64 = 0.5 + 5.6 / 15.36;
+        let around = [0, 1, 2].map(|i| 8.0 * across[i] + 2.0);
+        for (body, low, high) in [
+            (
+                rod.unwrap().body,
+                across.map(|c| -3.0 * c),
+                [0, 1, 2].map(|i| 10.0 * axis[i] + 3.0 * across[i]),
+            ),
+            (
+                ring.unwrap().body,
+                [0, 1, 2].map(|i| (i + 1) as f64 - around[i]),
+                [0, 1, 2].map(|i| (i + 1) as f64 + around[i]),
+            ),
+            (
+                bump.unwrap().body,
+                [0.0; 3],
+                [19.2, 10.0, 5.6 * u + 7.68 * u * (1.0 - u)],
+            ),
+        ] {
+            let (corners, error, omitted, read) = boxed(&body);
+            assert!(omitted.is_empty(), "{omitted:?}");
+            let off = Value::Box(corners.unwrap().map(|c| c.map(|x| x - far)))
+                .distance(Value::Box([low, high]));
+            let off = off.unwrap();
+            assert!(
+                off <= error && error <= 1e-3,
+                "{far}: {off} {error} {corners:?}"
+            );
+            assert_eq!(read, [Outcome::Matches]);
+        }
     }
 }
 
@@ -1418,7 +1432,7 @@ fn values_past_a_number_are_no_match() {
         opened.boxes.insert(0, b);
         stated_outcome(&opened.compare())
     };
-    assert_ne!(of(0.0, 1e160), Outcome::Matches);
+    assert!(matches!(of(0.0, 1e160), Outcome::Differs { .. }));
     assert_eq!(of(-1.7e308, 1.7e308), not(Why::TooLarge));
 
     let ex = scx_p21::parse(&stating(&[&body], "")).unwrap().exchange;
@@ -1440,5 +1454,19 @@ fn values_past_a_number_are_no_match() {
         stated_outcome(&compare(&opened.ex, &opened.found().within(limits)))
     };
     assert_eq!(of(10.0), not(Why::TooLarge));
-    assert!(matches!(of(5e-3), Outcome::Differs { .. }));
+    assert_eq!(of(5e-3), not(Why::TooLarge));
+
+    // A distance that a number just holds, but which rounds past it: with the greatest of limits it
+    // is within it, and the length found cannot say so.
+    let far = [1.718_772_363_573_539e308, 5.268_037_294_352_897e307, 0.0];
+    let centre = property(
+        [shape, context, mm],
+        "#9020",
+        &format!("#9020={};\n", point("centre point", far)),
+    );
+    let opened = open(&stating(&[&body], &centre));
+    let mut limits = Limits::default();
+    limits.centre = Near::new(f64::MAX, 0.0);
+    let report = compare(&opened.ex, &opened.found().within(limits));
+    assert_eq!(stated_outcome(&report), not(Why::TooLarge));
 }

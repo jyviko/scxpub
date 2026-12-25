@@ -158,14 +158,71 @@ pub struct TightBox {
     /// The certified box, holding the true box: grown by the accuracy and the zone, as
     /// [`tight_box`] gives it.
     pub outer: Extent3d,
+    /// Per side ([`slot`]), a value `sign * coordinate` is proved to reach at a point of the
+    /// entity: the low end of an enclosure of such a point, or its exact coordinate. `-inf`
+    /// where none is known.
+    held: [f64; 6],
 }
 
 impl TightBox {
-    fn union(self, b: Self) -> Self {
+    /// The box about both.
+    #[must_use]
+    pub fn union(self, b: Self) -> Self {
+        let mut held = self.held;
+        raise(&mut held, b.held);
         Self {
             inner: self.inner.union(b.inner),
             outer: self.outer.union(b.outer),
+            held,
         }
+    }
+
+    /// How far each coordinate of `inner`'s least and greatest corner may be from the true
+    /// box's, rounded up. A side of the true box (that of the entity's curves, surfaces and
+    /// points as the body has them) is at most `outer`'s and at least a value proved to be
+    /// reached, so the bound holds on both sides of the float value `inner` has: it may be
+    /// past the entity by the rounding of a point's evaluation, which cancels for a part far
+    /// from its frame's origin. Infinite where no point is proved to reach near the side.
+    #[must_use]
+    pub fn inner_error(&self) -> [[f64; 3]; 2] {
+        let (out, inn) = (signed_sides(self.outer), signed_sides(self.inner));
+        let mut off = [f64::INFINITY; 6];
+        for (off, ((o, n), h)) in off.iter_mut().zip(out.iter().zip(inn).zip(self.held)) {
+            *off = round_up(o - n).max(round_up(n - h)).max(0.0);
+        }
+        let [hx, lx, hy, ly, hz, lz] = off;
+        [[lx, ly, lz], [hx, hy, hz]]
+    }
+}
+
+/// A box's sides as [`slot`] has them, each the largest `sign * coordinate`.
+fn signed_sides(b: Extent3d) -> [f64; 6] {
+    let (lo, hi) = (b.min(), b.max());
+    [hi.x, -lo.x, hi.y, -lo.y, hi.z, -lo.z]
+}
+
+/// Each of `held` raised to that of `by`.
+fn raise(held: &mut [f64; 6], by: [f64; 6]) {
+    for (h, b) in held.iter_mut().zip(by) {
+        *h = h.max(b);
+    }
+}
+
+/// A value `dir . S` is proved to reach at `at` in uv: the low end of its enclosure there;
+/// `-inf` where it has none.
+fn proved_at(face: Face<'_>, dir: Vec3, at: Point2) -> f64 {
+    Extent2d::from_point(at)
+        .and_then(|cell| face.surface().range_along(dir, cell))
+        .filter(|r| r.is_finite())
+        .map_or(f64::NEG_INFINITY, |r| r.lo)
+}
+
+/// `sign` along `axis`.
+fn along_axis(axis: usize, sign: f64) -> Vec3 {
+    match axis {
+        0 => Vec3::new(sign, 0.0, 0.0),
+        1 => Vec3::new(0.0, sign, 0.0),
+        _ => Vec3::new(0.0, 0.0, sign),
     }
 }
 
@@ -318,10 +375,11 @@ fn slot(axis: usize, sign: f64) -> usize {
 
 /// What the body's pass has boxed so far ([`Run::whole`]), per side ([`slot`]) as the
 /// largest `sign * coordinate`: the outer side (grown, certified) and the inner one (a
-/// value reached at a point of the body).
+/// value reached at a point of the body), with the value proved to be reached.
 struct SoFar {
     outer: [f64; 6],
     inner: [f64; 6],
+    held: [f64; 6],
 }
 
 impl SoFar {
@@ -343,12 +401,9 @@ impl SoFar {
     /// `loose` box: a side whose search found nothing above the floor adds nothing outside
     /// (the box so far holds it); every inner side is a value reached.
     fn add(&mut self, raw: TightBox, floor: [f64; 6], margin: f64, loose: Option<Extent3d>) {
-        let sides = |b: Extent3d| {
-            let (lo, hi) = (b.min(), b.max());
-            [hi.x, -lo.x, hi.y, -lo.y, hi.z, -lo.z]
-        };
-        let (out, inn) = (sides(raw.outer), sides(raw.inner));
-        let cap = loose.map_or([f64::INFINITY; 6], sides);
+        let (out, inn) = (signed_sides(raw.outer), signed_sides(raw.inner));
+        let cap = loose.map_or([f64::INFINITY; 6], signed_sides);
+        raise(&mut self.held, raw.held);
         for i in 0..6 {
             let (Some(&o), Some(&n), Some(&f), Some(&c)) =
                 (out.get(i), inn.get(i), floor.get(i), cap.get(i))
@@ -372,6 +427,7 @@ impl SoFar {
         Some(TightBox {
             outer: Extent3d::from_bounds(-nx, -ny, -nz, ox, oy, oz)?,
             inner: Extent3d::from_bounds(-jx, -jy, -jz, ix, iy, iz)?,
+            held: self.held,
         })
     }
 }
@@ -504,7 +560,11 @@ impl Run<'_> {
                 let no_box = BodyqError::Defect(BodyqDefect::NoNormal { at: e });
                 let inner = Extent3d::from_point(v.point()).ok_or(no_box)?;
                 let outer = grown(Some(inner), self.margin(acc)).ok_or(no_box)?;
-                Ok(TightBox { inner, outer })
+                Ok(TightBox {
+                    inner,
+                    outer,
+                    held: signed_sides(inner),
+                })
             }
             Entity::Edge(id) => {
                 self.body.edge(id).ok_or(no)?;
@@ -560,6 +620,7 @@ impl Run<'_> {
         let mut so_far = SoFar {
             outer: UNSEEDED,
             inner: UNSEEDED,
+            held: UNSEEDED,
         };
         // The defect for a box that does not close, named by the first entity added (each
         // side of a finite search is finite, so only a NaN can leave one open).
@@ -641,6 +702,7 @@ impl Run<'_> {
         // The loose box holds the same set, so the two meet.
         Ok(TightBox {
             inner: raw.inner,
+            held: raw.held,
             outer: edge
                 .bounding_box()
                 .and_then(|b| out.intersect(b))
@@ -708,7 +770,11 @@ impl Run<'_> {
         match input {
             EdgeIn::Point(p) => {
                 let b = Extent3d::from_point(*p).ok_or(no)?;
-                Ok(TightBox { inner: b, outer: b })
+                Ok(TightBox {
+                    inner: b,
+                    outer: b,
+                    held: signed_sides(b),
+                })
             }
             EdgeIn::Curve(curve, iv) => {
                 let mut sides = Sides::default();
@@ -729,7 +795,8 @@ impl Run<'_> {
 
     /// An upper bound of `sign * coordinate(axis)` over `curve` on `iv`, within about `tol`
     /// of the largest, with the largest value reached at a point of the curve the search
-    /// evaluated (the middle of its enclosure, the float value); `None` where the curve cannot be enclosed.
+    /// evaluated (the middle of its enclosure, the float value) and one it is proved to
+    /// reach (the enclosure's low end); `None` where the curve cannot be enclosed.
     fn curve_max(
         &mut self,
         curve: &Curve,
@@ -742,6 +809,7 @@ impl Run<'_> {
         let value = |p: Point3<Ivl>| signed(pick(p.x, p.y, p.z, axis), sign);
         let mut best = f64::NEG_INFINITY;
         let mut reached = f64::NEG_INFINITY;
+        let mut held = f64::NEG_INFINITY;
         for (end, t) in [iv.min(), iv.max()].into_iter().enumerate() {
             let v = value(points.end(curve, end, t));
             if !v.is_finite() {
@@ -749,6 +817,7 @@ impl Run<'_> {
             }
             best = best.max(v.hi);
             reached = reached.max(v.mid());
+            held = held.max(v.lo);
         }
         // A line, circle or ellipse: its largest is at an end or at the one interior peak,
         // which has a closed form. No cell is searched.
@@ -757,11 +826,13 @@ impl Run<'_> {
                 let v = value(curve.point_over(Ivl::from(at)));
                 if v.is_finite() {
                     reached = reached.max(v.mid());
+                    held = held.max(v.lo);
                 }
             }
             return Ok(Some(Side {
                 outer: best.max(top.top),
                 inner: reached,
+                held,
             }));
         }
         if let Some((corners, scanned)) = polyline_max(curve, iv, axis, sign) {
@@ -771,6 +842,7 @@ impl Run<'_> {
             return Ok(Some(Side {
                 outer: best.max(corners),
                 inner: reached.max(corners),
+                held: held.max(corners),
             }));
         }
         let (mut stack, cap) = match hull_scan(curve, iv, axis, sign, tol, best, points) {
@@ -778,6 +850,17 @@ impl Run<'_> {
                 // One unit for every 256 spans read.
                 self.charge(1 + scan.scanned / 256)?;
                 best = best.max(scan.floor);
+                held = held.max(scan.held);
+                // The scan's own values are float ones: the best is enclosed once, where it
+                // passes what is proved.
+                if let Some(t) = scan.at
+                    && scan.reached > held
+                {
+                    let v = value(curve.point_over(Ivl::from(t)));
+                    if v.is_finite() {
+                        held = held.max(v.lo);
+                    }
+                }
                 reached = reached.max(scan.reached);
                 (scan.loose, scan.cap)
             }
@@ -817,6 +900,7 @@ impl Run<'_> {
                 let m = value(curve.point_over(Ivl::from(mid)));
                 if m.is_finite() {
                     reached = reached.max(m.mid());
+                    held = held.max(m.lo);
                 }
                 let half = round_up((b - mid).max(mid - a));
                 let mean = m + slope * Ivl::new(-half, half);
@@ -840,6 +924,7 @@ impl Run<'_> {
                     let m = value(curve.point_over(Ivl::from(mid)));
                     if m.is_finite() {
                         reached = reached.max(m.mid());
+                        held = held.max(m.lo);
                     }
                 }
                 continue;
@@ -858,6 +943,7 @@ impl Run<'_> {
         Ok(Some(Side {
             outer: best.max(cap),
             inner: reached,
+            held,
         }))
     }
 
@@ -891,6 +977,7 @@ impl Run<'_> {
         }
         Ok(TightBox {
             inner: raw.inner,
+            held: raw.held,
             outer: loose.and_then(|l| out.intersect(l)).unwrap_or(out),
         })
     }
@@ -959,6 +1046,7 @@ impl Run<'_> {
         let TightBox {
             inner: edges_in,
             outer: edges,
+            held: edges_held,
         } = edges.ok_or(fail)?;
         let uv = face
             .uv_box()
@@ -986,6 +1074,8 @@ impl Run<'_> {
                 let floor = self.floor.get(slot(axis, sign)).copied();
                 let seen = floor.map_or(on_edges, |f| on_edges.max(f));
                 let mut reached = side_of(edges_in);
+                let mut held =
+                    (edges_held.get(slot(axis, sign)).copied()).unwrap_or(f64::NEG_INFINITY);
                 // The closed forms first (the "sure box": the boundary's closed forms and the
                 // surface's own extreme): a plane or cylinder has no interior extreme to add,
                 // a cone's is its apex, a sphere's and torus's one point, a revolution about a
@@ -997,9 +1087,19 @@ impl Run<'_> {
                 };
                 let sure = match interior {
                     Interior::Boundary => Some(on_edges),
-                    Interior::Peak { top, at, value } => {
+                    Interior::Peak {
+                        top,
+                        at,
+                        value,
+                        foot,
+                    } => {
                         if at == Some(UvSide::Inside) {
                             reached = reached.max(value);
+                            if let Some(q) = foot
+                                && value > held
+                            {
+                                held = held.max(proved_at(face, along_axis(axis, sign), q));
+                            }
                         }
                         if top <= seen + tol {
                             Some(seen.max(top))
@@ -1041,6 +1141,7 @@ impl Run<'_> {
                             let lower = floor.map_or(reached, |f| reached.max(f));
                             let side = self.interior_max(face, uv, axis, sign, seen, lower, tol)?;
                             reached = reached.max(side.inner);
+                            held = held.max(side.held);
                             side.outer
                         }
                     }
@@ -1051,6 +1152,7 @@ impl Run<'_> {
                     Side {
                         outer: best,
                         inner: reached,
+                        held,
                     },
                 );
             }
@@ -1187,18 +1289,22 @@ impl Run<'_> {
                     top,
                     at: None,
                     value: f64::NEG_INFINITY,
+                    foot: None,
                 };
             };
             let x = s.point(q);
             let value = sign * pick(x.x, x.y, x.z, axis);
-            // A point on the boundary (within the rounding: `Near`) is the face's too.
-            let held = value.is_finite()
-                && top - value <= tol
-                && matches!(face.contains_uv(q), Some(UvSide::Inside | UvSide::Near));
+            // A point on the boundary (within the rounding: `Near`) is the face's too, but is
+            // not proved to be: what is proved there is the boundary's own.
+            let side = (value.is_finite() && top - value <= tol)
+                .then(|| face.contains_uv(q))
+                .flatten();
+            let held = matches!(side, Some(UvSide::Inside | UvSide::Near));
             Interior::Peak {
                 top,
                 at: held.then_some(UvSide::Inside),
                 value,
+                foot: (side == Some(UvSide::Inside)).then_some(q),
             }
         };
         let mut out = [Interior::Search; 6];
@@ -1232,12 +1338,7 @@ impl Run<'_> {
                 // from its radial part to `sign` along `axis`, about `z`.
                 let q = w.and_then(|(v, w)| {
                     let radial = w - z * w.dot(z);
-                    let d = pick(
-                        Vec3::new(sign, 0.0, 0.0),
-                        Vec3::new(0.0, sign, 0.0),
-                        Vec3::new(0.0, 0.0, sign),
-                        axis,
-                    );
+                    let d = along_axis(axis, sign);
                     let (c, sn) = (radial.dot(d), z.cross(radial).dot(d));
                     let u = match turn {
                         // A turn is periodic over `[0, 1]`: the face's copy of it.
@@ -1297,7 +1398,8 @@ impl Run<'_> {
     /// An upper bound of `sign * coordinate(axis)` over the face, given `best` as an upper
     /// bound over its boundary: the larger of `best` and the cells of the interior search;
     /// with the largest value reached at the middle of a cell taken whole that the face's
-    /// region proves inside it (`NEG_INFINITY` where none is).
+    /// region proves inside it, and what is proved to be reached there (`NEG_INFINITY` where
+    /// none is).
     fn interior_max(
         &mut self,
         face: Face<'_>,
@@ -1309,23 +1411,20 @@ impl Run<'_> {
         tol: f64,
     ) -> Res<Side> {
         let surf = |()| BodyqError::Defect(BodyqDefect::Surface { face: face.id() });
-        let dir = match axis {
-            0 => Vec3::new(sign, 0.0, 0.0),
-            1 => Vec3::new(0.0, sign, 0.0),
-            _ => Vec3::new(0.0, 0.0, sign),
-        };
+        let dir = along_axis(axis, sign);
         let mut reached = f64::NEG_INFINITY;
+        // Where `reached` is.
+        let mut at: Option<Point2> = None;
         // A cell taken whole adds its middle's value to `reached` where the region proved
         // the cell inside the face (the test the search makes anyway).
-        let reach = |reached: &mut f64, cell: Extent2d, inside: bool| {
+        let reach = |reached: &mut f64, at: &mut Option<Point2>, cell: Extent2d, inside: bool| {
             if inside {
                 let (lo, hi) = (cell.min(), cell.max());
-                let q = face
-                    .surface()
-                    .point(Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)));
+                let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+                let q = face.surface().point(mid);
                 let v = sign * pick(q.x, q.y, q.z, axis);
-                if v.is_finite() {
-                    *reached = reached.max(v);
+                if v.is_finite() && v > *reached {
+                    (*reached, *at) = (v, Some(mid));
                 }
             }
         };
@@ -1401,7 +1500,7 @@ impl Run<'_> {
             };
             let (Some(c0), Some(c1)) = (c0, c1) else {
                 best = best.max(a.range.hi);
-                reach(&mut reached, cell, inside);
+                reach(&mut reached, &mut at, cell, inside);
                 continue;
             };
             // A cell no more than the tolerance above a value reached (the boundary's, the
@@ -1412,15 +1511,20 @@ impl Run<'_> {
                 || depth >= MAX_DEPTH
             {
                 best = best.max(a.range.hi);
-                reach(&mut reached, cell, inside);
+                reach(&mut reached, &mut at, cell, inside);
                 continue;
             }
             stack.push((c1, depth + 1));
             stack.push((c0, depth + 1));
         }
+        // Enclosed once, and only where it passes the values known before.
+        let held = at
+            .filter(|_| reached > lower)
+            .map_or(f64::NEG_INFINITY, |q| proved_at(face, dir, q));
         Ok(Side {
             outer: best,
             inner: reached,
+            held,
         })
     }
 }
@@ -1572,11 +1676,13 @@ enum Interior {
     /// and where the face lies against the point that reaches it (`None` when its region
     /// cannot tell). The face's largest is `top` where it holds the point and the boundary's
     /// where it proves it outside.
-    /// `value` is the float value at that point, which a face holding it reaches.
+    /// `value` is the float value at that point, which a face holding it reaches, and `foot`
+    /// the point in uv where the face is proved to hold it.
     Peak {
         top: f64,
         at: Option<UvSide>,
         value: f64,
+        foot: Option<Point2>,
     },
     /// No closed form: the cells decide (a NURBS or procedural surface, a horn torus).
     Search,
@@ -1648,9 +1754,13 @@ struct HullScan {
     /// searched), never by this value, so a float point (a few hundred instructions) serves
     /// where an enclosure cost thousands (PF1689, staper).
     floor: f64,
-    /// The largest float value there (the middle of each enclosure): a value the curve
+    /// The largest float value there and at the spans' closed-form peaks: a value the curve
     /// reaches, up to rounding.
     reached: f64,
+    /// The parameter `reached` is at; `None` where it is a control point's.
+    at: Option<f64>,
+    /// The largest coordinate of a control point the curve passes through there: exact.
+    held: f64,
     /// The largest top over the spans left out of `loose`: a control hull's, or a conic
     /// span's closed form.
     cap: f64,
@@ -1712,6 +1822,8 @@ fn hull_scan(
     let mut spans: Vec<(f64, f64, f64, bool)> = Vec::new();
     let mut floor = f64::NEG_INFINITY;
     let mut reached = f64::NEG_INFINITY;
+    let mut at = None;
+    let mut held = f64::NEG_INFINITY;
     let first = knots.partition_point(|&k| k <= a).checked_sub(1)?;
     for i in first..knots.len().saturating_sub(1) {
         let (k0, k1) = (*knots.get(i)?, *knots.get(i + 1)?);
@@ -1751,15 +1863,19 @@ fn hull_scan(
         // reads as before.)
         if let Some((peak, end)) = conic {
             if let Some(t) = peak.at {
-                let v = value(k0 + t * (k1 - k0));
-                if v.is_finite() {
-                    reached = reached.max(v);
+                let t = (k0 + t * (k1 - k0)).clamp(k0, k1);
+                let v = value(t);
+                if v.is_finite() && v > reached {
+                    (reached, at) = (v, Some(t));
                 }
             }
             if s1 < b {
                 // The span ends at its last control point (a knot of multiplicity 2).
                 floor = floor.max(end);
-                reached = reached.max(end);
+                held = held.max(end);
+                if end > reached {
+                    (reached, at) = (end, None);
+                }
             }
             spans.push((s0, s1, peak.top, true));
             continue;
@@ -1779,7 +1895,9 @@ fn hull_scan(
                 return None;
             }
             floor = floor.max(v);
-            reached = reached.max(v);
+            if v > reached {
+                (reached, at) = (v, Some(s1));
+            }
         }
         spans.push((s0, s1, top, false));
     }
@@ -1796,6 +1914,8 @@ fn hull_scan(
     Some(HullScan {
         floor,
         reached,
+        at,
+        held,
         cap,
         loose,
         scanned: spans.len() as u64,
@@ -1892,19 +2012,19 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
                 top,
                 at: face.contains_uv(foot),
                 value: sign * pick3(p),
+                foot: Some(foot),
             }
         }
         Surface::Cone(c) => {
             let pole = c.pole();
             let top = up(sign * pick3(pole.point));
-            let at = uv.and_then(|b| {
-                let u = 0.5 * (b.min().x + b.max().x);
-                face.contains_uv(Point2::new(u, pole.v))
-            });
+            let foot = uv.map(|b| Point2::new(0.5 * (b.min().x + b.max().x), pole.v));
+            let at = foot.and_then(|foot| face.contains_uv(foot));
             Interior::Peak {
                 top,
                 at,
                 value: sign * pick3(pole.point),
+                foot,
             }
         }
         Surface::Torus(t) => {
@@ -1938,6 +2058,7 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
                 top,
                 at: face.contains_uv(foot),
                 value: sign * pick3(p),
+                foot: Some(foot),
             }
         }
         _ => Interior::Search,
@@ -2087,11 +2208,13 @@ fn locate(vr: Extent1d, f: impl Fn(f64) -> f64) -> Option<f64> {
     Some(if y.is_finite() && y >= yn { v } else { at(n) })
 }
 
-/// One side of a box: the certified bound and the value reached (`sign * coordinate`).
+/// One side of a box: the certified bound, the value reached (`sign * coordinate`) and the
+/// value proved to be reached.
 #[derive(Clone, Copy)]
 struct Side {
     outer: f64,
     inner: f64,
+    held: f64,
 }
 
 /// The six sides of a box as they are found, by axis and sign.
@@ -2099,10 +2222,15 @@ struct Side {
 struct Sides {
     lo: [(f64, f64); 3],
     hi: [(f64, f64); 3],
+    /// As [`TightBox`] has them: all six are put.
+    held: [f64; 6],
 }
 
 impl Sides {
     fn put(&mut self, axis: usize, sign: f64, side: Side) {
+        if let Some(h) = self.held.get_mut(slot(axis, sign)) {
+            *h = side.held;
+        }
         let slot = if sign > 0.0 {
             self.hi.get_mut(axis)
         } else {
@@ -2124,7 +2252,11 @@ impl Sides {
         let (l, h) = (self.lo, self.hi);
         let outer = Extent3d::from_bounds(l[0].0, l[1].0, l[2].0, h[0].0, h[1].0, h[2].0)?;
         let inner = Extent3d::from_bounds(l[0].1, l[1].1, l[2].1, h[0].1, h[1].1, h[2].1)?;
-        Some(TightBox { inner, outer })
+        Some(TightBox {
+            inner,
+            outer,
+            held: self.held,
+        })
     }
 }
 

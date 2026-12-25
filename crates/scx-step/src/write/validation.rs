@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::{BodyqError, tight_body_boxes};
+use scx_bodyq::{BodyqError, TightBox, tight_body_boxes};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{Brep, Face, FaceId, FaceSide};
 use scx_mass::{MassError, MassSpec, RelAccuracy, face_area_moment, mass};
@@ -260,7 +260,8 @@ const CORNER: f64 = 1e-3;
 pub(crate) struct Bounds {
     /// The least and the greatest corner, by the values the bodies' points reach.
     pub corners: [[f64; 3]; 2],
-    /// A bound: the certified box holds the true one, which holds the points reached.
+    /// A bound: the true box is inside the certified one, and holds points proved to be the
+    /// body's ([`TightBox::inner_error`]).
     pub error: f64,
 }
 
@@ -280,28 +281,17 @@ impl Bounds {
 
 /// The box about a part's bodies; `None` when they have no face.
 pub(crate) fn bounds(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Option<Bounds>, BodyqError> {
-    let mut all: Option<[Extent3d; 2]> = None;
+    let mut all: Option<TightBox> = None;
     for b in bodies.iter().filter(|b| b.faces().len() > 0) {
         let one = tight_body_boxes(b, cx)?;
-        all = Some(match all {
-            Some([inner, outer]) => [inner.union(one.inner), outer.union(one.outer)],
-            None => [one.inner, one.outer],
-        });
+        all = Some(all.map_or(one, |all| all.union(one)));
     }
-    Ok(all.map(|[inner, outer]| {
+    Ok(all.map(|all| {
         let corner = |p: Point3| [p.x, p.y, p.z];
-        // Rounded up, the digits lost in the difference too.
-        let off = |a: Point3, b: Point3| {
-            let ([ax, ay, az], [bx, by, bz]) = (corner(a), corner(b));
-            let off = |a: f64, b: f64| (a - b).abs() + f64::EPSILON * (a.abs() + b.abs());
-            norm3_upper([off(ax, bx), off(ay, by), off(az, bz)])
-        };
-        let (low, high) = (off(inner.min(), outer.min()), off(inner.max(), outer.max()));
-        // `max` passes over one that is no number.
-        let none = low.is_nan() || high.is_nan();
+        let [low, high] = all.inner_error().map(norm3_upper);
         Bounds {
-            corners: [corner(inner.min()), corner(inner.max())],
-            error: if none { f64::NAN } else { low.max(high) },
+            corners: [corner(all.inner.min()), corner(all.inner.max())],
+            error: low.max(high),
         }
     }))
 }
