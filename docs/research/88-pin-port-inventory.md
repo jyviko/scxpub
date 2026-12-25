@@ -161568,7 +161568,9 @@ What the pin changed between bce254529d and d917cbe37f in shell and offset, run 
   stayed. Neither follows now (`blends::link::end_of_link`), also where a hole has parted the large end from a side (`larger_end`, the pin's
   `small_end_of_cut_link`): drilled then moved and moved then drilled are one body. The larger cylinder must turn past
   half a circle, and both sides must run to it at heights they share with the small end: along an edge, or up to a hole that holds the place where they would
-  touch it and meets both. The heights are taken over all the edges and holes together, so an edge cut in two changes nothing, and a gap between two is a gap. The pin asks neither. Without the first, the smaller of two unlike rounds on one parted edge stayed behind; without the second, a
+  touch it and meets both. The heights are taken over all the edges and holes together, so an edge cut in two does not change which rounds stay, and a gap between two is a gap.
+  Open: where the edge cut in two is the one the moved side itself touches a round along, the move is refused (`GapCause::NoCurve`): the vertex between the
+  pieces lies as near one of the two lines the moved plane cuts the round in as the other. The pin was not asked. The pin asks neither. Without the first, the smaller of two unlike rounds on one parted edge stayed behind; without the second, a
   boss standing 0.004 clear of a corner's two sides held that corner's round back. A round end asked itself is a new radius, as any round.
 - **A round tip that cannot follow is cut (#37343).** A side of a lug moves in and its round tip follows. Where taking the tip off leaves a gap that does
   not close (sides leaning 1 degree), the move was refused; where the tip would pass the lug's own bore, the bore was gone without a word. The side cuts
