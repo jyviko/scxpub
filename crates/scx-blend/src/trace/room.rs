@@ -816,6 +816,48 @@ pub(crate) fn along_reach(
     if most > 0.0 { 2.0 * most + radius } else { 0.0 }
 }
 
+/// Where a side edge stands off the line it leaves its vertex by ([`stands_off`]).
+enum StandsOff {
+    /// First by as much as asked, this far along the side.
+    At(f64),
+    /// By less than asked over its whole length.
+    Short,
+    /// Not at all: it is that line.
+    Never,
+}
+
+/// How far along the edge `side` from its end `v`, which it leaves along the unit vector `out`,
+/// it first stands `by` off the line through `v` that way, read at the ends of its chords.
+fn stands_off(body: &Brep, side: EdgeId, v: scx_brep::VertexId, out: Vec3, by: f64) -> StandsOff {
+    /// The chords the side is read over.
+    const CHORDS: i32 = 64;
+    let (Ok((curve, [t0, t1])), Some(edge)) = (crate::chain::curve_of(body, side), body.edge(side))
+    else {
+        return StandsOff::Short;
+    };
+    let (from, to) = if edge.start().id() == v {
+        (t0, t1)
+    } else {
+        (t1, t0)
+    };
+    let at = |i: i32| curve.point(from + (to - from) * f64::from(i) / f64::from(CHORDS));
+    let start = at(0);
+    let (mut along, mut most) = (0.0_f64, 0.0_f64);
+    for i in 1..=CHORDS {
+        along += (at(i) - at(i - 1)).length();
+        let off = (at(i) - start).cross(out).length();
+        if off >= by {
+            return StandsOff::At(along);
+        }
+        most = most.max(off);
+    }
+    if most <= body.resolution().zone().mm() {
+        StandsOff::Never
+    } else {
+        StandsOff::Short
+    }
+}
+
 /// How far past its end vertex `v` a held chamfer's rail can run along the edge `e` before it
 /// meets a side edge of one of its `faces` that leaves `v` on past the end at a shallow angle:
 /// twice the largest `d cos / sin` of those sides' angles with the edge, plus `radius`, and no
@@ -868,7 +910,15 @@ pub(crate) fn side_reach(
         let (cos, sin) = (-out.dot(into), out.cross(into).length());
         if cos > 0.0 {
             let far = 2.0 * d * cos / sin + radius;
-            most = most.max(if far.is_finite() { far.min(long) } else { long });
+            most = most.max(if far <= long {
+                far
+            } else {
+                match stands_off(body, side.id(), v, out, 2.0 * d) {
+                    StandsOff::At(there) => there + radius,
+                    StandsOff::Short => long,
+                    StandsOff::Never => 0.0,
+                }
+            });
         }
     }
     most
