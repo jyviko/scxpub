@@ -1480,6 +1480,14 @@ fn made_merged(body: &Brep, made: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
     draft.finish(cx.doc).ok()
 }
 
+/// The vertices where two of the edges `picked` run on into each other and nothing else ends.
+fn plain_joints(body: &Brep, picked: &[EdgeId]) -> Vec<Point3> {
+    body.vertices()
+        .filter(|v| v.edges().count() == 2 && v.edges().all(|e| picked.contains(&e.id())))
+        .map(scx_brep::Vertex::point)
+        .collect()
+}
+
 /// The vertices `at` of `body` taken out where the fill parted one curve of the part (the
 /// pin's `join_run_on`): a vertex of two edges between the same two faces, the two edges
 /// joined into one. A vertex that joins anything else, or whose join is refused, stays.
@@ -2222,11 +2230,20 @@ fn built(
         changes = Some(then(changes, merge_changes, &merged));
         filled = merged;
     }
+    // where the picked edges were cut before this route, a chamfer's where it starts to narrow
+    // (row PF8082): made whole again, so that the blend cuts them where it narrows on the filled
+    // part, one place an end
+    let cut_at: Vec<Point3> = plain_joints(body, picked);
+    let near = cx.doc.resolution().zone().mm();
     // the part's curves the fill cut at the columns' sides, joined again
     let mut on_column = Vec::new();
     let vertices: Vec<(VertexId, Point3)> =
         filled.vertices().map(|v| (v.id(), v.point())).collect();
     for (v, q) in vertices {
+        if cut_at.iter().any(|p| (*p - q).length() <= near) {
+            on_column.push(v);
+            continue;
+        }
         for col in &columns {
             if m.class(col, q, cx)?.is_some_and(|c| c != OUTSIDE) {
                 on_column.push(v);
@@ -2331,7 +2348,7 @@ fn built(
     };
     let rounded = m.run(
         cx,
-        |cx| crate::insert::blend_seams(&filled, &[ask], opts, cx),
+        |cx| crate::insert::blend_seams_narrowing(&filled, &[ask], opts, cx),
         |r| r.as_ref().map_or(0, |b| b.done.report.work),
     )?;
     let rounded = match rounded {

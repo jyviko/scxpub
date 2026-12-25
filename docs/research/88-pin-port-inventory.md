@@ -164166,3 +164166,30 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
 - **Tests.** `acid_shells::a_drum_s_bores_of_nets_are_shelled_as_their_own_faces_are` (two and three bores), `a_net_that_closes_smoothly_is_not_grown_past_its_seam`, `a_box_grown_to_hold_goes_round_a_net_that_closes_with_no_period`, `a_box_round_the_whole_of_a_skewed_net_holds_nothing`,
   `a_box_grown_to_hold_goes_round_a_net_closed_at_a_crease`,
   `a_net_of_a_cylinder_or_a_plane_gives_the_frame_it_would`; the ring is the lab's.
+## PF8082 and PF7293 as built (2026-12-25): two equal chamfers that run into each other along a wall meet in one edge
+
+- Case: two bores of radius 6 crossing at a lean of 63.5 degrees, the edges between them chamfered 1.5 (the case lab's `crossed_bores`); a
+  cylinder joint chamfered over its tangent points (`tests/tangent_walls.rs`). Where two equal cylinders touch, each held chamfer narrows
+  to the chord touching both walls (PF1992), its feet on the two rulings through the touch, so two chamfers share a ruling. Refused before.
+- The pin refuses the bores (`CornerUnsupported`, docs/12 `equal-bores-crossing-rounds-refused`): nothing to port.
+- `law_split::apart_at_zeros`, one route: rails proved apart pass as before. Rails that are not: `meet_along` reads the walls (cylinders of
+  one radius touching at the vertex, equal distances, the walls bending away), else `RailsNotApart` as before; then `rails_together` has
+  `Curve::proved_overlap` prove a run of the two rails one line within the zone, and what the run leaves out is boxed within the zone: on both
+  rails back to their ends at the vertex, on one of them to its other end too, so that one is covered whole; else
+  `ChamfersMeetAlong`. The insert joins rails that run together already (PF833), and `merge_edge` records how far the kept edge stands
+  off the other chamfer.
+- `past_opening`: a chamfer whose edge narrows into a touch is cut where it starts to. On the part filled past the opening those cuts are
+  joined again first (`plain_joints`) and made once there (`blend_seams_narrowing`). Without it the second trace of the short pieces did
+  not end, and one pair alone came out with four kinks at lean 63.5.
+- Truth, no kernel: sections square to the edge moved along it, and slices x = const, agree to 2e-6 at 63.5 / 1.5 and at 90 / 1. Built, off
+  by at most 1.5e-4 mm3: 63.5 / 1.5 4461.653829 (4461.653717), 90 / 1 4596.729457 (.729358), 90 / 0.5 and 2, 75 / 1.5, 63.5 / 1, 65 / 1.5.
+  Lean 60 at 0.2 and 1.5 within the body's own reach. 63.5 / 1.5 and 90 / 1 also turned and moved, and under Prove.
+- The joint (`tangent_walls.rs`, 0.1): leans 30 to 150 add the integral's volume within 2e-6 at the one compared closest (lean 30, whose far branch
+  ends on the first cylinder's end disc: 0.0227866 for 0.0227882) and within the test's 2e-5 at the rest. Lean 30 chamfered over the disc too: 26.191306 and 26.213040.
+- The two runs on a shared ruling differ in length but at lean 90. The rails were folded into one edge only at the shorter run's end; at leans
+  30, 45 and 60 the two turn back at the touch first and the support was refused `Strip`. `turning` now takes the touch too, found by its place.
+- Not built, refused by name: the touch opened or closed by 2e-5 or 5e-5 mm (`Rim`, `Unsolved`), a bore of 5.9 at chamfer 1 (`ChordCrosses`, fits
+  0.73), the bores written as nets (`NoSection` at the touch), lean 60 at 0.5 (`TooLarge`; one pair alone is refused so too, fits 0.2165).
+- The Full check under Prove leaves one pair undecided, no finding, on the joint at lean 60, 0.1: a chamfer narrowing into the touch and the
+  wall it is on, which ends 0.115 short of the touch (`Unresolved`, 0.0046 from the touch). Clean under Sample.
+- sampled: none new. retries: none.

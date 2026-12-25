@@ -4739,9 +4739,6 @@ fn blend_asked(
         }
     }
     crate::law_split::zero_ends(body, asks)?;
-    // two held chamfers that would run into each other along a wall, named before any trace
-    // (row `PF7293`)
-    crate::law_split::chamfers_meet(body, asks, &mut cx.budget(), cx.stop)?;
     // a radius law on a closed edge that ends at another radius than it starts at, refused
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)
     crate::law_split::ends_apart(body, asks)?;
@@ -5161,6 +5158,24 @@ fn blend_narrowing(
         return blend_uncut(body, asks, opts, cx);
     };
     let made = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
+    Ok(back_on(cut, made, cx))
+}
+
+/// [`blend_seams`] on a body made for the blend (a part filled past an opening), each chamfer that
+/// narrows into a tangent end cut where it starts to ([`crate::narrow_split`], row PF8082): on the
+/// part as given its edge may not trace alone, its middle standing past a face, so it comes uncut.
+// perf: PF8082: on a chamfer of distances only, a read of each edge's two ends; an edge with a
+// tangent end is traced alone once more
+pub(crate) fn blend_seams_narrowing(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let Some(cut) = crate::narrow_split::cut(body, asks, cx)? else {
+        return blend_seams(body, asks, opts, cx);
+    };
+    let made = blend_seams(&cut.body, &cut.asks, opts, cx)?;
     Ok(back_on(cut, made, cx))
 }
 
@@ -17604,7 +17619,7 @@ fn once_routed(
     if let Some(refused) = lunes {
         return Err(refused);
     }
-    crate::law_split::apart_at_zeros(body, plan, &all, budget, cx.stop)?;
+    crate::law_split::apart_at_zeros(body, asks, plan, &all, budget, cx.stop)?;
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
     let tol = tolerance.mm();
     let mut bound = 0.0_f64;
@@ -21460,6 +21475,18 @@ impl Insert<'_> {
         turning.extend(&rested);
         turning.sort_unstable();
         turning.dedup();
+        // by their places: the blends' ends there are new vertices
+        let vanish_at: Vec<Point3> = all
+            .iter()
+            .flatten()
+            .flat_map(BlendFace::ends)
+            .filter_map(|e| match e {
+                FaceEnd::Corner { vertex } => {
+                    self.body.vertex(*vertex).map(scx_brep::Vertex::point)
+                }
+                _ => None,
+            })
+            .collect();
         for face in turning {
             // row PF4355: two rails split at both crossings of a lens, their loops pinched
             // at the first, turn back along each other at it: one edge between the two
@@ -21468,6 +21495,17 @@ impl Insert<'_> {
                 .filter(|k| k.along && k.support == face)
                 .map(|k| k.vertex)
                 .collect();
+            // two chamfers that run together from the vertex they vanish at turn back there
+            // (row PF8082, `law_split::rails_together`)
+            if !turns.is_empty() && !vanish_at.is_empty() {
+                let at_one = |v: &VertexId| {
+                    self.draft.vertex(*v).is_some_and(|v| {
+                        let near = |p: &Point3| (v.point() - *p).length() <= self.reach;
+                        vanish_at.iter().any(near)
+                    })
+                };
+                turns.extend(self.loop_vertices(face).into_iter().filter(at_one));
+            }
             if rested.contains(&face) {
                 turns.extend(self.loop_vertices(face));
             }
