@@ -7,7 +7,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -447,5 +447,109 @@ fn a_cut_dome_in_several_net_faces_opens_as_one() {
         }
     }
     assert!(2 * nets > all, "{nets} nets of {all}");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The capsule whole, its dome in one piece or split across, in halves, in both, and in three, on nets of the
+/// dome alone and of every curved face: open at all of the dome it is what the ball's own faces give,
+/// closed form and faces, whichever piece is picked first and however much is proved. The dome's top piece
+/// holds the ball's pole, which its net is a point at by rounding alone at this radius: the ball is
+/// taken for its sphere with that pole made a point, and the result says so (row PF8809).
+#[test]
+fn a_whole_capsule_on_nets_opens_at_its_dome() {
+    let (mut found, mut told) = (Vec::new(), 0);
+    let across = ([0.0, 0.0, 12.0], [0.0, 0.0, 1.0]);
+    let halves = ([0.3, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = |x: f64| ([x, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let curved = |b: &Brep, all: bool| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Sphere(_) => true,
+                Surface::Cylinder(_) => all,
+                _ => false,
+            })
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    for (what, planes) in [
+        ("whole", vec![]),
+        ("across", vec![across]),
+        ("halves", vec![halves]),
+        ("halves, then across", vec![halves, across]),
+        ("three", vec![side(-1.5), side(1.5)]),
+    ] {
+        for ball in [(0.0, 0.0), (0.0, 0.6131), (0.4, 2.0)] {
+            let mut b = capsule(ball, 15.0);
+            for &(at, n) in &planes {
+                let plane = Surface::Plane(Plane::new(frame(at, n, [0.3, 1.0, 0.1])));
+                b = with_cx(|cx| split_faces(&b, &curved(&b, false), &[Tool::Surface(&plane)], cx))
+                    .unwrap()
+                    .body;
+            }
+            let open = curved(&b, false);
+            // every piece reaches under the rim at 13, and is left there; the middle one of three runs
+            // over the top, so its two ends are
+            let faces = 4 + open.len() + usize::from(what == "three");
+            let back: Vec<FaceId> = open.iter().rev().copied().collect();
+            let own = wrong(&b, &open, 1.0, volume_of(1.0, 15.0), faces);
+            found.extend(own.map(|w| format!("{what}, ball {ball:?}, its own faces: {w}")));
+            for all in [false, true] {
+                let nets = scx_bodyq::nurbs_twin_of(&b, &curved(&b, all)).unwrap().body;
+                for (picks, proofs) in [
+                    (&open, Proofs::Prove),
+                    (&back, Proofs::Prove),
+                    (&open, Proofs::Sample),
+                ] {
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = shell(&nets, picks, Length::from_mm(-1.0), Join::Extend, cx);
+                    if let Ok(made) = &made {
+                        told += usize::from(made.report.warnings.iter().any(|w| {
+                            matches!(w.kind, WarningKind::PolesMadePoints { within, .. }
+                                if within.mm() < 1e-9)
+                        }));
+                    }
+                    let why = unclean(made.map(|d| d.body), volume_of(1.0, 15.0), faces);
+                    let at = format!("{what}, ball {ball:?}, all {all}, {proofs:?}, {picks:?}");
+                    found.extend(why.map(|w| format!("{at}: {w}")));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    assert!(told > 0, "no shell said it made a pole a point");
+}
+
+/// The capsule on nets hollowed with nothing open, whole and its dome split across, walls inward and outward,
+/// at a radius whose net's pole is a point by rounding alone: a rod's cavity under a ball's, or the skin round
+/// the solid, in closed form, as on the ball's own faces. With the split dome's top left on its net the Prove
+/// shells were not clean in the full check (row PF8809).
+#[test]
+fn a_capsule_on_nets_is_hollowed_closed() {
+    // over PI: a rod of radius `r` and length `h` under half a ball
+    let solid = |r: f64, h: f64| r * r * h + 2.0 / 3.0 * r * r * r;
+    let plane = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 12.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let mut found = Vec::new();
+    for ball in [(0.0, 0.0), (0.4, 2.0)] {
+        let whole = capsule(ball, 15.0);
+        let split = with_cx(|cx| split_faces(&whole, &top(&whole), &[Tool::Surface(&plane)], cx));
+        for (what, own) in [("whole", whole), ("split", split.unwrap().body)] {
+            let nets = scx_bodyq::nurbs_twin(&own, &[]).unwrap().body;
+            let faces = 2 * own.faces().count();
+            for (form, b) in [("own", &own), ("nets", &nets)] {
+                for t in [1.0, 2.5, -1.0] {
+                    let want = PI * (solid(5.0, 10.0) - solid(5.0 - t, 10.0 - t)).abs();
+                    let why = wrong(b, &[], t, want, faces);
+                    found.extend(why.map(|w| format!("{what}, {ball:?}, {form}, wall {t}: {w}")));
+                }
+            }
+        }
+    }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

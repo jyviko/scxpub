@@ -90,8 +90,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, Fact, Incidences, NoItems, analytic_reading, boolean, boolean_given,
-    manifold, with_analytics,
+    BooleanError, BooleanOp, Fact, Incidences, NoItems, ReadRepaired, analytic_reading, boolean,
+    boolean_given, manifold, with_analytics_repaired,
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
@@ -281,15 +281,18 @@ pub fn shell(
     // they would be two, apart by their own roundings (row `PF7670`). A ball's pieces are read each by
     // itself, as a net run on over them all has not a ball's structure, and go on one ball after. Every id
     // is kept, so that what is said of the faces asked open is told on this body.
+    //
+    // A pole of a ball's net is one point to rounding alone, mostly: the ball is taken for its sphere with
+    // such a pole made that point, and the result says so (row `PF8809`).
     // perf: the reading's proofs, for a solid with a net of such a surface's structure only, and once
     // more where net pieces are put on one net.
-    let mut read = analytic(body, cx)?;
+    let (mut read, mut repairs) = analytic(body, cx)?.unzip();
     let balls = open_balls(read.as_ref().unwrap_or(body), open, cx)?;
-    let nets = one_nets(body, open, |f| balls.contains_key(&f), cx)
-        .map(|(on, nets)| analytic(&on, cx).map(|again| (again.unwrap_or(on), nets)));
-    let nets = match nets.transpose()? {
+    let nets = match one_nets(body, open, |f| balls.contains_key(&f), cx) {
         Some((on, nets)) => {
-            read = Some(on);
+            let (again, made) = analytic(&on, cx)?.unzip();
+            read = Some(again.unwrap_or(on));
+            repairs = made;
             Some(nets)
         }
         None => None,
@@ -327,7 +330,13 @@ pub fn shell(
             hollowed_once_or_twice(body, open, nets, (thickness, join), cx)
         }
     }
-    .and_then(|done| declared_openings(body, open, t, done, cx));
+    .and_then(|done| declared_openings(body, open, t, done, cx))
+    .map(|mut done| {
+        let said = repairs.iter().flatten().map(|&(f, r)| r.warning(f));
+        done.report.warnings.extend(said);
+        done.report.warnings.sort();
+        done
+    });
     // An inward shell refused otherwise is named by its cause where the pin finds one, in the
     // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
     // the build, `WallLeavesNoRoom`; [`no_room`], row `PF4924`), else a closed shell whose
@@ -1171,13 +1180,14 @@ fn one_nets(
 }
 
 /// `body` with its NURBS faces that are a plane, cone, cylinder or sphere written as that surface
-/// ([`with_analytics`]); `None` where there are none, or geometry promotion is disabled.
-fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Brep>, OffsetError> {
+/// ([`with_analytics_repaired`]), and those whose rounded poles were made points for it; `None` where
+/// there are none, or geometry promotion is disabled.
+fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<ReadRepaired>, OffsetError> {
     if !cx.promotes() {
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
+    let read = with_analytics_repaired(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
     cx.scratch.note_unreported(budget.used());
     read.map_err(|e| unread(&e))
 }
@@ -3913,7 +3923,7 @@ mod tests {
         }
         let open = round(&body);
         let nets = scx_bodyq::nurbs_twin_of(&body, &open).unwrap().body;
-        let read = analytic(&nets, cx).unwrap().unwrap();
+        let read = analytic(&nets, cx).unwrap().unwrap().0;
         let balls = open_balls(&read, &open, cx).unwrap();
         assert_eq!(balls.len(), open.len());
         let first = *balls.first_key_value().unwrap().1;

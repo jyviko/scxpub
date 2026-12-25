@@ -113,7 +113,10 @@ mod weld;
 mod wires;
 mod witness;
 
-pub use analytics::{analytic_reading, with_analytics};
+pub use analytics::{
+    ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
+    with_analytics_repaired,
+};
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,
     combine_with, manifold,
