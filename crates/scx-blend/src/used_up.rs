@@ -28,6 +28,9 @@
 //! to be over the whole face ([`read_as`]), so the blend and every length above are the closed forms'; the cut
 //! is made of the part as it is written. A net that is none of these leaves the pick to the routes after this one.
 //!
+//! **Left to the outline** ([`EdgeOverflow::KeepEdges`]): the round of one picked edge whose top has an edge facing it.
+//! That edge may be the one to keep, which the outline's routes decide; `F` narrowing to a corner has none.
+//!
 //! **Built** ([`build`]). The solid between the blend and its edge, run on past all of `F`, meets
 //! the part in the column's piece, and may meet others beyond the walls (the neck of the disc
 //! behind the sliver). Under a wall that leans out the column is wider than `F`: the solid runs past
@@ -59,8 +62,8 @@ use crate::insert::reported;
 use crate::keep_features::{carry_made, operand_origins};
 use crate::past_opening::faces_at;
 use crate::{
-    BlendAsk, BlendOptions, Blended, CornerChoice, InsertError, MadeBlend, MadeFace, Size,
-    TurnChoice,
+    BlendAsk, BlendOptions, Blended, CornerChoice, EdgeOverflow, InsertError, MadeBlend, MadeFace,
+    Size, TurnChoice,
 };
 
 /// A flat top its one picked edge's blend takes whole.
@@ -96,6 +99,9 @@ pub(crate) fn find(
         return Ok(None);
     }
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    // one round asked to keep the edge it would run over: where the top has one, the outline's
+    // routes decide
+    let keeps = picked.len() == 1 && opts.edge_overflow == EdgeOverflow::KeepEdges;
     let mut budget = cx.budget();
     let mut found = None;
     // perf: PF8550: the topology round each picked edge and the kinds of the faces there; the
@@ -114,6 +120,9 @@ pub(crate) fn find(
                 let Some(col) = Column::on(body, top, edge, &picked) else {
                     continue;
                 };
+                if keeps && ask.section == Section::Circle && col.faces_an_edge(body) {
+                    continue;
+                }
                 found = col.taken(body, (i, ask), &picked, &mut budget, cx)?;
                 if found.is_some() {
                     break 'picks;
@@ -353,6 +362,18 @@ impl Column {
             walls,
             frame,
         })
+    }
+
+    /// Whether an edge of the top faces the picked one: it has no corner in common with it.
+    fn faces_an_edge(&self, body: &Brep) -> bool {
+        let ends = |e: EdgeId| body.edge(e).map(|e| e.ends());
+        let Some(picked) = ends(self.edge) else {
+            return false;
+        };
+        self.others
+            .iter()
+            .filter_map(|(o, _)| ends(*o))
+            .any(|o| picked.iter().all(|v| !o.contains(v)))
     }
 
     /// The blend of ask `(i, ask)` where it takes this top whole; `None` where it does not.
