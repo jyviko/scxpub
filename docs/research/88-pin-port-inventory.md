@@ -162013,7 +162013,6 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - Controls: the bowed top as the side of a whole cylinder, which keeps its seam (trimmed to the block it has none), the seam ending at the upright's top corner, and 0.3 beside it, so that one cap
   edge begins with a link the upright's round takes whole. Both 0 off in both modes, 5.5e-8 on their nets under `Sample`; `Prove` refuses their nets for the bowed twin's knot line.
 - sampled: none new. retries: none. Tests: `pass_order::a_foot_corner_is_rolled_round_under_any_top`, `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`.
-||||||| parent of 002ed79666 (PF8530: a ball's seam meets a plane where the plane's circle does)
 ## PF8530 as built (2026-12-24)
 
 A ball of radius 11 less one flat at 9.5 ended in `Defect(Build)` where the flat's rim ran past the ball's seam by 1.0 to 1.98
