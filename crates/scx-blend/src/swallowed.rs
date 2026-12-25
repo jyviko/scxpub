@@ -142,6 +142,8 @@ pub(crate) fn plan(
     // the pin's tolerance for the plan's points: a billionth of the part's size
     let tolerance = (size * 1e-9).max(1e-9);
     // chamfers either side of a strip each stand alone, unless one plane is asked for (row PF8849)
+    // perf: PF8849: between upright walls 25 M to 44 M instructions in Sample, 27 M to 36 M in Prove
+    // (10 wide, 5.5), where the blend tied the two; solidcore 456 M between walls leaning out 20
     let alone_each = kind == Kind::Chamfer && meet.is_ridge();
     let strips = if alone_each {
         ridges(body, &wedges, &plans, tolerance)?
