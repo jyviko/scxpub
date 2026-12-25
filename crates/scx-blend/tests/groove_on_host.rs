@@ -27,7 +27,6 @@ use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
-use scx_check::{Class, Scope, Undecided};
 use scx_curve::{Closest, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -1226,7 +1225,6 @@ fn a_slit_torus_well_past_the_closing_size_is_chamfered_under_sample() {
 
 /// The same solid with every face its NURBS image is the same solid, so its chamfer is option F's.
 #[test]
-#[ignore = "PF6337: option F is asked of analytic hosts and walls only; the images are refused (blend_mitre)"]
 fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let body = grooved(true, 6.15, 5.0, proofs);
@@ -1390,7 +1388,7 @@ fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
     let (sn, c) = fmath::sin_cos(half.to_radians());
     body.edges()
         .filter(|e| {
-            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return false;
             };
             [0.0, 0.3, 0.6, 1.0].iter().all(|k| {
@@ -1405,18 +1403,18 @@ fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
 /// As [`sound`], but for one pair the full check leaves undecided, naming no fault: the ring's net
 /// against the round beside it, near the net's start (PF6337 as built; an owed proof, row PF8270).
 fn sound_but_ring_on_round(what: &str, out: &Brep) {
-    let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
+    let report = with_cx(|cx| scx_check::check(out, cx, scx_check::Scope::Full).unwrap());
     let surface = |f: FaceId| out.face(f).unwrap().surface().clone();
     // the walls' nets are flat, one piece each way
     let ring = |f: FaceId| matches!(surface(f), Surface::Nurbs(n) if n.points().nrows() > 2 && n.points().ncols() > 2);
     let round = |f: FaceId| matches!(surface(f), Surface::Procedural(_));
     let named = matches!(
         report.undecided.as_slice(),
-        [Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
+        [scx_check::Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
             if (ring(*a) && round(*b)) || (ring(*b) && round(*a))
     );
     assert!(
-        report.list.is_empty() && report.class == Class::Solid && named,
+        report.list.is_empty() && report.class == scx_check::Class::Solid && named,
         "{what}: {report:?}"
     );
 }
