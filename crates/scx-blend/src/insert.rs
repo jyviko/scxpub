@@ -26578,11 +26578,11 @@ impl Insert<'_> {
             .record()
             .surface
             .clone();
-        let on_face = pcurve_of(wall_curve, &wall_surface, piece, self.res).map_err(|_| {
-            InsertError::Loop {
+        let on_face = self
+            .image_on(wall_curve, &wall_surface, piece, budget)?
+            .ok_or(InsertError::Loop {
                 face: cross.wall_face,
-            }
-        })?;
+            })?;
         self.close_gap(cross.wall_face, id, on_face, piece)?;
         // the rib, split at the crossing: its edge keeps the piece outside the step face
         let rib_geom = self
@@ -26641,8 +26641,9 @@ impl Insert<'_> {
             .record()
             .surface
             .clone();
-        let on_host = pcurve_of(rib_curve, &host_surface, step_piece, self.res)
-            .map_err(|_| InsertError::Loop { face: host })?;
+        let on_host = self
+            .image_on(rib_curve, &host_surface, step_piece, budget)?
+            .ok_or(InsertError::Loop { face: host })?;
         self.close_gap(host, step, on_host, step_piece)?;
         Ok((cap_piece, cap_ends, (id, wall_curve.clone(), piece)))
     }
@@ -30499,6 +30500,27 @@ impl Insert<'_> {
         match surface_net(surface) {
             Some(net) => self.fitted_on(curve, &net, over, within, budget),
             None => Ok(None),
+        }
+    }
+
+    /// The pcurve of `curve` over `over` on `surface`: its closed form, or on a net that has none (a
+    /// circle's, row `PF7720`) one fitted within the approximation tolerance ([`Self::fitted_on`]);
+    /// `None` where neither is.
+    fn image_on(
+        &self,
+        curve: &Curve,
+        surface: &Surface,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Curve2>, InsertError> {
+        match pcurve_of(curve, surface, over, self.res) {
+            Ok(pc) => Ok(Some(pc)),
+            Err(PcurveError::NoClosedForm { .. }) if matches!(surface, Surface::Nurbs(_)) => {
+                let within = self.res.approx().mm();
+                let fit = self.fitted_on(curve, surface, over, within, budget)?;
+                Ok(fit.map(|(pc, _)| pc))
+            }
+            Err(_) => Ok(None),
         }
     }
 
