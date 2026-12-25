@@ -42,6 +42,7 @@ use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, Surf
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::{IN_BOTH_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
+use crate::tangent_along::NetRead;
 
 /// The plane, cylinder or torus a NURBS face is.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,7 +70,11 @@ struct Sided<'r> {
 
 /// The readings of an operation's faces: each NURBS face is read once.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(crate) struct Readings(BTreeMap<(Side, FaceId), Read>, Balls);
+pub(crate) struct Readings(
+    BTreeMap<(Side, FaceId), Read>,
+    Balls,
+    BTreeMap<(Side, FaceId), Option<(Surface, f64)>>,
+);
 
 /// Whether two faces are asked for one ball ([`Readings::one_ball`]): only where the operation
 /// promotes geometry (row `PF6194`).
@@ -145,7 +150,7 @@ impl Readings {
     /// No face read yet; `promotes` is the caller's `Cx::promotes`.
     pub(crate) fn promoting(promotes: bool) -> Self {
         let balls = if promotes { Balls::Read } else { Balls::Unread };
-        Self(BTreeMap::new(), balls)
+        Self(BTreeMap::new(), balls, BTreeMap::new())
     }
 
     /// The reading of NURBS face `face` of `side`, read once (PF2242: stage 2's edge-face
@@ -170,6 +175,35 @@ impl Readings {
             Entry::Vacant(e) => e.insert(read(ops, side, face, budget, stop)?),
         }
         .reading())
+    }
+
+    /// The cylinder or cone that NURBS face `face` of `side` is proved to keep to, and how far in mm a
+    /// point of the face may be from it, its box's run past the net's domain with it (row PF8611).
+    /// It is for a proof about the face, whether or not the operation promotes geometry: no part of
+    /// the result is written on it, so its side is not asked for, and a cone is read here where the
+    /// closed forms are asked of none ([`read`]). `None` for a face that is no net, or keeps to neither.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+    // perf: a second recognition for a net that is no plane, cylinder or torus, once for a face, and
+    // only where the pair would be traced next.
+    pub(crate) fn wall(
+        &mut self,
+        ops: Operands<'_>,
+        side: Side,
+        face: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(&Surface, f64)>, BooleanError> {
+        let Surface::Nurbs(_) = face.surface() else {
+            return Ok(None);
+        };
+        let slot = match self.2.entry((side, face.id())) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(keeps_to(ops, side, face, budget, stop)?),
+        };
+        Ok(slot.as_ref().map(|(s, off)| (s, *off)))
     }
 
     /// Two faces on one ball, at least one of them a net proved to be it (a net whose whole ball
@@ -1239,6 +1273,32 @@ fn read(
             gap,
         })
         .map_or(Read::Neither, Read::As))
+}
+
+/// [`Readings::wall`]'s answer for the net `face` lies on.
+fn keeps_to(
+    ops: Operands<'_>,
+    side: Side,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, f64)>, BooleanError> {
+    let (Some(acc), Ok(view)) = (
+        Accuracy::new(ops.a.resolution().approx()),
+        face_surface(ops.of(side), face.id()),
+    ) else {
+        return Ok(None);
+    };
+    let found = match view.recognized_kinds(acc, RecognizeKinds::All, budget, stop) {
+        Ok(Some(r)) if matches!(r.surface, Surface::Cylinder(_) | Surface::Cone(_)) => r,
+        Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
+        Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+        Ok(_) | Err(_) => return Ok(None),
+    };
+    // the bound is over the box within the net's domain
+    let run = NetRead::of(face.surface(), &view.domain(), (face.surface(), 0.0), false)
+        .and_then(|n| n.strayed());
+    Ok(run.map(|run| (found.surface, (found.deviation.mm() + run).next_up())))
 }
 
 /// The plane or cylinder `on`, a box in its uv holding the image of the net `s` over `uv`,

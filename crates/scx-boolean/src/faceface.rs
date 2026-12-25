@@ -8179,7 +8179,7 @@ fn pairs<'o>(
                 crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated).is_some_and(
                     |net| {
                         crate::tangent_along::stands_clear(&net, other, other_uv, reach).is_some()
-                            || crate::tangent_wall::stands_clear(&net, other, reach)
+                            || crate::tangent_wall::stands_clear(&net, (other, 0.0), reach)
                     },
                 )
             };
@@ -8196,6 +8196,26 @@ fn pairs<'o>(
             )?;
             touching.extend(answer.as_ref().and_then(|r| r.touch));
             let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
+            // The same contact where the wall is a net itself (PF8611): asked where the pair would be
+            // traced next.
+            let mut held = |(own, uv): (&Surface, &Extent2d),
+                            net: &(Cow<'_, Surface>, f64),
+                            (side, other)| {
+                let Some(wall) = readings.wall(ops, side, other, budget, stop)? else {
+                    return Ok::<_, BooleanError>(false);
+                };
+                let stated = rests_on_estimate(own, proofs);
+                Ok(
+                    crate::tangent_along::NetRead::of(own, uv, (&net.0, net.1), stated)
+                        .is_some_and(|net| crate::tangent_wall::stands_clear(&net, wall, reach)),
+                )
+            };
+            if read.is_none()
+                && (held((sa, &ua), &ta, (Side::B, face_b))?
+                    || held((sb, &ub), &tb, (Side::A, face_a))?)
+            {
+                continue;
+            }
             if let Some((f, walls, [ga, gb])) = read {
                 out.readings.insert([fa, fb], (walls, [ga, gb]));
                 (acc_a, acc_b) = (widened(pa_acc, ga)?, widened(pb_acc, gb)?);

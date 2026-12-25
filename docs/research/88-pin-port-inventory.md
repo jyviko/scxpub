@@ -161571,9 +161571,21 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   frame's origin, the way along the axis with it, and the binomials are enclosed. A pair not proved so is intersected as any other.
 - Volumes, both modes unless said: half a boss (draft 5) under a law 3.6, 6, 3.6 22707.6488, the pin 22707.64888; draft 0 24107.4508, the pin 24107.45088; whole boss, smooth foot, draft 5 45565.6399, the pin 45565.6406; on the
   rod 47008.9887 (Sample).
-- Not covered: the wall held as a NURBS net (PF8611: the twins stay refused), and a wall that is a sphere or a torus.
+- Not covered: a wall that is a sphere or a torus. The wall held as a NURBS net is PF8611's, below.
 - Not covered either: the tool's seam away from the round's, on a smooth foot (turned 40 degrees, draft 0 to 20, both modes). The pair is proved now, and then the seam, a line lying on the shared wall, ends at the contact
   line where no point was merged ("a lying piece ends at no merged point"). Refused before too, at the pair. Turned 90 degrees it builds, and with a circular foot turned 40 (draft 0 and 5).
 - Cutting the boss away, or plugging the hole, leaves the round running out tangent to the wall: a cusp. The volume is right and the Full check finds nothing, but leaves that contact undecided, as it did before at draft 0.
 - The refusals now say what happened, not which proof was missing: "were not intersected: ..." and "a stretch of the crossing through ... could not be traced".
 - pin-shape: other than the pin, which finds the line by its sampled tangent-curve pass (see PF7660). sampled: none new. retries: none new.
+
+## PF8611 as built (2026-12-25): the same boss with its walls held as nets
+
+- The bodies of PF8516 as their exact NURBS images. The one refused pair was the round against the tool's wall as a net ("a stretch of the crossing ... could not be traced"); the body as nets against an analytic tool already built.
+- `Readings::wall` bounds how far the wall's net may be from a cylinder or cone, from the net's own points (`recognize_kinds`), with what the face's box runs past the net's domain. `tangent_wall::stands_clear` adds that bound to its
+  gap: a point the two faces share is within it of the surface. The rest of the proof is PF8516's.
+- The surface read serves the proof alone, with geometry promotion on or off: nothing of the result is written on it. A pair not proved goes to the intersector as two nets.
+- It is asked last, where the closed forms have no answer and the pair would be traced next.
+- Volumes, promotion off: those of the analytic bodies within the tests' 2e-3 mm3, all bodies as nets or the tool's wall alone, both operand orders, turned and 2.3 m off; both modes, the lying rod under Sample only (PF8745).
+- The joined wall keeps the short boss's rim as an edge (one face more than the analytic body), as solidcore's does: PF4787.
+- pin-shape: other than the pin. `tangent_curves::find_tangent_curves` finds the contact line by marching from sampled seeds (kept where the surfaces are within the tolerance; one contact within `node_reach`, the larger of 100 tolerances and
+  1e-4 of the model size). scx has that pass (`general::tangent`); under Sample too this pair was refused before the row, at which step was not traced. sampled: none new. retries: none new.

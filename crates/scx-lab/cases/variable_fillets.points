@@ -3099,8 +3099,7 @@ point boss_drawn_longer_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":6679.457217023197,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":22707.648875601863}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":8,"outcome":"ssi_pair","rank":0,"volume":null}
-  twin scx PF8611 verdict right=analytic
+  expect match
+  twin scx PF4787 faces:9/10 right=analytic
   twin pin pin-net-wall-drawn-longer-keeps-its-old-rim faces:9/10 right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same boss drawn longer must give the same body on both
