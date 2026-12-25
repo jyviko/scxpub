@@ -8,7 +8,8 @@
 //!
 //! **The faces asked.** Every face on a [`Surface::Nurbs`], or on a surface whose points are a
 //! net's exactly (a blend's, `PF7199`), with clamped knots and positive weights, whatever its
-//! trims: a net may fold outside its face (`PF2850`), and the part cut away does not count.
+//! trims: a net may fold outside its face (`PF2850`), and the part cut away does not count. Of an
+//! edit, the faces it changed alone ([`crate::check_edit`]).
 //!
 //! **The test**, for a net within a slab thinner than the body's zone, is
 //! [`NurbsSurface::planar_fold`], and for any other [`NurbsSurface::curved_fold`]: one disc wider
@@ -29,7 +30,7 @@
 //! [`NurbsSurface::curved_fold`]: scx_nurbs_surface::NurbsSurface::curved_fold
 //! [`NurbsSurface::planar_fold`]: scx_nurbs_surface::NurbsSurface::planar_fold
 
-use scx_brep::{Brep, Entity, UvSide};
+use scx_brep::{Brep, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_nurbs_surface::{CurvedFold, NurbsSurfaceError, PlanarFold, TrimSide};
@@ -46,12 +47,19 @@ pub(crate) struct Folds {
     pub(crate) unchecked: Vec<(Entity, Owed)>,
 }
 
-/// The faces of `body` that fold over themselves.
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Folds, CheckError> {
+/// The faces of `body` that fold over themselves, of those in `only` (in id order) or, for
+/// `None`, of all.
+pub(crate) fn run(
+    body: &Brep,
+    only: Option<&[FaceId]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Folds, CheckError> {
     let zone = body.resolution().zone().mm();
     let exhausted = |e: Exhausted| CheckError::Exhausted { limit: e.limit };
     let mut out = Folds::default();
-    for face in body.faces() {
+    let asked = |f: &Face<'_>| only.is_none_or(|o| o.binary_search(&f.id()).is_ok());
+    for face in body.faces().filter(asked) {
         let (net, blend) = match face.surface() {
             Surface::Nurbs(net) => (net.as_ref(), false),
             Surface::Procedural(p) => match p.exact_net() {
