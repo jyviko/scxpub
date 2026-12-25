@@ -1242,7 +1242,9 @@ fn group(
     // a corner is met on the pieces' nets (where two rounds touch, only a certified one carries
     // its march), so where the caller asks for proofs a piece that ends at one is not given a
     // joined trace that is sampled, over a support's unrolled seam, for its own: neither for a
-    // proved one nor for a held chamfer's, which owes its rails alone
+    // proved one nor for a held chamfer's, which owes its rails alone. Only the main debt of each
+    // trace is compared: one the first piece's trace has already hides the seam's, and what the
+    // rim or an exit owes is not read
     // perf: the joined march is made before this is read off it
     let owed = jr.run.sampled();
     let at_corner = |m: &Member| {

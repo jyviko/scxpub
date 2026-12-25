@@ -109,6 +109,44 @@ pub struct Chain {
 }
 
 impl Chain {
+    /// Refuses a link over several edges, in this chain or the one its wedge is measured along
+    /// (row `PF7118`): the readers behind a trace's entry still take a link's one edge
+    /// ([`Link::sole`]), which of several is the first, without a word in a release build.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`].
+    pub(crate) fn one_edge_each(&self) -> Result<(), TraceError> {
+        let wedge = self.wedge.iter().flat_map(|w| &w.links);
+        match self
+            .links
+            .iter()
+            .chain(wedge)
+            .find(|l| l.pieces.iter().count() > 1)
+        {
+            Some(l) => Err(TraceError::SeveralEdges { edge: l.lead() }),
+            None => Ok(()),
+        }
+    }
+
+    /// An open chain of one link over two edges, which no maker gives yet.
+    #[cfg(test)]
+    pub(crate) fn over_pair(edges: [EdgeId; 2]) -> Self {
+        Self {
+            links: vec![Link {
+                pieces: EdgePieces::pair(edges),
+                forward: true,
+            }],
+            closed: false,
+            turned: Vec::new(),
+            across: Vec::new(),
+            behind: Vec::new(),
+            sharp: Vec::new(),
+            cornered: false,
+            wedge: None,
+        }
+    }
+
     /// The chain of `edges` of `body`, in order.
     ///
     /// # Errors
