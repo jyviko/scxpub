@@ -176,6 +176,9 @@ pub struct CreaseSheet {
     /// The wall the chain takes whole, out of the body the sheet is cut by and sewn into
     /// (row `PF5548`).
     spent: Option<SpentWall>,
+    /// The body with the opening the chain's wall makes in its floor filled, where the wall is
+    /// left in part ([`spent_wall::floor_filled`], row `PF7665`): what the sheet is cut by.
+    filled: Option<Brep>,
     /// Whether a rail stops along its net and could not be written on its own length: a sheet
     /// that keeps that place is refused, one cut short of it is not (row `PF5548`).
     stops: bool,
@@ -383,7 +386,13 @@ impl CreaseSheet {
                 }
                 s.body.without_faces(&held, cx.doc)
             }
-            None => body.without_faces(&held, cx.doc),
+            None => match &self.filled {
+                Some(b) => {
+                    held.retain(|&f| b.face(f).is_some());
+                    b.without_faces(&held, cx.doc)
+                }
+                None => body.without_faces(&held, cx.doc),
+            },
         };
         let Ok(walls) = walls else {
             return Ok(None);
@@ -583,10 +592,11 @@ impl CreaseSheet {
             let mid = curve.point(interval.mid());
             let mut held = Vec::new();
             for s in sf.faces {
-                // over a wall taken whole the foot rail is on the floor
-                let s = match &self.spent {
-                    Some(w) if w.wall == s => w.floor,
-                    _ => s,
+                // over a wall taken whole the foot rail is on the floor, or short of it by no
+                // more than the resolution
+                let (s, tol) = match &self.spent {
+                    Some(w) if w.wall == s => (w.floor, cx.doc.resolution().zone().mm()),
+                    _ => (s, tol),
                 };
                 let Some((_, surface)) = faces.iter().find(|(g, _)| *g == s) else {
                     return Ok(None);
@@ -1691,6 +1701,10 @@ pub(crate) fn sheet_of(
     sheet.ask = planned.ask();
     sheet.spent = spent;
     if closed {
+        if sheet.spent.is_none() {
+            let chain: Vec<EdgeId> = sheet.faces.iter().map(SheetFace::edge).collect();
+            sheet.filled = spent_wall::floor_filled(body, &chain, budget, cx)?;
+        }
         return Ok(Some(sheet));
     }
     // each end of the chain's end face and its plane, kept toward the sheet's middle
@@ -2147,6 +2161,7 @@ fn written(
         blends,
         ask: 0,
         spent: None,
+        filled: None,
         stops,
     }))
 }
@@ -2260,6 +2275,7 @@ mod tests {
             blends: Vec::new(),
             ask: 0,
             spent: None,
+            filled: None,
             stops: false,
         };
         let inside = |of: Vec<(FaceId, usize)>| Inside {

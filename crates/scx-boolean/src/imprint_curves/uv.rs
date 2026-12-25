@@ -26,6 +26,10 @@
 //!    On a surface with a period the second of a pair is met at every whole period at which
 //!    its reach comes to the first's (`lifted_meets`, `PF7147`): the seam is crossed, and
 //!    which side of it a curve starting on it is written on decides nothing.
+//!    This pair search runs in the local coordinates of an analytic surface (`at_home`), so a
+//!    turned body's curves are told apart as the body's as it stands. An open curve's end that
+//!    hangs in the face, itself and its image within the coincidence of one place of an edge,
+//!    is on that edge (`landed`), as on the plane's route.
 //! 3. **What is kept.** Between consecutive meets a stretch is kept when its middle lies
 //!    inside the face ([`scx_brep::Face::contains_uv`], proved); a curve with nothing kept is
 //!    [`CutRefusal::Misses`], an open end inside the face that meets nothing
@@ -40,19 +44,22 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::pcurve::moved_by_periods;
-use scx_brep::{Brep, EdgeId, Face, UseGeom, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve};
+use scx_surface::{
+    Cone, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Plane, Sphere, Surface, Torus, fit_pcurve,
+};
 
 use super::{Cut, CutRefusal, CutUnsupported, Imprinted, Piece, coincidence, imprint_kept};
 use crate::contact::On;
@@ -134,6 +141,8 @@ pub(super) fn imprint_uv(
     let rims = rims(view, coin);
     let cuts = read(view, curves, res, coin, &mut budget, stop)?;
     let slack = uv_slack(view, coin);
+    let home = at_home(surface);
+    let near = home.as_ref().unwrap_or(surface);
     let mut marks: Vec<Mark> = Vec::new();
     let mut on: Vec<Vec<(f64, usize)>> = vec![Vec::new(); cuts.len()];
     for (i, c) in cuts.iter().enumerate() {
@@ -142,7 +151,7 @@ pub(super) fn imprint_uv(
                 [&c.pcurve, &r.pcurve],
                 [c.span, r.t],
                 [c.reach, r.reach],
-                surface,
+                near,
                 slack,
                 coin,
                 &mut budget,
@@ -164,7 +173,7 @@ pub(super) fn imprint_uv(
                 [&c.pcurve, &d.pcurve],
                 [c.span, d.span],
                 [c.reach, d.reach],
-                surface,
+                near,
                 slack,
                 coin,
                 &mut budget,
@@ -181,7 +190,8 @@ pub(super) fn imprint_uv(
     let mut kept: Vec<Piece> = Vec::new();
     for (i, c) in cuts.iter().enumerate() {
         let before = kept.len();
-        let ms = on.get(i).cloned().unwrap_or_default();
+        let mut ms = on.get(i).cloned().unwrap_or_default();
+        landed(body, c, view, &rims, &mut marks, coin, &mut ms);
         pieces(i, c, ms, view, surface, &mut marks, coin, &mut kept)?;
         if kept.len() == before {
             return Err(refuse(CutRefusal::Misses(i)));
@@ -189,6 +199,92 @@ pub(super) fn imprint_uv(
     }
     let points = merged(body, view, &marks);
     imprint_kept(body, face, (points, BTreeSet::new()), &kept, cx, budget)
+}
+
+/// An analytic surface in its local coordinates, with the same parameters, for the pair search:
+/// boxes, meets at shared ends and poles, Newton's residual and the meets' sameness are all read
+/// there, while the marks are placed on the surface as it lies. Its certified boxes
+/// ([`space_box`]) then run along its own axes however the body is turned. A curve 2e-5 from a
+/// cylinder's rim, parallel to it, is told apart from the rim by one box there, and in a turned
+/// frame only over ranges as short as the gap (row PF7665). `None` for a surface with no frame,
+/// read as it is.
+fn at_home(surface: &Surface) -> Option<Surface> {
+    let f = Frame::WORLD;
+    match surface {
+        Surface::Plane(_) => Some(Surface::Plane(Plane::new(f))),
+        Surface::Cylinder(s) => Cylinder::new(f, s.radius(), s.sense())
+            .ok()
+            .map(Surface::Cylinder),
+        Surface::Cone(s) => Cone::new(f, s.radius(), s.half_angle(), s.sense())
+            .ok()
+            .map(Surface::Cone),
+        Surface::Sphere(s) => Sphere::new(f, s.radius(), s.sense())
+            .ok()
+            .map(Surface::Sphere),
+        // a horn torus is not one of `new`'s
+        Surface::Torus(s) => Torus::new(f, s.major(), s.minor(), s.sense())
+            .ok()
+            .map(Surface::Torus),
+        _ => None,
+    }
+}
+
+/// Marks each end of the open curve `c` that hangs inside the face within the coincidence of
+/// one of its edges: the end is on that edge, at its foot, as the plane route's is (its `meets`
+/// takes an end of either within the resolution of the other). A curve that comes to an edge at
+/// a slope of 0.03 and stops 6e-7 short of it would cross it 2e-5 further on, which is no meet
+/// of the two (row PF7665). The piece keeps the curve in space, so the curve's own end must
+/// reach the edge there, and its image on the surface too: the image stands up to the zone off
+/// the curve, and may be within the coincidence of an edge the curve is farther from. An end
+/// already at a mark, or past the face, is left.
+fn landed(
+    body: &Brep,
+    c: &Read,
+    view: Face<'_>,
+    rims: &[Rim],
+    marks: &mut Vec<Mark>,
+    coin: f64,
+    ms: &mut Vec<(f64, usize)>,
+) {
+    if c.closed || c.turn {
+        return;
+    }
+    let met = |m: &(f64, usize)| m.0;
+    let first = ms.iter().map(met).reduce(f64::min);
+    let last = ms.iter().map(met).reduce(f64::max);
+    let (lo, hi) = (c.span.min(), c.span.max());
+    for (end, to) in [(lo, first.unwrap_or(hi)), (hi, last.unwrap_or(lo))] {
+        let at = view.surface().point(c.pcurve.point(end));
+        let own = c.curve.point(end);
+        let hangs = !marks.iter().any(|m| m.at.distance(at) <= coin)
+            && view.contains_uv(c.pcurve.point(0.5 * (end + to))) == Some(UvSide::Inside);
+        if !hangs {
+            continue;
+        }
+        let foot = |r: &Rim| -> Option<(f64, EdgeId, f64)> {
+            let EdgeShape::Curve { curve, .. } = body.edge(r.edge)?.shape() else {
+                return None;
+            };
+            let t = curve.invert(own, Some(&r.t)).ok()?.foot().at;
+            let t = t.clamp(r.t.min(), r.t.max());
+            let on = curve.point(t);
+            let d = on.distance(own).max(on.distance(at));
+            (d <= coin).then_some((d, r.edge, t))
+        };
+        let Some((_, edge, t)) = rims
+            .iter()
+            .filter_map(foot)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        else {
+            continue;
+        };
+        marks.push(Mark {
+            uv: c.pcurve.point(end),
+            at,
+            edges: vec![(edge, t)],
+        });
+        ms.push((end, marks.len() - 1));
+    }
 }
 
 /// Each curve's span and pcurve on the face's surface.
@@ -937,11 +1033,10 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::Line2;
-    use scx_num::frame::{Frame, Sense};
+    use scx_num::frame::Sense;
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_surface::{Cylinder, Plane, Sphere, Torus};
 
     use super::*;
 

@@ -25,6 +25,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cylinder};
@@ -383,6 +384,133 @@ fn a_closed_spline_round_a_wall_parts_it_across_its_seam() {
         scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
             .unwrap_or_else(|e| panic!("{start}: contract {e:?}"));
     }
+}
+
+/// A closed spline 2e-5 under a wall's rim parts a band that tall from it, the wall as it
+/// stands and turned (row PF7665, a chamfer that leaves such a wall): twice the zone apart all
+/// round, the two are told apart in the wall's own axes; in the turned body's, by boxes no
+/// longer than the gap, they were not (`Undecided`). Bands of area `2 pi h` and the rest.
+#[test]
+fn a_spline_beside_a_rim_parts_a_low_band_however_the_wall_is_turned() {
+    let doc = Document::default();
+    let h = 2e-5;
+    let ring = Circle::new(
+        frame([0.0, 0.0, 1.0 - h]),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37_f64.to_radians(),
+    )
+    .unwrap();
+    for by in [Affine::IDENTITY, turn] {
+        let mut draft = can().0.edit();
+        draft.transform(&by, &doc).unwrap();
+        let can = draft.finish(&doc).unwrap().0;
+        let wall = can
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let (Curve::Circle(at), _) = Curve::Circle(ring).transformed(&by).unwrap() else {
+            panic!("a circle turned is a circle");
+        };
+        let r = run(&can, wall, &[spline_loop(at)]).unwrap_or_else(|e| panic!("{by:?}: {e:?}"));
+        assert_areas(&r, &[TAU * h, TAU * (1.0 - h)]);
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9, "{by:?}");
+    }
+}
+
+/// A spline that comes to an edge of its face at a slope of 0.03 and stops 6e-7 short of it cuts
+/// the face there: its end is on the edge, though the curve run on would meet the edge 2e-5
+/// further along, more than the zone (row PF7665; refused `Dangles` before). The triangle under
+/// the edge is `0.5 (0.015 + 6e-7) / 2`; one that stops 1e-3 short hangs still. So does one that
+/// stops 9.8e-6 short and 4e-6 over the face: its image on the face is within the coincidence of
+/// the edge, but the curve itself ends 1.06e-5 from it (t2 1276K). Each written either way.
+#[test]
+fn a_spline_that_stops_a_hair_short_of_an_edge_ends_on_it() {
+    let (cube, top) = cube();
+    let to = |short: f64, over: f64, back: bool| {
+        let mut ends = [
+            Point3::new(0.0, 0.985, 1.0),
+            Point3::new(0.5, 1.0 - short, 1.0 + over),
+        ];
+        if back {
+            ends.reverse();
+        }
+        let l = Line::through(ends[0], ends[1]).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        Cut::over(
+            Curve::Nurbs(Arc::new(Curve::Line(l).nurbs_over(over).unwrap())),
+            over,
+        )
+    };
+    for back in [false, true] {
+        let r = run(&cube, top, &[to(6e-7, 0.0, back)]).unwrap();
+        let under = 0.25 * (0.015 + 6e-7);
+        let got = areas(&r);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0] - under).abs() <= 1e-6, "{got:?} {under}");
+        assert!((got[1] - (1.0 - under)).abs() <= 1e-6, "{got:?}");
+        assert!((volume(&r.done.body) - 1.0).abs() <= 1e-6);
+        for (short, over) in [(1e-3, 0.0), (9.8e-6, 4e-6)] {
+            let got = run(&cube, top, &[to(short, over, back)]).map(|r| areas(&r));
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(0)
+                    )))
+                ),
+                "{short} {over} {back}: {got:?}"
+            );
+        }
+    }
+}
+
+/// A closed spline round the wall of a mirrored cylinder, just each side of the coincidence
+/// (1e-5) under its rim: 1.1e-5 under, it parts a band that tall from the wall; 0.9e-5 under, it
+/// is on the rim all round, which is no cut.
+#[test]
+fn a_spline_beside_a_mirrored_walls_rim_parts_it_past_the_coincidence_only() {
+    let doc = Document::default();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+    let mut draft = can().0.edit();
+    draft.transform(&mirror, &doc).unwrap();
+    let can = draft.finish(&doc).unwrap().0;
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let under = |h: f64| {
+        let ring = Circle::new(
+            frame([0.0, 0.0, 1.0 - h]),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let (Curve::Circle(at), _) = Curve::Circle(ring).transformed(&mirror).unwrap() else {
+            panic!("a circle mirrored is a circle");
+        };
+        run(&can, wall, &[spline_loop(at)])
+    };
+    let r = under(1.1e-5).unwrap();
+    assert_areas(&r, &[TAU * 1.1e-5, TAU * (1.0 - 1.1e-5)]);
+    assert!((volume(&r.done.body) - PI).abs() <= 1e-9);
+    let got = under(0.9e-5).map(|r| areas(&r));
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
+                CutUnsupported::Undecided(0)
+            )))
+        ),
+        "{got:?}"
+    );
 }
 
 /// An arc on the wall of radius 1 and height 1, up from the bottom rim and back to it, about
