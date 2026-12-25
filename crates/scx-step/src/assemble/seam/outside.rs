@@ -353,6 +353,10 @@ impl Assembler<'_> {
     /// face, where two faces of a closed shell run it against each other. Not in a sheet, whose
     /// faces may face either way. `None` where nothing tells, or they say both.
     ///
+    /// A wall on any other surface says that the rim is right, but not alone that it is wrong: the
+    /// wall may be the one written wrong. The faces beside the wall say which
+    /// ([`Self::wall_confirmed`]).
+    ///
     /// On a sphere every rim is asked so, whichever way it runs and wherever the poles are: a rim
     /// round a pole has one on each side, and which of its sides holds none depends on the frame.
     /// On a revolution closed at both poles only a face that says it is the outside of its rim
@@ -404,7 +408,14 @@ impl Assembler<'_> {
             };
             match self.runs_right(gi, &rim) {
                 Some(true) if against => right = true,
-                Some(true) => wrong = true,
+                Some(true) if tells(&g.surface) => wrong = true,
+                // One of the two is written wrong, and such a wall is right in itself with its
+                // sense and its loops both turned.
+                Some(true) => match self.wall_confirmed(gi) {
+                    Some(true) => wrong = true,
+                    Some(false) => right = true,
+                    None => {}
+                },
                 Some(false) => {
                     flat |= matches!(g.surface, Surface::Plane(_)) && g.loops.len() == 1;
                 }
@@ -418,6 +429,29 @@ impl Assembler<'_> {
             (true, true) => (!sphere).then_some(false),
             (false, false) => flat.then_some(false),
         }
+    }
+
+    /// Whether the planes, cylinders and cones beside wall `gi` whose own loops are proved right
+    /// run the edges they share with it against it; `None` where there are none, or they disagree.
+    fn wall_confirmed(&self, gi: usize) -> Option<bool> {
+        let g = self.neighbours.face(gi)?;
+        let mine: Vec<(EdgeId, Sense)> = g.loops.iter().flatten().copied().collect();
+        let edges: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
+        let mut said = None;
+        for (hi, against) in self.neighbours.beside(gi, &mine) {
+            let told = self
+                .neighbours
+                .face(hi)
+                .is_some_and(|h| h.shell == g.shell && tells(&h.surface));
+            if !told || self.runs_right(hi, &edges) != Some(true) {
+                continue;
+            }
+            if said.is_some_and(|before| before != against) {
+                return None;
+            }
+            said = Some(against);
+        }
+        said
     }
 
     /// Whether the face of `entity` was taken as the narrower of the two lunes of its loop.
@@ -622,6 +656,15 @@ impl Assembler<'_> {
         }
         Some(pieces)
     }
+}
+
+/// Whether a face on `surface` whose loops are right tells a face that runs an edge the same way
+/// that it is the one written wrong: on a plane, a cylinder or a cone.
+const fn tells(surface: &Surface) -> bool {
+    matches!(
+        surface,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+    )
 }
 
 /// Whether every point of either sphere is within `reach` of the other: their centres' distance

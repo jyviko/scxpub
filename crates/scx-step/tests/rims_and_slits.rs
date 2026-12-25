@@ -556,6 +556,9 @@ fn a_ball_on_a_post_takes_its_side_from_a_wall_with_a_rim_backwards() {
 ///   `500 pi / 3 - 14 pi / 3 = 162 pi`.
 /// - The zone of another ball of radius 5 between z = -3 and 3 (`132 pi`). The ball lacks a cap
 ///   2 mm high: `500 pi / 3 - 52 pi / 3 = 448 pi / 3`.
+///
+/// Of a wall with its sense and its loops both turned the foot says that it is the one written
+/// wrong. Taken at its word it turned the ball's rim, and a post with a dimple came in.
 #[test]
 fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
     let barrel = [
@@ -611,16 +614,18 @@ fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
     ];
     let mut cases = Vec::new();
     for (name, wall, out, [r, _], z, want) in &walls {
-        for axis in [Z, X] {
+        for axis in [Z, X, Y] {
             for runs in [[true, false], [true, true], [false, false]] {
-                for ball_agrees in [true, false] {
+                // The ball's own rim, and whether the wall's sense and loops are both turned.
+                for (ball_agrees, turned) in [(true, false), (false, false), (true, true)] {
                     for order in [[0, 1, 2], [2, 1, 0]] {
                         let mut w = W::default();
                         let rims = z.map(|z| w.ring([0.0, 0.0, z], Z, X, *r));
                         let foot = w.disk([0.0, 0.0, z[0]], neg(Z), rims[0], false);
-                        let bounds = [0, 1].map(|i| w.bound(&[(rims[i], runs[i])], false));
+                        let bounds =
+                            [0, 1].map(|i| w.bound(&[(rims[i], runs[i] != turned)], false));
                         let surface = wall(&mut w);
-                        let side = w.face(&bounds, surface, *out);
+                        let side = w.face(&bounds, surface, *out != turned);
                         let rim = w.bound(&[(rims[1], ball_agrees)], false);
                         let centre = [0.0, 0.0, z[1] + f64::sqrt(25.0 - r * r)];
                         let place = (centre, axis, if axis == X { Y } else { X });
@@ -629,7 +634,8 @@ fn a_ball_takes_its_side_from_any_wall_between_two_rims() {
                         let faces = [foot, side, ball];
                         let ex = w.solid(&order.map(|k| faces[k]));
                         let what = format!(
-                            "{name}, axis {axis:?}, rims {runs:?}, ball's own {ball_agrees}, order {order:?}"
+                            "{name}, axis {axis:?}, rims {runs:?}, ball's own {ball_agrees}, wall turned \
+                             {turned}, order {order:?}"
                         );
                         cases.push((what, ex, 3, PI * want));
                     }
