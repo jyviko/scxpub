@@ -271,22 +271,14 @@ impl<'a> Graph<'a> {
                 .all(|(su, sv)| speed(su) * runs[0] + speed(sv) * runs[1] <= WALKED)
     }
 
-    /// Which way along its line the plane is from the point at `uv`: `Some(true)` where the point is
-    /// surely below the plane, `Some(false)` where surely above, `None` where the point is not known
-    /// well enough to say. The point is enclosed, or where the surface has no enclosure of its points
-    /// read with the rounding every point here is allowed ([`Graph::told`]). A world coordinate far from
+    /// Which side of the plane the point at `uv` is on: `Some(true)` where it is surely below,
+    /// `Some(false)` where surely above, `None` where its enclosure holds the plane or there is none. It
+    /// is enclosed on the net its points are exactly, where `cut` has one. A world coordinate far from
     /// the origin is known no better than its own rounding, so a distance of exactly zero says nothing
-    /// (t2 1285W).
-    fn below(&self, uv: Point2) -> Option<bool> {
-        let enclosed = Patch::at(self.s, uv)
-            .and_then(|patch| patch.jet1(Ivl::from(uv.x), Ivl::from(uv.y)))
-            .map(|j| j.p);
-        let read = || {
-            let p = self.s.jet::<0>(uv, ABOVE).get(0, 0)?;
-            let by = 64.0 * f64::EPSILON * p.length().max(self.c.length());
-            Some(p.map(|x| Ivl::new(x - by, x + by)))
-        };
-        let p = enclosed.or_else(read)?;
+    /// (t2 1285W), and no allowance by the point's size bounds what cancels on the way to it (t2 1288E).
+    fn below(&self, cut: &Cut, uv: Point2) -> Option<bool> {
+        let patch = Patch::at(cut.net.as_ref().unwrap_or(self.s), uv)?;
+        let p = patch.jet1(Ivl::from(uv.x), Ivl::from(uv.y))?.p;
         let far = (p - self.c.map(Ivl::from)).dot(self.d.map(Ivl::from));
         if far.hi < 0.0 {
             Some(true)
@@ -344,7 +336,7 @@ impl<'a> Graph<'a> {
             (false, true) => Some(false),
             _ => None,
         });
-        let past = |w: f64| Some(self.below(on(w))? == rises?);
+        let past = |w: f64| Some(self.below(cut, on(w))? == rises?);
         if past(within.lo) == Some(false) || past(within.hi) == Some(true) {
             return None;
         }

@@ -161566,7 +161566,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   one sign, so `cover::stretch` asked for the one place the plane meets the line, and there is none to find.
 - **Cure.** The crossing is solved for first (`cover::Graph::crossing`). In the box that holds the section the plane's distance
   goes one way along the line, so the line's piece in the box brackets the one meeting there can be. Only a point surely on one side
-  of the plane, by its enclosure, shrinks the bracket; Newton's steps say where to ask. A bracket no longer in space than 1e-9 mm is
+  of the plane, by its enclosure, shrinks the bracket, and one with no enclosure never does; Newton's steps say where to ask. A bracket no longer in space than 1e-9 mm is
   the crossing (`Met::At`). A longer one, where the points are not known well enough, is `Met::Near`, with how far off the crossing
   may be along the chord; it is a cut only if the section runs along the line over that part: its velocity across, enclosed, times
   the part is no more than 1e-9 mm (`cover::runs_along`). Else the stretch is halved, and at the shortest the section does not read.
