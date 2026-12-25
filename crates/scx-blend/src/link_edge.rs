@@ -50,10 +50,48 @@ pub(crate) enum Parted {
     TwoCurves,
     /// The second does not start at the parameter the first ends at.
     Apart,
+    /// The curve stands at two places there.
+    Broken,
+    /// The parameter does not advance over one of them.
+    Still,
     /// Together a whole turn of the curve, or more.
     WholeTurn,
     /// Not between the same faces, each on the same side and in the same order.
     Fins,
+}
+
+/// How far interval `two` of `curve` is lifted, in whole turns, to run on from interval `one`;
+/// or why the two are not one stretch of it.
+fn lift_onto(curve: &Curve, one: [f64; 2], two: [f64; 2]) -> Result<f64, Parted> {
+    let turn = matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)).then_some(TAU);
+    let lift = turn.map_or(0.0, |p| ((one[1] - two[0]) / p).round() * p);
+    // read after the lift: far out, a short edge's whole interval can round away
+    let advances = one[0] < one[1] && two[0] < two[1] && one[1] < two[1] + lift;
+    if !advances {
+        return Err(Parted::Still);
+    }
+    // an angle is read within rounding of two turns, as a turn is taken off it. A curve with no
+    // turn starts the second at the first's own end: over any gap, however short, a spline can
+    // leave and come back to the same point
+    let room = turn.map_or(0.0, |p| 16.0 * f64::EPSILON * p);
+    let meet = (two[0] + lift - one[1]).abs() <= room;
+    if !meet {
+        return Err(Parted::Apart);
+    }
+    // and in space: on a large circle the same rounding is a gap
+    let (p, q) = (curve.point(one[1]), curve.point(two[0]));
+    let size = [p, q, curve.point(one[0]), curve.point(two[1])]
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    let whole = (q - p).length() <= scx_num::tol::rounding_of_copies(size).mm();
+    if !whole {
+        return Err(Parted::Broken);
+    }
+    if turn.is_some_and(|p| two[1] + lift - one[0] >= p - room) {
+        return Err(Parted::WholeTurn);
+    }
+    Ok(lift)
 }
 
 impl<'a> JoinedEdge<'a> {
@@ -92,16 +130,10 @@ impl<'a> JoinedEdge<'a> {
         if curve != other {
             return Ok(Err(Parted::TwoCurves));
         }
-        let turn = matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)).then_some(TAU);
-        let lift = turn.map_or(0.0, |p| ((one[1] - two[0]) / p).round() * p);
-        // the two intervals' ends, a turn and their sum are each rounded once
-        let room = 8.0 * f64::EPSILON * (one[1].abs() + two[0].abs() + turn.unwrap_or(0.0));
-        if (two[0] + lift - one[1]).abs() > room {
-            return Ok(Err(Parted::Apart));
-        }
-        if turn.is_some_and(|p| two[1] + lift - one[0] >= p - room) {
-            return Ok(Err(Parted::WholeTurn));
-        }
+        let lift = match lift_onto(curve, one, two) {
+            Ok(lift) => lift,
+            Err(why) => return Ok(Err(why)),
+        };
         let part = |edge, own, lift| Stretch { edge, own, lift };
         Ok(Ok(Self {
             parts: [part(first.id(), one, 0.0), part(second.id(), two, lift)],
@@ -284,6 +316,17 @@ impl<'a> LinkEdge<'a> {
             Self::One(e) => (*e, t),
             Self::Joined(j) => j.at(t),
         }
+    }
+
+    /// The edge at the middle of [`LinkEdge::curve`]'s interval, and the parameter on it: where
+    /// a link is measured ([`crate::chain::measure_chain`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::curve`].
+    pub(crate) fn middle(&self, body: &'a Brep) -> Result<(EdgeId, f64), TraceError> {
+        let (_, [a, b]) = self.curve(body)?;
+        Ok(self.at(0.5 * (a + b)))
     }
 
     /// [`crate::chain::read`] at station `t`: a pair's on the edge there, so its feet are on

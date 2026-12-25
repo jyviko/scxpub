@@ -50,8 +50,9 @@ use scx_surface::blend::{Section, Support};
 use super::end_ball::{FINEST, GROWN};
 use super::radial::{EndPlane, supports_of};
 use crate::TraceError;
-use crate::chain::{Chain, Measured, curve_of, seam_continuation};
+use crate::chain::{Chain, Measured, seam_continuation};
 use crate::closed;
+use crate::link_edge::LinkEdge;
 use crate::size::Size;
 use crate::unroll;
 
@@ -145,12 +146,12 @@ pub(super) fn cut_seams(
             reads.push(None);
             continue;
         };
-        let e = link.sole();
+        let e = link.along(body)?;
         reads.push(read(
             body,
-            e,
+            &e,
             m,
-            &size_of(e),
+            &size_of(link.lead()),
             section,
             rims,
             aim,
@@ -283,25 +284,24 @@ fn seam_joints(
     let links = chain.links();
     let mut joints: Vec<Joint> = Vec::new();
     for (k, link) in links.iter().enumerate() {
-        let e = link.sole();
+        let own = link.along(body)?;
         let (joins, beside) = super::link_context(body, chain, k, link)?;
         for (end, (v, x)) in joins.into_iter().zip(beside).enumerate() {
             let (Some(v), Some(x)) = (v, x) else {
                 continue;
             };
-            if x == e || joints.iter().any(|j| j.vertex == v) {
+            let e = own.at_end(end);
+            if link.covers(x) || joints.iter().any(|j| j.vertex == v) {
                 continue;
             }
             if seam_continuation(body, e, v)? != Some(x) || size_of(e) != size_of(x) {
                 continue;
             }
-            let Some(kx) = links.iter().position(|l| l.covers(x)) else {
+            let Some((kx, next)) = links.iter().enumerate().find(|(_, l)| l.covers(x)) else {
                 continue;
             };
-            let Some(edge) = body.edge(x) else {
-                continue;
-            };
-            let xend = usize::from(edge.start().id() != v);
+            let [start, _] = next.along(body)?.ends(body)?;
+            let xend = usize::from(start != v);
             joints.push(Joint {
                 vertex: v,
                 at: [(k, end), (kx, xend)],
@@ -316,7 +316,7 @@ fn seam_joints(
 #[allow(clippy::too_many_arguments)]
 fn read(
     body: &Brep,
-    e: EdgeId,
+    link: &LinkEdge<'_>,
     m: &Measured,
     size: &Size,
     section: Section,
@@ -325,13 +325,14 @@ fn read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Read>, TraceError> {
+    let (e, _) = link.middle(body)?;
     let Some((reading, supports, offsets)) = supports_of(body, e, m, size, section, Some(rims))
     else {
         return Ok(None);
     };
     let own = supports;
     let mut supports = across_seams(&own);
-    let (curve, [ta, tb]) = curve_of(body, e)?;
+    let (curve, [ta, tb]) = link.curve(body)?;
     let ends = [(ta, Approach::Above), (tb, Approach::Below)].map(|(t, side)| {
         let jet = curve.jet::<1>(t, side);
         let [d] = jet.d;

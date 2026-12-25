@@ -42,7 +42,7 @@ pub(crate) fn rods(turn: f64) -> Brep {
 }
 
 /// The pairs of open edges a seam parts, each once.
-fn parted(body: &Brep) -> Vec<[EdgeId; 2]> {
+pub(crate) fn parted(body: &Brep) -> Vec<[EdgeId; 2]> {
     let mut out: Vec<[EdgeId; 2]> = Vec::new();
     for e in body.edges() {
         for v in e.ends() {
@@ -131,5 +131,72 @@ fn edges_that_no_seam_parts_stay_apart() {
                 assert_eq!(got.err(), Some(Parted::NoSeam), "{pair:?}");
             }
         }
+    }
+}
+
+/// Two intervals run on as one stretch only where the second starts where the first ends,
+/// however far out the parameter starts, both advance, and the curve does not break there.
+#[test]
+fn a_stretch_has_no_gap_however_far_out_it_starts() {
+    let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    for from in [0.0, 1.0, 1_099_511_627_776.0] {
+        let [a, b, c] = [from, from + 1.0, from + 3.0];
+        assert_eq!(lift_onto(&line, [a, b], [b, c]), Ok(0.0), "{from}");
+        let gap = 1.0 / 1024.0;
+        for start in [b + gap, b - gap] {
+            let got = lift_onto(&line, [a, b], [start, c]);
+            assert_eq!(got, Err(Parted::Apart), "{from}: {start}");
+        }
+        for (one, two) in [([b, b], [b, c]), ([a, b], [b, b]), ([b, a], [a, c])] {
+            assert_eq!(lift_onto(&line, one, two), Err(Parted::Still), "{from}");
+        }
+        assert!(lift_onto(&line, [a, f64::NAN], [b, c]).is_err());
+    }
+    // over a circle's start the second is a turn on; the whole turn is no open stretch
+    let circle = Curve::Circle(
+        scx_curve::Circle::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap(),
+    );
+    assert_eq!(lift_onto(&circle, [6.0, TAU], [0.0, 1.0]), Ok(TAU));
+    let round = lift_onto(&circle, [1.0, TAU], [0.0, 1.0]);
+    assert_eq!(round, Err(Parted::WholeTurn));
+    // and only a circle's angle has room: two parameters a rounding apart are a gap in a spline,
+    // here where it runs 1 over a parameter of 1e-9
+    let p = |x: f64| [x, 0.0, 0.0];
+    let fast = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0 + 1e-9, 2.0, 2.0]).unwrap(),
+        vec![p(0.0), p(1.0), p(2.0), p(3.0)],
+        None,
+    )
+    .unwrap();
+    let fast = Curve::Nurbs(std::sync::Arc::new(fast));
+    let late = 1.0 + 8.0 * f64::EPSILON;
+    assert_eq!(lift_onto(&fast, [0.0, 1.0], [1.0, 2.0]), Ok(0.0));
+    let got = lift_onto(&fast, [0.0, 1.0], [late, 2.0]);
+    assert_eq!(got, Err(Parted::Apart));
+}
+
+/// A spline that leaves the joint and comes back to it over the gap: the same point at both
+/// ends, 5 away between them. A gap or an overlap beside a long edge, far shorter than its
+/// rounding, is no joint for it, nor for one that runs straight on.
+#[test]
+fn a_spline_that_leaves_and_comes_back_over_a_gap_is_no_stretch() {
+    let far = 1_099_511_627_776.0;
+    let gap = 1.0 / 1024.0;
+    let over = |mid: [f64; 3], next: [f64; 3]| {
+        let knots = vec![0.0, 0.0, 1.0, 1.0 + 0.5 * gap, 1.0 + gap, far, far];
+        let points = vec![[0.0; 3], [1.0, 0.0, 0.0], mid, next, [3.0, 0.0, 0.0]];
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(net))
+    };
+    let back = over([1.0, 5.0, 0.0], [1.0, 0.0, 0.0]);
+    let on = over([1.5, 0.0, 0.0], [2.0, 0.0, 0.0]);
+    assert_eq!(back.point(1.0), back.point(1.0 + gap));
+    assert!((back.point(1.0 + 0.5 * gap) - back.point(1.0)).length() > 4.9);
+    for curve in [&back, &on] {
+        let apart = Err(Parted::Apart);
+        assert_eq!(lift_onto(curve, [0.0, 1.0], [1.0 + gap, far]), apart);
+        assert_eq!(lift_onto(curve, [0.0, 1.0 + gap], [1.0, far]), apart);
+        assert_eq!(lift_onto(curve, [0.0, 1.0], [1.0, far]), Ok(0.0));
     }
 }

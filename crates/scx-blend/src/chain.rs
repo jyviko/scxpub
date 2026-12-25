@@ -20,6 +20,7 @@ use scx_surface::blend::{Section, Side};
 use scx_surface::{Definition, Plane, Surface};
 
 use crate::TraceError;
+use crate::link_edge::LinkEdge;
 use crate::pieces::EdgePieces;
 
 /// Directions closer than this (the sine of the angle between unit vectors) are one: a
@@ -67,6 +68,31 @@ impl Link {
         self.pieces.sole()
     }
 
+    /// The edge or the pair it is traced along.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::of`].
+    pub(crate) fn along<'a>(&self, body: &'a Brep) -> Result<LinkEdge<'a>, TraceError> {
+        LinkEdge::of(body, &self.pieces)
+    }
+
+    /// The edge the chain leaves it by (`exit`), or enters it by.
+    pub(crate) fn end_piece(&self, exit: bool) -> EdgeId {
+        self.pieces.at_end(exit)
+    }
+
+    /// The vertex the chain leaves it at (`exit`), or enters it at.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::NoEdge`].
+    pub(crate) fn end_vertex(&self, body: &Brep, exit: bool) -> Result<VertexId, TraceError> {
+        let edge = self.end_piece(exit);
+        let [start, end] = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
+        Ok(if exit == self.forward { end } else { start })
+    }
+
     /// Whether the chain runs along the edge's own direction.
     #[must_use]
     pub const fn is_forward(&self) -> bool {
@@ -110,8 +136,9 @@ pub struct Chain {
 
 impl Chain {
     /// Refuses a link over several edges, in this chain or the one its wedge is measured along
-    /// (row `PF7118`): the readers behind a trace's entry still take a link's one edge
-    /// ([`Link::sole`]), which of several is the first, without a word in a release build.
+    /// (row `PF7118`): what takes a finished trace, or a chain that starts off its face, still
+    /// reads a link's one edge ([`Link::sole`]), which of several is the first, without a word in
+    /// a release build.
     ///
     /// # Errors
     ///
@@ -273,8 +300,8 @@ impl Chain {
             .links
             .iter()
             .map(|l| {
-                let edge = body.edge(l.sole())?;
-                let mut f = edge.fins().map(|f| f.face);
+                // a joined link's edges lie between the same two, in the same order
+                let mut f = l.pieces().faces(body);
                 Some([f.next()?, f.next()?])
             })
             .collect();
@@ -535,7 +562,8 @@ pub(crate) fn one_direction(
 
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
-    let (curve, [a, b]) = curve_of(body, link.sole())?;
+    // the edge at the join, on its own parameter: a pair's far edge has its joint elsewhere
+    let (curve, [a, b]) = curve_of(body, link.end_piece(at_exit))?;
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -670,18 +698,18 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
         return None;
     }
     let of = |link: &Link, at_exit: bool, unit: Vec3| {
-        let (curve, _) = curve_of(body, link.sole()).ok()?;
+        let (curve, _) = curve_of(body, link.end_piece(at_exit)).ok()?;
         if !matches!(curve, Curve::Nurbs(_)) {
             return Some(unit);
         }
-        let d = faces_tangent(body, link.sole(), at_exit == link.forward)?;
+        let d = faces_tangent(body, link.pieces(), at_exit == link.forward)?;
         Some(if d.dot(unit) < 0.0 { -d } else { d })
     };
     let (a, b) = (of(prev, true, a)?, of(next, false, b)?);
     (a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0).then_some(a)
 }
 
-/// The unit direction (either sense) `e`'s two faces cross in at its end (its last
+/// The unit direction (either sense) the two faces of `pieces` cross in at its end (its last
 /// parameter `at_end`, else its first); `None` where they meet there within
 /// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a
 /// face has no normal there. A net face is read as an analytic one: the edge is where the
@@ -689,15 +717,17 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
 /// has it. A net's own fit is the face's, and the joint is held to [`ROUNDING`] all the same,
 /// so a corner stays a corner unless the net's normal turns by the corner's own angle to the
 /// bit (row PF840, the concave round first).
-fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
-    let (curve, [a, b]) = curve_of(body, e).ok()?;
+fn faces_tangent(body: &Brep, pieces: &EdgePieces, at_end: bool) -> Option<Vec3> {
+    // over a pair the edge ends where the two of them do: neither runs the curve's whole length
+    let e = LinkEdge::of(body, pieces).ok()?;
+    let (curve, [a, b]) = e.curve(body).ok()?;
     let Curve::Nurbs(c) = curve else { return None };
     if !turns(c, [a, b]) {
         return None;
     }
     let p = curve.point(if at_end { b } else { a });
-    let mut fins = body.edge(e)?.fins();
-    let (f, g) = (fins.next()?.face, fins.next()?.face);
+    let faces = e.faces(body);
+    let (f, g) = (*faces.first()?, *faces.get(1)?);
     let normal = |f: FaceId| {
         let s = body.face(f)?.surface();
         let at = s
@@ -1568,9 +1598,12 @@ pub(crate) fn measure_chain(
     let mut own: Vec<Own> = links
         .iter()
         .map(|link| {
-            let e = link.sole();
-            let reading = curve_of(body, e)
-                .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
+            // a pair is read on the edge its own middle lies on
+            let (e, t) = match link.along(body).and_then(|e| e.middle(body)) {
+                Ok(at) => at,
+                Err(cause) => return (Err(cause), None),
+            };
+            let reading = read(body, e, t, budget, stop);
             let wedge = reading.as_ref().ok().and_then(|r| wedge_of(e, r));
             (reading, wedge)
         })
@@ -1617,7 +1650,8 @@ pub(crate) fn measure_chain(
     // spent budget cut short says nothing of the law (row PF5145, t2 1221zzTB)
     let chain_bends = links
         .iter()
-        .any(|link| crate::chamfer_section::held_from_edge(body, link.sole()));
+        .flat_map(|link| link.pieces().iter())
+        .any(|e| crate::chamfer_section::held_from_edge(body, e));
     let chain_bend = match (chain_bends, conflict) {
         (false, _) => ChainBend::Straight,
         (true, false) => ChainBend::Bends,
@@ -1658,15 +1692,10 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         let (Some(a), Some(b)) = (links.get(k), links.get(next)) else {
             return false;
         };
-        let Some(edge) = body.edge(a.sole()) else {
+        let Ok(v) = a.end_vertex(body, true) else {
             return false;
         };
-        let v = if a.is_forward() {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
-        matches!(seam_step(body, a.sole(), v, true), Ok(Some(s)) if b.covers(s.next))
+        matches!(seam_step(body, a.end_piece(true), v, true), Ok(Some(s)) if b.covers(s.next))
     };
     let mut runs: Vec<Vec<usize>> = Vec::new();
     for k in 0..links.len() {
@@ -1701,9 +1730,12 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     let mut parts = Vec::with_capacity(run.len());
     for &k in run {
         let link = links.get(k)?;
-        let (curve, [a, b]) = curve_of(body, link.sole()).ok()?;
-        let width = accuracy(body, body.edge(link.sole())?);
-        parts.push((link, curve, a, b, width));
+        // every piece in the chain's order, each over its own interval
+        for e in link.pieces().iter() {
+            let (curve, [a, b]) = curve_of(body, e).ok()?;
+            let width = accuracy(body, body.edge(e)?);
+            parts.push(((link, e), curve, a, b, width));
+        }
     }
     let (_, first, ..) = parts.first()?;
     let shared = parts.iter().all(|(_, c, ..)| c == first);
@@ -1721,7 +1753,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     }
     let half = 0.5 * spans.iter().sum::<f64>();
     let mut before = 0.0;
-    for ((link, c, a, b, width), s) in parts.iter().zip(&spans) {
+    for (((link, e), c, a, b, width), s) in parts.iter().zip(&spans) {
         if before + s < half {
             before += s;
             continue;
@@ -1745,7 +1777,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
                 | scx_nurbs::arc_length::AtLength::PastEnd { param, .. } => param,
             }
         };
-        return Some((link.sole(), t));
+        return Some((*e, t));
     }
     None
 }
@@ -2394,6 +2426,37 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Row `PF7118`: a link over a pair is read at its outer ends, on the edge that ends there,
+    /// whichever way the chain runs; its faces are those of both edges.
+    #[test]
+    fn a_link_over_a_pair_is_read_at_its_outer_ends() {
+        let body = crate::link_edge::tests::rods(90.0);
+        let pair = crate::link_edge::tests::a_pair(&body);
+        let ([first, last], [start, end]) = (pair.edges(), pair.ends(&body).unwrap());
+        for (forward, [into, out], [from, to]) in [
+            (true, [first, last], [start, end]),
+            (false, [last, first], [end, start]),
+        ] {
+            let link = Link {
+                pieces: EdgePieces::pair([into, out]),
+                forward,
+            };
+            for (exit, edge, vertex) in [(false, into, from), (true, out, to)] {
+                assert_eq!(link.end_vertex(&body, exit), Ok(vertex));
+                let alone = Link::over(edge, forward);
+                let got = chain_tangent(&body, &link, exit).unwrap();
+                let own = chain_tangent(&body, &alone, exit).unwrap();
+                assert_eq!((got.unit, got.rounding), (own.unit, own.rounding));
+            }
+        }
+        let chain = Chain::over_pair([first, last]);
+        for f in body.faces() {
+            let beside = pair.faces(&body).contains(&f.id());
+            let along = crate::insert::along_every_link(&body, &chain, f.id());
+            assert_eq!(along, beside);
         }
     }
 

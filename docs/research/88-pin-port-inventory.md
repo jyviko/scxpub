@@ -166745,3 +166745,35 @@ left to a weld's or a neck's record only where that is on the edge's faces and t
   250.448 to 250.450 M and 196.101 to 196.104 M; a bar joined to 40 pegs whose rims it touches 167.81 to 168.05 M and 161.68 to 161.94 M (0.16 percent, the most seen).
 - Tests: `a_blend_wider_than_the_bore_takes_only_the_picked_piece` has three more pairs of seam and size, each with a piece refused before under Sample; `a_square_end_on_a_fitted_rim_says_what_it_rests_on` reads the debt off the finished body; in the module `two_places_of_one_touch_are_told_from_a_run_and_from_two_crossings`, `two_curves_near_twice_or_apart_sideways_are_no_one_touch`, `two_nearest_places_stay_two_however_close`, `a_move_past_the_reach_is_none_wherever_the_edges_stand`, `what_sticks_out_past_the_other_stretch_is_read_too` and `the_order_of_the_operands_does_not_matter`.
 - sampled: `OneTouchHeld` (234), decision, prove+sample; the Prove arm leaves a fitted edge's two contacts two. retries: none new. splits: none. pin-shape: none. solidcore d917cbe37f refuses the five of these asked (`TooLarge`: rounds of 4 at seam -0.6131, 2.5 at 1.0, 2 at -2.5 and 1.8 at 0 off the top, 4 at 0.785 off the front); it names radii of 0.37 to 0.63 as what fits.
+
+## PF7118 as built, slice 3b (12-25): the readers before a trace, and the joint's own test
+No chain joins its links yet, so no result changes.
+- **Before a trace:** the groove's width test and `Groove::on` (any edge of the rim answers for its faces, its side of the tube and
+  its void), `chain_tangent` and `fitted_joint` (the edge that ends at the joint; a fitted pair's direction from the whole pair), the
+  walls of a trace past a face, `link_sizes`, `split_runs`.
+- **After a chain is off its face:** `along_the_chain`, `along_every_link`, the closed chain's faces, the plane test, the rail that
+  enters past an end (`rail_middle` takes the link), the end link traced past the chain's end, `irregular_link`. The edge roll
+  (`on_edge::takes`) reads one edge and refuses a pair by its cause; so does a trace past the end, no longer read as "none".
+- **`JoinedEdge::of`:** both intervals advance, also after the lift; the room at the joint is the rounding of the edges' own length
+  (two turns for an angle), not of where the parameter starts; the curve is at one place there. New answers `Still` and `Broken`.
+- **In `trace_links`:** the trace before is found by all the link's edges, a joint is at the link's outer vertex, the spine runs on
+  along the crossing link's edge at the joint. That edge may be the short piece of a pair: the run on ends with it.
+- **The gate has not moved.** The first readers behind it still take one edge: `wedge::measured`, `chamfer_section::on_chain`,
+  `radial::joint_sections`, `seam_joint::cut_seams`.
+- **Held by a test:** a run joined over a NURBS wall's own cut, from either end, owes `TraceAtSeam`; a first link that owes another
+  proof keeps that one, which hides the cut's.
+
+## PF7118 as built, slice 3c (12-25): a trace runs over a pair; the gate stands at its exit
+No chain joins its links yet, so no result changes.
+- **The joint (corrects slice 3b):** a spline's or a line's second edge starts at the very parameter the first ends at. Over any
+  gap, also one within the rounding of a long edge, a spline can leave the joint and come back to it. Only an angle has room.
+- **Measuring takes the pair:** a chain's wedge at the pair's own middle, on the edge there; the widest, the narrowest and the
+  accuracy over both edges; `chamfer_section::on_chain`, `radial::joint_sections`, `seam_joint::cut_seams`, a neighbour's estimate.
+  A pair of which one edge's side rolls over onto another face and the other's does not is refused `SeveralEdges`.
+- **After the march:** past an end, the roll-on, joined runs, the centre conics, the net's sections, `runout::run_on`, where a rail
+  leaves its face (`leave.rs`) and the held cap at an end read the pair's outer ends and its whole range.
+- **Held by a test:** the leaning rod of PF7209 (15 degrees, rounds of 0.05 and 0.11) with its seam at 90 degrees, which parts the
+  edge, traces the balls and the kinds of end it has with the seam at 180, which does not; in both orders of the pair.
+- **The gate** (`Chain::one_edge_each`) stands where the chain's trace is handed on, and before anything takes a chain that starts
+  off its face, be it the trace or the groove's width that says so. Past it the corners, the geometry and the insert read
+  `EdgePieces::sole`, which itself still gives the first edge in a release build.

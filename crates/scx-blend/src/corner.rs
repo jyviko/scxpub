@@ -5119,9 +5119,10 @@ pub(crate) struct EndPlane {
 /// plan does not settle on).
 #[allow(clippy::option_option)] // none read / square cap / the cap's normal
 pub(crate) fn held_out(body: &Brep, run: &Run, v: VertexId) -> Option<Option<Vec3>> {
-    let out = -crate::runout::leaving(body, run.sole(), v)?;
+    let e = run.along(body).ok()?.at_vertex(body, v)?;
+    let out = -crate::runout::leaving(body, e, v)?;
     let tol = body.resolution().approx().mm();
-    let h = held(body, run, run.sole(), v, out, tol);
+    let h = held(body, run, e, v, out, tol);
     h.retried.is_none().then_some(h.value)
 }
 
@@ -5136,15 +5137,11 @@ fn held(
     let mut retried = None;
     let value = (|| {
         let point = body.vertex(v)?.point();
-        let edge = body.edge(e)?;
-        let EdgeShape::Curve { interval, .. } = edge.shape() else {
-            return None;
-        };
-        let t = if edge.start().id() == v {
-            interval.min()
-        } else {
-            interval.max()
-        };
+        // where `v` is on the run's own parameter
+        let link = run.along(body).ok()?;
+        let [start, _] = link.ends(body).ok()?;
+        let (_, [t0, t1]) = link.curve(body).ok()?;
+        let t = if start == v { t0 } else { t1 };
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
         let [s0, s1] = run.blend().supports();
         let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));

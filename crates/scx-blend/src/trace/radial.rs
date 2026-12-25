@@ -119,7 +119,9 @@ pub(super) fn joint_sections(
     // each pair's two ends, the corner's and its neighbour's, with their planes
     let mut pairs: Vec<[(usize, usize, EndPlane); 2]> = Vec::new();
     for (k, link) in links.iter().enumerate() {
-        let e = link.sole();
+        let own = link.along(body)?;
+        // where its reading is; the faces are the same along a pair
+        let (e, _) = own.middle(body)?;
         // cheap first: a corner has a cylinder face
         if !faces_of(body, e).iter().any(|f| is_cylinder(body, *f)) {
             continue;
@@ -132,7 +134,7 @@ pub(super) fn joint_sections(
         let rolled = super::rolls_onto(
             body,
             chain,
-            &LinkEdge::of(body, link.pieces())?,
+            &own,
             (joins, beside),
             [None; 2],
             size_of(e).scale().mm(),
@@ -145,7 +147,7 @@ pub(super) fn joint_sections(
                 continue;
             };
             // a link joined to itself (a closed rim) has no neighbour
-            if *x == e {
+            if link.covers(*x) {
                 continue;
             }
             let Some((kx, xlink)) = links.iter().enumerate().find(|(_, l)| l.covers(*x)) else {
@@ -173,7 +175,7 @@ pub(super) fn joint_sections(
             };
             let Some(plane) = corner_section(
                 body,
-                e,
+                own.at_end(end),
                 m,
                 &size_of(e),
                 section,

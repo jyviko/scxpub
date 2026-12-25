@@ -95,14 +95,15 @@ fn a_round_about_a_leaning_post_meets_the_side_s_round() {
     assert!((limit - upright).abs() < 5e-6, "{limit} {upright}");
 
     for (lean, solidcore) in [(0.05, 7_154.638_426), (0.2, 7_144.712_899)] {
-        // The seam ends on the round at 0 and at 0.4, and stands off it at the back. It parts no
-        // round (row `PF7705`): the same faces and edges wherever it stands.
+        // The post's seam ends on the edge at 0 and at 0.4, and stands off it at the back: the
+        // round is one face wherever it is (row PF7705).
         let whole = rounded(&sharp(lean, back, cx), cx);
         assert_eq!((whole.faces().len(), whole.edges().len()), (12, 29));
         assert!((vol(&whole) - solidcore).abs() < 2e-3, "{}", vol(&whole));
         for seam in [0., 0.4] {
             let cut = rounded(&sharp(lean, seam, cx), cx);
-            assert_eq!((cut.faces().len(), cut.edges().len()), (12, 29));
+            let counts = (cut.faces().len(), cut.edges().len());
+            assert_eq!(counts, (12, 29), "lean {lean}, seam {seam}");
             assert!((vol(&cut) - vol(&whole)).abs() < 1e-6, "{}", vol(&cut));
         }
     }

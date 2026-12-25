@@ -290,7 +290,7 @@ pub(super) fn end_ball(
     if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
         return Ok(None);
     }
-    let (_, ts) = curve_of(body, run.sole())?;
+    let (_, ts) = run.along(body)?.curve(body)?;
     let t = if i == 0 { ts[0] } else { ts[1] };
     let blend = run.blend();
     budget.charge(1)?;
@@ -379,10 +379,11 @@ pub(super) fn crossing_ball(
     // the seam the rail rolls over is an edge at the joint between the crossed face and
     // `next`'s face across (the pin's `rolled_sides`), read before the certified crossing is
     // (its cost)
-    let edge = body
-        .edge(run.sole())
-        .ok_or_else(|| TraceError::NoEdge { edge: run.lead() })?;
-    let vertex = if i == 0 { edge.start() } else { edge.end() };
+    let missing = || TraceError::NoEdge { edge: run.lead() };
+    let [start, end] = run.along(body)?.ends(body)?;
+    let vertex = body
+        .vertex(if i == 0 { start } else { end })
+        .ok_or_else(missing)?;
     let seam =
         |faces: Vec<FaceId>| faces.len() == 2 && faces.contains(&off) && faces.contains(&onto);
     let seams: Vec<EdgeId> = vertex

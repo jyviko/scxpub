@@ -3887,7 +3887,8 @@ fn ready(
                 ([TraceEnd::RunsOut { .. }, TraceEnd::RunsOut { .. }], Some(true), Some(&on))
                     if let Some(r) = crate::turn::circle_of(run.blend()) =>
                 {
-                    match crate::enters_past_end::rail_middle(body, e, on, r, budget, stop) {
+                    match crate::enters_past_end::rail_middle(body, &e.into(), on, r, budget, stop)
+                    {
                         Ok(at) => at.unwrap_or(inner),
                         Err(crate::TraceError::Exhausted(x)) => {
                             return Err(GeomError::Exhausted(x));
