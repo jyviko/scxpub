@@ -98,6 +98,7 @@ scx box_sphere_cap corner_ball
 scx box_sphere_cap corners_collide
 scx box_sphere_cap offset_x_chamfer_nurbs
 scx box_sphere_cap offset_xy_far_chamfer_nurbs
+scx box_sphere_cap offset_xy_seam_touch
 scx box_sphere_cap touch_round
 scx box_sphere_cap touch_round_0_25
 scx column_on_round chamfer_10
