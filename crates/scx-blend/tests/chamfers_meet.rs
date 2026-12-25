@@ -84,7 +84,7 @@ fn taken(lean: [f64; 2], d: [f64; 2], deep: f64, e: [f64; 2]) -> f64 {
     };
     // where the two chamfers' lines meet, beside the depths where each line ends
     let slope = q.map(|q| (1.0 + fmath::sin(q)) / fmath::cos(q));
-    let mut stops = vec![
+    let mut stops = [
         0.0,
         d[0] * fmath::cos(q[0]),
         d[1] * fmath::cos(q[1]),
@@ -304,7 +304,8 @@ fn edges_that_are_not_parallel_meet_in_a_sloping_ridge() {
     for d in [4.2, 4.9, 5.0, 5.5, 7.0] {
         let over = |x: f64| (d * (1.0 + s) - (10.0 - 0.2 * x)).max(0.0);
         // the integral over the length of a square whose side grows by 0.2 each mm
-        let twice = (over(10.0).powi(3) - over(0.0).powi(3)) / 0.6 / (2.0 * (1.0 + s));
+        let twice =
+            (fmath::powi(over(10.0), 3) - fmath::powi(over(0.0), 3)) / 0.6 / (2.0 * (1.0 + s));
         let want = 0.5 * d * d * WIDE * (1.0 + s) - twice;
         let faces = if over(0.0) > 0.0 { 7 } else { 8 };
         let picks = [([5.0, 0.0, 0.0], d), ([5.0, 9.0, 0.0], d)];
