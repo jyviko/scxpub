@@ -163438,3 +163438,21 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - The band stays a net owing `ChamferAlong`, 1e-4 mm3 or less short, where the planes give the exact cone.
 - At 3.5 with the rim open the chamfer is refused naming 3.2174: the ball's circle in the side is 3 deep, which
   is 5 asin 0.6 = 3.2175 round the ball.
+
+## PF8677 as built (2026-12-25)
+
+- A slanted cut that leaves part of a post's flat top (`whole_rim.rs`, PF7156): the flat's own rim may be picked
+  with the wall's edge and the crease, as the tangent chain does within ten degrees. Its chamfer's band is a cone
+  about the wall's axis, from `d` in along the flat to `d` down the wall; it is cut off the ring's body last. Each
+  band run on past its corners lies outside the other, so the body under all of them has the mitres.
+- Only an equal chamfer, the flat's whole rim, on a wall that is a cylinder or cone, `d` under the flat's radius,
+  and past the size at which the flat's rim is gone from the ring. Below it the corners' own path answers as
+  before. Rounds keep that path at every size.
+- **Truth** (cone of 28 degrees, `h` 23, `t` 0.3): 14789.972088 at 0.5 and 14773.961015 at 1, 1.1e-4 less than without
+  the rim: a height over the base under the ring's chord, the crease's plane and the cone. Built 14789.972052 and
+  14773.960953. The pin refuses both picks.
+- Of 99 rows of a size table (three posts, three heights, nine sizes) 20 refused ones build, none is lost, 5 move by
+  8e-5 mm3 or less, Full clean; the 24 still refused include sizes that use the slanted face up, now named with the size that fits.
+- **Open.** Just under that size some corners are still refused `Mitre` (`Untraced`): 28 degrees, `h` 23 at
+  0.005; 20 degrees, `h` 23 at 0.1 and 1; the cylinder, `h` 38 at 1. As on main; the pin was not asked.
+- perf: a revolve, a blend of the post's rim and one more Boolean, where the blend refused before.

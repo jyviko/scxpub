@@ -113,6 +113,34 @@ impl Slanted {
     fn around(&self) -> Vec<EdgeId> {
         chain(&self.body, &edges_at(&self.body, &[self.wall, self.crease]))
     }
+
+    /// Every edge of the slanted face and of the flat top, and those of the flat's own rim.
+    fn all_round(&self) -> (Vec<EdgeId>, Vec<EdgeId>) {
+        let [_, cy, top] = self.crease;
+        let [_, wy, wz] = self.wall;
+        let fall = (top - wz) / (wy - cy);
+        let on = |at: &dyn Fn(Point3) -> bool| -> Vec<EdgeId> {
+            (self.body.edges())
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        [interval.min(), interval.mid(), interval.max()]
+                            .iter()
+                            .all(|t| at(curve.point(*t)))
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let mut all = on(&|p| (p.z - top + fall * (p.y - cy)).abs() < 1e-7);
+        let own: Vec<EdgeId> = on(&|p| (p.z - top).abs() < 1e-7)
+            .into_iter()
+            .filter(|e| !all.contains(e))
+            .collect();
+        assert!(!own.is_empty());
+        all.extend(&own);
+        (all, own)
+    }
 }
 
 fn run(
@@ -131,6 +159,19 @@ fn run(
         section,
     };
     blend(b, &[ask], &mut cx)
+}
+
+/// Each of `edges` in an ask of its own.
+fn apart_at(b: &Brep, edges: &[EdgeId], (size, section): (Size, Section)) -> Blended {
+    let asks: Vec<BlendAsk> = edges
+        .iter()
+        .map(|&e| BlendAsk {
+            edges: vec![e],
+            size: size.clone(),
+            section,
+        })
+        .collect();
+    with_cx(|cx| blend(b, &asks, cx)).unwrap()
 }
 
 /// Each of `edges` in an ask of its own, at the same round of `r`, under `opts`.
@@ -606,4 +647,59 @@ fn separate_asks_name_their_own_edges() {
         }
     }
     assert_ne!(of_crease, 0);
+}
+
+/// The flat's own rim picked with the other two, as the tangent chain picks it where it leaves the
+/// corners within ten degrees (row `PF8677`): its band is cut off the ring's body, down to a sliver
+/// of 1e-4 mm3 on the cone of 28 degrees at `h` 23. That was refused `blend_unrolled`, and larger
+/// flats `blend_corner`. The volumes are the body left as a height over the base, under the ring's
+/// chord, the crease's plane and the cone from `d` in along the flat to `d` down the wall.
+#[test]
+fn the_flats_own_rim_picked_too() {
+    for (post, h, d, truth) in [
+        (Post::Steep, 23.0, 0.1, 14_795.164_615),
+        (Post::Steep, 23.0, 0.5, 14_789.972_088),
+        (Post::Steep, 23.0, 1.0, 14_773.961_015),
+        (Post::Steep, 23.0, 3.0, 14_610.783_447),
+        (Post::Cone, 22.6, 3.0, 17_924.154_077),
+        (Post::Cone, 23.0, 3.0, 18_084.337_736),
+        (Post::Cone, 23.0, 5.0, 17_591.553_711),
+        (Post::Cylinder, 37.6, 1.0, 11_776.638_879),
+        (Post::Cylinder, 38.0, 3.0, 11_660.970_041),
+        (Post::Cylinder, 40.0, 5.0, 11_674.782_547),
+    ] {
+        let s = slanted(post, h, 0.3, 30.0);
+        let (picks, own) = s.all_round();
+        for proofs in MODES {
+            let name = format!("h {h} chamfer {d}");
+            let out = built(&name, &s.body, picks.clone(), flat(d), proofs);
+            near(&name, &out, truth, 1e-3);
+        }
+        // the rim's own ask is the one its band names
+        let apart = apart_at(&s.body, &picks, flat(d));
+        let of_own: Vec<usize> = (apart.made.iter())
+            .filter(|m| own.contains(&m.edge()))
+            .map(scx_blend::MadeFace::ask)
+            .collect();
+        assert!(!of_own.is_empty(), "h {h} chamfer {d}");
+        assert!(
+            of_own.iter().all(|&a| own.contains(&picks[a])),
+            "{of_own:?}"
+        );
+        near("apart", &apart.done.body, truth, 1e-3);
+    }
+}
+
+/// Where the bands take the whole slanted face, all three picks are refused naming a size, and that
+/// size builds.
+#[test]
+fn the_size_named_with_the_flats_own_rim_builds() {
+    let s = slanted(Post::Cone, 27.0, 0.3, 30.0);
+    let (picks, _) = s.all_round();
+    let refused = run(&s.body, picks.clone(), flat(4.0), Proofs::Sample);
+    let Err(InsertError::TooLarge { fits, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!((fits - 2.476).abs() < 0.01, "{fits}");
+    built("the size named", &s.body, picks, flat(fits), Proofs::Sample);
 }

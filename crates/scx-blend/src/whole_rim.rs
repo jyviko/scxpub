@@ -38,6 +38,15 @@
 //! what lies above `F`'s plane taken away; where the crease is picked, then the sliver past its
 //! own band.
 //!
+//! **`F`'s own rim picked too**, by a chamfer (row `PF8677`; the tangent chain takes it along where
+//! it leaves the corners within ten degrees): its band is the chord from `d` in along `F` to `d`
+//! down the wall, a cone about the wall's axis, exact on both faces. Each band run on past its
+//! corners, what is left is under all of them: at a corner between two of them on the wall that is
+//! their mitre, and past it the band run on lies outside the other. So [`ring`] is cut by that cone
+//! last ([`WholeRim::own_band`]). The whole of the rim is picked or none of it, and `d` is less than
+//! its radius: the chord's foot on `F` does not reach the axis. A round's corners are the ball's,
+//! not the bands' mitres: such picks keep the corners' own path.
+//!
 //! **The largest size.** The band's foot on `S` is the centre's ellipse moved along `S`'s
 //! normal. `S` is used up where that ellipse no longer reaches past the crease (past the
 //! crease's own foot on `S` where it is picked), or where it closes to a point (a round's `A = 0`),
@@ -67,7 +76,7 @@ use scx_brep::{
     Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId,
 };
 use scx_curve::Curve;
-use scx_make::{Span, extrude};
+use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -114,6 +123,8 @@ pub(crate) struct WholeRim {
     asks: (usize, Option<usize>),
     /// The crease's edge.
     crease: EdgeId,
+    /// `F`'s own rim where it is picked, with the ask of its first edge.
+    own: Option<(Vec<EdgeId>, usize)>,
     /// On the crease, on the plane through the axis square to it.
     at: Point3,
     /// `y` on `F` toward `S`, square to the crease, and `z` out of `F`.
@@ -331,7 +342,8 @@ pub(crate) fn ahead(
         return Ok(None);
     };
     let mut budget = cx.budget();
-    for &e in found.rim.iter().chain([&found.crease]) {
+    let own = found.own.iter().flat_map(|(es, _)| es);
+    for &e in found.rim.iter().chain([&found.crease]).chain(own) {
         match character(body, e, size.scale().mm(), &mut budget, cx.stop) {
             Ok(Character::Sharp(Bend::Convex)) => {}
             Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
@@ -374,35 +386,71 @@ fn plain(opts: &BlendOptions) -> bool {
 /// The shape: the topology, then the surfaces.
 fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeRim> {
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    // S is beside the first pick, or the first pick is F's own and S is across the crease from F
+    let near = faces_of(body, *picked.first()?)?;
+    let across = near.into_iter().filter_map(|f| {
+        flat(body, f)?;
+        let beside = loop_edges(body, f)?;
+        let mut flats = beside.iter().filter_map(|&e| {
+            let g = faces_of(body, e)?.into_iter().find(|g| *g != f)?;
+            flat(body, g).map(|_| g)
+        });
+        let s = flats.next()?;
+        flats.next().is_none().then_some(s)
+    });
+    let mut seen: Vec<FaceId> = Vec::with_capacity(4);
+    for s in near.into_iter().chain(across) {
+        if !seen.contains(&s) {
+            seen.push(s);
+        }
+    }
+    seen.into_iter()
+        .find_map(|s| shape_on(body, asks, &picked, s, size, tol))
+}
+
+/// [`shape`] with `slant` for `S`.
+fn shape_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    picked: &BTreeSet<EdgeId>,
+    slant: FaceId,
+    size: &Size,
+    tol: f64,
+) -> Option<WholeRim> {
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     // S: a plane face of one loop, all of it picked but at most its one edge onto a plane
-    let first = *picked.first()?;
-    let (slant, crease, end) = faces_of(body, first)?.into_iter().find_map(|s| {
-        flat(body, s)?;
-        let around = loop_edges(body, s)?;
-        if around.len() < 2 || !picked.iter().all(|e| around.contains(e)) {
-            return None;
-        }
-        let mut across = around.iter().filter_map(|&e| {
-            let g = faces_of(body, e)?.into_iter().find(|g| *g != s)?;
-            flat(body, g).map(|_| (e, g))
-        });
-        let (crease, end) = across.next()?;
-        let rest =
-            across.next().is_none() && around.iter().all(|e| *e == crease || picked.contains(e));
-        rest.then_some((s, crease, end))
-    })?;
-    let rim: Vec<EdgeId> = picked.iter().copied().filter(|e| *e != crease).collect();
+    flat(body, slant)?;
+    let around = loop_edges(body, slant)?;
+    if around.len() < 2 {
+        return None;
+    }
+    let mut across = around.iter().filter_map(|&e| {
+        let g = faces_of(body, e)?.into_iter().find(|g| *g != slant)?;
+        flat(body, g).map(|_| (e, g))
+    });
+    let (crease, end) = across.next()?;
+    if across.next().is_some() || !around.iter().all(|e| *e == crease || picked.contains(e)) {
+        return None;
+    }
+    let rim: Vec<EdgeId> = (picked.iter().copied())
+        .filter(|e| *e != crease && around.contains(e))
+        .collect();
     let rim_ask = ask_of(*rim.first()?)?;
     let crease_ask = ask_of(crease);
     // F: one loop, the crease and its own rim with the wall
     let top = loop_edges(body, end)?;
     let own: Vec<EdgeId> = top.iter().copied().filter(|e| *e != crease).collect();
-    if own.is_empty() {
+    let own_ask = ask_of(*own.first()?);
+    // nothing else is picked, and F's own rim whole or not at all; a round's corners there are the
+    // ball's, not the bands' mitres
+    if !picked.iter().all(|e| around.contains(e) || own.contains(e))
+        || !own.iter().all(|e| picked.contains(e) == own_ask.is_some())
+        || (own_ask.is_some() && !matches!(size, Size::Chamfer(_)))
+    {
         return None;
     }
     // the picks and the ends first: a square end stays one at every size
-    if crease_ask.is_none() && ends_square(body, &rim, &own) {
+    if crease_ask.is_none() && own_ask.is_none() && ends_square(body, &rim, &own) {
         return None;
     }
     let mut walls: BTreeSet<FaceId> = BTreeSet::new();
@@ -418,7 +466,16 @@ fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeR
     };
     let (on, along) = line_of(curve, *interval, tol)?;
     let wall = wall_of(body, &walls, f, tol)?;
+    // the wall stands about F's normal, not S's: the picks round F's whole edge are S's own where
+    // the two are read the other way about
+    if !(wall.tilt * wall.radius <= tol) {
+        return None;
+    }
     let (centre, radius, k) = (wall.at, wall.radius, wall.k);
+    // the chord's foot on F stands clear of the axis
+    if own_ask.is_some() && !(size.scale().mm() < radius - tol) {
+        return None;
+    }
     let y = Vec3::from(along.cross(f.out).normalized()?);
     let y = y * y.dot(s.out).signum();
     let (fall, rise) = (s.out.dot(y), s.out.dot(f.out));
@@ -436,6 +493,7 @@ fn shape(body: &Brep, asks: &[BlendAsk], size: &Size, tol: f64) -> Option<WholeR
         rim,
         asks: (rim_ask, crease_ask),
         crease,
+        own: own_ask.map(|ask| (own, ask)),
         at,
         axes: [y, f.out],
         wall,
@@ -656,6 +714,10 @@ impl WholeRim {
     /// Whether no other face of the body reaches into the prism.
     fn alone(&self, body: &Brep, size: &Size) -> bool {
         let reach = self.reach(size);
+        let deep = match self.own {
+            Some(_) => reach.setback.max(size.scale().mm()),
+            None => reach.setback,
+        };
         let [y, z] = self.axes;
         let x = y.cross(z);
         let mut own: BTreeSet<FaceId> = [self.end, self.slant].into_iter().collect();
@@ -675,9 +737,85 @@ impl WholeRim {
                 };
                 apart(x, -reach.half, reach.half)
                     || apart(y, -reach.far, reach.near.x)
-                    || apart(z, -reach.setback, reach.top)
+                    || apart(z, -deep, reach.top)
             })
         })
+    }
+
+    /// What the band of `F`'s own rim takes, turned about the wall's axis, its face on the band and
+    /// the band's definition: the blend of the whole rim of the post under `F`.
+    fn own_band(
+        &self,
+        ask: &BlendAsk,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, FaceId, Option<MadeBlend>), InsertError> {
+        let make = |e| self.refuse(KeepError::Make(e));
+        let d = ask.size.scale().mm();
+        let Wall {
+            at: centre,
+            radius,
+            k,
+            seam,
+            ..
+        } = self.wall;
+        let out = self.axes[1];
+        let up = Frame::new(centre, out, seam).ok_or(InsertError::Full)?;
+        let radial = Vec3::from(up.x());
+        // the section in `x` from the axis and `y` out of F: the feet, the chord run on a little
+        // past both, and round the edge outside the wall and over F
+        let a = (1.0 + k * k).sqrt();
+        let (on_flat, on_wall) = (
+            Point2::new(radius - d, 0.0),
+            Point2::new(radius + d * k / a, -d / a),
+        );
+        let chord = on_wall - on_flat;
+        let past = PAST.min(0.5 * on_flat.x / chord.x);
+        let (inner, outer) = (on_flat - chord * past, on_wall + chord * PAST);
+        let wide = outer.x.max(radius) + d;
+        let turns = [
+            inner,
+            outer,
+            Point2::new(wide, outer.y),
+            Point2::new(wide, inner.y),
+        ];
+        let sides = (0..4)
+            .filter_map(|i| Some(Segment::line(*turns.get(i)?, *turns.get((i + 1) % 4)?)))
+            .collect();
+        let region =
+            Region::new(sides, Vec::new(), cx.doc.resolution()).map_err(|e| make(e.into()))?;
+        let half = Frame::new(centre, radial.cross(out), radial).ok_or(InsertError::Full)?;
+        let turned = revolve(&region, &half, Turn::Full, cx).map_err(make)?;
+        let Some(&scx_make::Wall::Face(face)) = turned.faces.walls.first().and_then(|w| w.first())
+        else {
+            return Err(InsertError::Full);
+        };
+        // the post under F, its narrow end on F
+        let deep = 2.0 * d;
+        let foot = Frame::new(centre - out * deep, out, seam).ok_or(InsertError::Full)?;
+        let post = if k == 0.0 {
+            scx_make::cylinder(&foot, Length::from_mm(radius), Length::from_mm(deep), cx)
+                .map_err(make)?
+                .body
+        } else {
+            let radii = [radius + k * deep, radius].map(Length::from_mm);
+            scx_make::cone(&foot, radii, Length::from_mm(deep), cx)
+                .map_err(make)?
+                .body
+        };
+        let top = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                matches!(curve, Curve::Circle(_))
+                    && (curve.point(interval.mid()) - centre).dot(out).abs() < 0.5 * deep
+            }
+            EdgeShape::Collapsed => false,
+        };
+        let alone = BlendAsk {
+            edges: post.edges().filter(top).map(scx_brep::Edge::id).collect(),
+            size: ask.size.clone(),
+            section: ask.section,
+        };
+        let made = blend_step(&post, &[alone], &BlendOptions::default(), cx)?.made;
+        Ok((turned.body, face, made.first().map(|m| m.blend.clone())))
     }
 
     fn refuse(&self, cause: KeepError) -> InsertError {
@@ -833,7 +971,8 @@ pub(crate) fn ring(
     let reach = found.reach(&ask.size);
     let free = |c| operand_origins(c, |_| vec![Origin::Free]);
     // perf: PF7156: a cap and its union, the ring's blend and one cut, where the corners refused
-    // before; where the crease is picked, its band alone on a wedge and a second cut too
+    // before; where the crease is picked, its band alone on a wedge and a second cut too, and the same for
+    // F's own rim on a post
     let cap = found.cap(&reach, cx)?;
     let open = boolean(body, &cap, BooleanOp::Union, cx).map_err(failed)?;
     let mut work = open.report.work;
@@ -894,9 +1033,21 @@ pub(crate) fn ring(
         .then(done.changes, &done.body, |o| o)
         .then(mapped, &cut.body, |o| o);
     let mut at = cut.body;
+    // the picked bands the ring does not hold: each stands for its edges, as their own blend
+    // names it
+    let mut bands = Vec::with_capacity(2);
     if let Some(crease_ask) = crease_ask {
-        let (sliver, face, blend) = found.sliver(ask, &reach, cx)?;
-        let cut = boolean(&at, &sliver, BooleanOp::Subtract, cx).map_err(failed)?;
+        bands.push((
+            found.sliver(ask, &reach, cx)?,
+            vec![found.crease],
+            crease_ask,
+        ));
+    }
+    if let Some((own, own_ask)) = &found.own {
+        bands.push((found.own_band(ask, cx)?, own.clone(), *own_ask));
+    }
+    for ((tool, face, blend), stands_for, band_ask) in bands {
+        let cut = boolean(&at, &tool, BooleanOp::Subtract, cx).map_err(failed)?;
         work += cut.report.work;
         let from = Origin::Operand(Operand::from_raw(1), Entity::Face(face));
         let chain = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
@@ -908,18 +1059,18 @@ pub(crate) fn ring(
             .filter(|(p, os)| cut.body.face(*p).is_some() && os.contains(from))
             .map(|(p, _)| *p)
             .collect();
-        // the band stands for the crease, as the crease's own blend names it
         let mapped = operand_origins(cut.changes, |e| match e {
-            Entity::Face(f) if f == face => vec![Origin::Edge(found.crease)],
+            Entity::Face(f) if f == face => stands_for.iter().map(|e| Origin::Edge(*e)).collect(),
             _ => vec![Origin::Free],
         });
         carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        let edge = *stands_for.first().ok_or(InsertError::Full)?;
         for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
             made.push(MadeFace {
                 face,
-                edge: found.crease,
+                edge,
                 chain,
-                ask: crease_ask,
+                ask: band_ask,
                 blend,
             });
         }
