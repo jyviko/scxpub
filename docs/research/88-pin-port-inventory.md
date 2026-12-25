@@ -162012,8 +162012,8 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
   the zone (`wall_plane`), mirror geometry by a certified bound between the net and its reflection (`NurbsSurface::image_gap`: the
   poles and their images enclosed, a reading backward only on knots that are exactly each other's mirror). The walls'
   nets are extended for the whole-rim chamfers and the wall is put on the extended net (`wall_on_net`).
-- Where the bisector mirrors the net the two bevels are trimmed on it (`Slit::halved`). A turned slit with the ring or a wall on a net stays the
-  blend's: `Slit::united` (PF7095) reads the host as a torus (`off_host`, `setback_error`) and the walls as planes. Told before anything is cut.
+- Where the bisector mirrors the net the two bevels are trimmed on it (`Slit::halved`). A turned slit with the ring or a wall on a net stayed the
+  blend's until PF7393 (below): `Slit::united` (PF7095) reads the host as a torus (`off_host`, `setback_error`) and the walls as planes. Told before anything is cut.
 - The mirror bound is of the reflection as its map is stored; it does not certify that map against the ideal bisector.
 - Volumes, half 10, chamfer 0.1, against an integral taken outside the kernel:
 
@@ -162037,3 +162037,20 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - sampled: the walls' extensions owe what `extend_sides` owes (`Owed::SurfaceClosure`), on the wall's face. retries: none. pin-shape: none,
   the pin takes its general blend here. solidcore bugs: none new (pin-groove-rim-chamfer-short-of-option-f).
 - slow-downs: a groove on nets now runs option F, with two extensions and two body edits besides; not measured.
+
+## PF7393 as built (2026-12-25): a turned slit's rims are chamfered on nets as on the torus
+
+- Before: with its faces on nets, a slit torus turned off its symmetry was refused at every size (`Mitre`, `Untraced`): the two rims went to the
+  blend's general answer. On the torus itself the part is the union of the two walls' chamfered parts (PF7095).
+- Now `Slit::united` makes that union on nets too. Each wall's cut is made on the wall's own net carried on (`wall_on_net`), the host's foot
+  and normal are read on its net (`off_host`), and an edge of the tool that leans over the wall's net is fitted on it (`Draft::fitted_loops`, taken
+  only where no edge's record has to grow).
+- The finished walls stay on the nets carried on. The two bevels of a turned slit meet beside the groove's root, not on it, so the wall runs on past
+  its own net's side there, where that net has no surface and the wall's edge has no pcurve. What is lost: those two faces no longer carry the
+  part's own surface. Over the part's own net the two are one surface.
+- The host's own seam is not put back on nets, as it is on the torus (`host_seam::put_back`): three of the lab's twins have one face more
+  (6 for 5, PF6548; not looked at whether that is why), the same volume and shape.
+- The check decides `torus_tilt20_chamfer`'s twin too now, so its mark (PF6008) is gone.
+- Under Prove all 14 of PF7314's sizes have the torus's volumes (`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_proved`). Under Sample nine
+  of them need PF8770 (below).
+- pin-shape: none, the pin takes its general blend here and cuts short of option F (pin-groove-rim-chamfer-short-of-option-f).

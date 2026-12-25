@@ -62,12 +62,14 @@
 //!   ([`wall_plane`]). The bisector and which side is which come from the two planes;
 //! - the bisector mirrors the host's net, by a bound over the whole net
 //!   ([`scx_nurbs_surface::NurbsSurface::image_gap`]), its parameters' start included: a ring whose
-//!   start is off the bisector is united, as a turned slit is (row `PF7393`). The bound is of the reflection as its map is stored, not of the map's own
-//!   rounding from the ideal bisector;
+//!   start is off the bisector is united, as a turned slit is (row `PF7393`). The bound is of the
+//!   reflection as its map is stored, not of the map's own rounding from the ideal bisector;
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
-//!   the rim is a loop of the host's and the wall's edges alone. The part keeps its own wall: the
-//!   union's walls are put back on their own nets.
+//!   the rim is a loop of the host's and the wall's edges alone. Trimmed on the bisector, the part
+//!   keeps its own wall. United, it has the net carried on: the two bevels of a turned slit meet
+//!   beside the root, so the wall runs on past its own net's side there, where that net has no
+//!   surface. Over the part's own net the two are one surface.
 //!
 //! Cost: a block and an extruded slab a wall, two equal chamfers of a closed rim, five
 //! Booleans by the union; two blocks a wall and the bisector, two chamfers, eight Booleans on the
@@ -1105,7 +1107,7 @@ fn wall_on_net(
     let mut draft = body.edit();
     let laid = draft.edit_face(w, |r| r.surface = net.clone());
     let (Some(()), Ok((part, _)), Some(normal)) = (
-        laid.map(|_| ()),
+        laid,
         draft.finish(cx.doc),
         net.normal(to.mid(), [Approach::Above; 2]),
     ) else {
@@ -1152,7 +1154,7 @@ fn wall_on_net(
         }
         r.loops = loops;
     });
-    let (Some(_), Ok((away, _))) = (laid, draft.finish(cx.doc)) else {
+    let (Some(()), Ok((away, _))) = (laid, draft.finish(cx.doc)) else {
         return Ok(None);
     };
     let cut = WallCut {
