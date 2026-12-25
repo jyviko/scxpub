@@ -13,7 +13,7 @@ use crate::sc::{cut, edge_at, extrude_in, frame, mm, polygon, vol};
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamfersMeet, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Scope;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -353,13 +353,110 @@ fn a_chamfer_lost_at_one_end_is_refused_naming_that_size() {
             for d in [12.01, 13.0, 14.01] {
                 match cut_off(&b, &picks(d), ChamfersMeet::Ridge, proofs) {
                     Ok(o) => wrong.0.push(format!("{d}: built, {}", vol(&b) - vol(&o))),
-                    Err(InsertError::TooLarge { fits, .. }) if (11.99..=12.0).contains(&fits) => {}
+                    Err(InsertError::TooLarge { fits, .. }) if (11.989..=12.0).contains(&fits) => {}
                     Err(e) => wrong.0.push(format!("{d}: {e}")),
                 }
             }
         }
     }
     wrong.done();
+}
+
+/// [`narrowing`] made longer, its end on `x = 10 - lean t` at depth `t`, 4 on the slanted edge: that
+/// chamfer's contact line ends on the leaning end, where the straight edge's chamfer first reaches it at
+/// 12.2 leaning in and 11.8 leaning out. Built up to there, refused past it naming that size, and the
+/// same with the end's side edge split halfway down to the line.
+#[test]
+fn a_leaning_end_loses_the_chamfer_where_it_stands_there() {
+    let s = 1.04_f64.sqrt();
+    let f = frame([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let plan = [[0.0, 0.0], [16.0, 0.0], [16.0, 6.8], [0.0, 10.0]];
+    let long = extrude_in(&f, polygon(&plan), Vec::new(), 0.0, 20.0);
+    let mut wrong = Wrong::default();
+    for (lean, sizes, lost, limit) in [
+        (0.25, [11.9, 12.1], 12.3, 12.2),
+        (-0.25, [11.5, 11.7], 11.9, 11.8),
+    ] {
+        let to = |t: f64| 10.0 - lean * t;
+        let f = frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        let past = polygon(&[
+            [to(-1.0), -1.0],
+            [40.0, -1.0],
+            [40.0, 21.0],
+            [to(21.0), 21.0],
+        ]);
+        let whole = cut(&long, &extrude_in(&f, past, Vec::new(), -5.0, 15.0));
+        let halfway = [to(2.0), 10.0 - 0.2 * to(2.0), -2.0];
+        let split = split_at(&whole, halfway);
+        for (name, b) in [("whole", whole), ("split", split)] {
+            for swap in [false, true] {
+                let picks = |d: f64| {
+                    let two = [([5.0, 0.0, 0.0], d), ([5.0, 9.0, 0.0], 4.0)];
+                    if swap { [two[1], two[0]] } else { two }
+                };
+                let what = |d: f64| format!("{lean} {name} {swap} {d}");
+                for d in sizes {
+                    wrong.close(&what(d), ridge(&b, &picks(d), 7), leaning_end(d, lean, s));
+                }
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    match cut_off(&b, &picks(lost), ChamfersMeet::Ridge, proofs) {
+                        Ok(_) => wrong.0.push(format!("{}: built", what(lost))),
+                        Err(InsertError::TooLarge { fits, .. })
+                            if (limit - 0.011..=limit).contains(&fits) => {}
+                        Err(e) => wrong.0.push(format!("{}: {e}", what(lost))),
+                    }
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// `b` with its straight edge through `p`, not its middle, split there.
+fn split_at(b: &Brep, p: [f64; 3]) -> Brep {
+    let p = crate::sc::p3(p);
+    let holds = |e: &scx_brep::Edge<'_>| {
+        let (s, t) = (e.start().point(), e.end().point());
+        ((s - p).length() + (t - p).length() - (t - s).length()).abs() < 1e-9
+    };
+    let e = b.edges().find(holds).unwrap();
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        panic!("no curve")
+    };
+    let ends = [interval.min(), interval.max()];
+    let [s, t] = ends.map(|t| (curve.point(t) - p).length());
+    let t = ends[0] + (ends[1] - ends[0]) * (s / (s + t));
+    let doc = Document::default();
+    let out = scx_local::split_edge(b, e.id(), t, &mut PlainCx::new().cx(&doc));
+    out.unwrap().done.body
+}
+
+/// What `d` on the straight edge and 4 on the slanted one take off: at depth `t` the two together `gone`
+/// wide, or the whole width `10 - 0.2 x` past the `x` where that is less, up to `x = 10 - lean t`. At
+/// most quadratic in `t` between the depths where that `x` passes an end.
+fn leaning_end(d: f64, lean: f64, s: f64) -> f64 {
+    let gone = |t: f64| (d - t).max(0.0) + s * (4.0 - t).max(0.0);
+    let area = |t: f64| {
+        let end = 10.0 - lean * t;
+        let x = (5.0 * (10.0 - gone(t))).clamp(0.0, end);
+        gone(t) * x + 10.0 * (end - x) - 0.1 * (end * end - x * x)
+    };
+    let a = d + 4.0 * s;
+    let mut stops = [
+        0.0,
+        4.0,
+        d,
+        (a - 10.0) / (1.0 + s),
+        (5.0 * a - 40.0) / (5.0 * (1.0 + s) + lean),
+        d - 10.0,
+        (5.0 * d - 40.0) / (5.0 + lean),
+    ]
+    .map(|t: f64| t.clamp(0.0, d));
+    stops.sort_by(f64::total_cmp);
+    stops
+        .windows(2)
+        .map(|w| (w[1] - w[0]) / 6.0 * (area(w[0]) + 4.0 * area(0.5 * (w[0] + w[1])) + area(w[1])))
+        .sum()
 }
 
 /// A flat whose end stands on a base, and one split by a slot.
@@ -477,7 +574,7 @@ fn a_chamfer_that_takes_the_others_plane_whole_is_refused() {
             for d in [14.01, 16.0] {
                 match cut_off(&b, &picks(d), ChamfersMeet::Ridge, proofs) {
                     Ok(o) => wrong.0.push(format!("{d}: built, {}", vol(&b) - vol(&o))),
-                    Err(e) if e.to_string().contains("14") || e.to_string().contains("13.99") => {}
+                    Err(InsertError::TooLarge { fits, .. }) if (13.989..=14.0).contains(&fits) => {}
                     Err(e) => wrong.0.push(format!("{d}: {e}")),
                 }
             }
