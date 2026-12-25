@@ -33,8 +33,14 @@
 //! step over the moved face; past a boss's top it would be a pit. A move that leaves either is
 //! refused ([`MoveRefusal::PassesEnd`], row PF8465): the space made without the gap is the cure.
 //! So is one past the foot of a wall at the face's outer outline, a shelf or a notch in the part's
-//! side, whose foot would stand the same way. That takes a boss sunk into its plate too: its pocket
-//! would be right, but only a foot shown to run all round it in one plate would tell it from a shelf.
+//! side, whose foot would stand the same way. Not so a boss sunk into what it stands on, or on
+//! through it: where one face has the foot of all the walls as a hole in it ([`stands_in`]), the
+//! pocket the space cuts is the move, as long as no other space of the move comes to that foot.
+//! Nor what stands on such a wall, its foot all round it a hole in the wall ([`stands_on`]): the wall
+//! goes on past it, so the space ends there on the boss's own foot, which stays whole over the
+//! moved face. A bevel runs in under a post so (row PF8580). That holds only while the wall is as it
+//! was: where the space of another face moved with it comes to the wall, such a foot is refused too
+//! ([`keeps_clear`]).
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
@@ -95,7 +101,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::Convexity;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Loop, Origin, VertexId};
 use scx_make::Span;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
@@ -136,11 +142,17 @@ struct Space {
     web: Option<(Removal, f64, f64)>,
     /// Its sides on faces that run the way it goes: the walls of a hole in the face or of a boss on
     /// it, and where it cuts those its outline ends on. Such a face is all the wall there is, so
-    /// nothing of these sides may stand in the result (module docs).
+    /// nothing of these sides may stand in the result (module docs), but for `foot`.
     gaps: BTreeSet<FaceId>,
     /// Where it adds, its other sides on walls that run the way it goes, those the moved face's
     /// outline ends on. One stands where the wall is open: over the mouth of a bore in it.
     fills: BTreeSet<FaceId>,
+    /// For each of `gaps` at its outline, the edges of the inner loops of the face it lies on: the
+    /// feet of what stands on that face, and the mouths of what goes into it.
+    feet: BTreeMap<FaceId, BTreeSet<EdgeId>>,
+    /// Where it cuts and the moved face is a boss's end, the box of the boss's foot ([`stands_in`]).
+    /// The sides at its outline may stand then, where no other space comes to the foot.
+    foot: Option<Extent3d>,
 }
 
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
@@ -348,7 +360,9 @@ fn space(
     }
     let z = p.frame().z().as_vec();
     let add = (far > 0.0) == (out > 0.0);
+    let foot = if add { None } else { stands_in(body, face) };
     let (mut gaps, mut fills) = (BTreeSet::new(), BTreeSet::new());
+    let mut feet = BTreeMap::new();
     for (i, (lp, walls)) in face.loops().zip(&made.faces.walls).enumerate() {
         for (u, &side) in lp.uses().zip(walls) {
             let edge = u.edge();
@@ -367,6 +381,9 @@ fn space(
             if runs_along(part, edge.id(), add) {
                 if i > 0 || !add {
                     gaps.insert(side);
+                    if i == 0 {
+                        feet.insert(side, inner_edges(part, n));
+                    }
                 } else {
                     fills.insert(side);
                 }
@@ -423,6 +440,8 @@ fn space(
         web,
         gaps,
         fills,
+        feet,
+        foot,
     }))
 }
 
@@ -452,6 +471,70 @@ fn passes_mouth(
                     && lp.uses().any(|u| comes(u.edge()))
                     && rec.is_outer(g.surface()) != Some(true)
             })
+        })
+}
+
+/// The edges of the inner loops of face `f`.
+fn inner_edges(body: &Brep, f: FaceId) -> BTreeSet<EdgeId> {
+    body.face(f)
+        .into_iter()
+        .flat_map(Face::loops)
+        .filter(|l| l.record().is_outer(l.face().surface()) == Some(false))
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Whether the face `piece` of a cut's result, a piece of the space's side on a wall, is the foot of a boss
+/// that stands on that wall: it is bounded by one of `feet`, the edges of the wall's inner loops.
+/// The wall has material all round such a loop, so a piece past the wall's own end reaches none.
+fn stands_on(made: &Brep, piece: FaceId, feet: &BTreeSet<EdgeId>) -> bool {
+    made.face(piece)
+        .is_some_and(|g| g.uses().any(|u| feet.contains(&u.edge().id())))
+}
+
+/// Whether every space but the one at `own` stays clear of the face `wall` of `body`. One that comes
+/// to it can open a loop in it, or lead material on from there past the wall's end, and what is
+/// left of the loop then says nothing of the wall.
+fn keeps_clear(body: &Brep, wall: FaceId, spaces: &[Space], own: usize) -> bool {
+    let zone = body.resolution().zone().mm();
+    body.face(wall)
+        .and_then(Face::bounding_box)
+        .is_some_and(|at| clear_of(&at, spaces, own, zone))
+}
+
+/// Whether every space but the one at `own` stays clear of the box `at`.
+fn clear_of(at: &Extent3d, spaces: &[Space], own: usize, zone: f64) -> bool {
+    let mut others = spaces.iter().enumerate().filter(|&(i, _)| i != own);
+    others.all(|(_, s)| {
+        s.body
+            .bounding_box()
+            .is_some_and(|b| b.min_distance(at) > 2.0 * zone)
+    })
+}
+
+/// The box of the foot of the boss that `end` is the end of, where that foot runs all round it in one
+/// face: a hole of that face is bounded by the walls at `end`'s outline, all of them and no other face.
+fn stands_in(body: &Brep, end: Face<'_>) -> Option<Extent3d> {
+    let across = |l: Loop<'_>| -> BTreeSet<FaceId> {
+        let own = l.face().id();
+        l.uses()
+            .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
+            .filter(|&n| n != own)
+            .collect()
+    };
+    let walls = end.loops().next().map(across)?;
+    let &wall = walls.first()?;
+    beside(body, wall)
+        .into_iter()
+        .filter(|g| *g != end.id() && !walls.contains(g))
+        .filter_map(|g| body.face(g))
+        .find_map(|g| {
+            let foot = g
+                .loops()
+                .find(|&l| across(l) == walls && l.record().is_outer(g.surface()) == Some(false))?;
+            let mut boxes = foot.uses().map(|u| u.edge().bounding_box());
+            let first = boxes.next()??;
+            boxes.try_fold(first, |all, b| Some(all.union(b?)))
         })
 }
 
@@ -511,7 +594,7 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
 /// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
-/// wall at its outline,
+/// wall at its outline that is no boss's,
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(
@@ -945,6 +1028,10 @@ fn off_loose_lumps(
             .flat_map(|(&g, &f)| faces.kept(g).into_iter().map(move |g| (g, f)))
             .collect();
         s.gaps = s.gaps.iter().flat_map(|&g| faces.kept(g)).collect();
+        s.feet = std::mem::take(&mut s.feet)
+            .into_iter()
+            .flat_map(|(g, e)| faces.kept(g).into_iter().map(move |g| (g, e.clone())))
+            .collect();
         s.body = done.body;
     }
     Ok(())
@@ -980,13 +1067,43 @@ fn summed<K>(
 ) -> Result<Option<(Done<K>, Stands)>, LocalError> {
     let mut made: Option<Done<K>> = None;
     let mut stands = Stands::default();
-    for s in order.into_iter().filter_map(|i| spaces.get(i)) {
+    for (i, s) in order.into_iter().filter_map(|i| Some((i, spaces.get(i)?))) {
         let from = made.as_ref().map_or(body, |d| &d.body);
         let step = joined(from, &s.body, s.add, cx)?;
         let mut changes = step.changes;
-        for (held, sides) in [(&mut stands.gaps, &s.gaps), (&mut stands.fills, &s.fills)] {
+        for held in [&mut stands.gaps, &mut stands.fills] {
             *held = held.iter().flat_map(|&f| changes.faces.kept(f)).collect();
-            held.extend(made_of(&changes.faces, sides));
+        }
+        stands.fills.extend(made_of(&changes.faces, &s.fills));
+        // The feet as `from` has them, and then as this step leaves them.
+        let feet = |edges: &BTreeSet<EdgeId>| -> BTreeSet<EdgeId> {
+            let now = |e: EdgeId| match &made {
+                None => vec![e],
+                Some(d) => d.changes.edges.kept(e),
+            };
+            let now = edges.iter().flat_map(|&e| now(e));
+            now.flat_map(|e| changes.edges.kept(e)).collect()
+        };
+        let zone = body.resolution().zone().mm();
+        let sunk = s.foot.is_some_and(|at| clear_of(&at, spaces, i, zone));
+        for &g in &s.gaps {
+            // A boss sunk past its own foot leaves its pocket.
+            if sunk && s.feet.contains_key(&g) {
+                continue;
+            }
+            let mut stand = made_of(&changes.faces, &BTreeSet::from([g]));
+            if !stand.is_empty()
+                && let Some(edges) = s.feet.get(&g)
+                && s.lies
+                    .get(&g)
+                    .is_some_and(|&wall| keeps_clear(body, wall, spaces, i))
+            {
+                let edges = feet(edges);
+                // A face of the body's own that took a piece in holds more than that piece.
+                let new = |f: FaceId| changes.faces.created.iter().any(|c| c.0 == f);
+                stand.retain(|&f| !(new(f) && stands_on(&step.body, f, &edges)));
+            }
+            stands.gaps.extend(stand);
         }
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;

@@ -730,10 +730,32 @@ fn construct(
         Request::Motion(Motion::Translate(v)) => Some(v),
         Request::Motion(_) => None,
     };
-    // A planar end pulled back past a face it becomes flush with. No
-    // bevel ends here: its walls are square to it.
+    // An end of a body of planes that passes the floor of a hole in it, or
+    // the top of a boss on it, takes that along, as the face offset does.
+    // perf: the offset finds those faces again.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) = cx.metered(&mut remaining, |cx| pull::past_flush(body, &asks, cx))?
+        && crate::planar::past_ends(body, &asks, &mut remaining, cx.stop)?.is_some()
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            &mut remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
+    // A planar end pulled back past a face it becomes flush with. No
+    // bevel ends here: its walls are square to it. One that passes such faces only in its holes
+    // takes them along.
+    if let Some(asks) = levels(body, faces, request)
+        && let Some(made) = cx.metered(&mut remaining, |cx| {
+            match pull::through_holes(body, &asks, cx)? {
+                None => pull::past_flush(body, &asks, cx),
+                made => Ok(made),
+            }
+        })?
     {
         let parted = pull::parted(body, &asks, &made);
         if !parted.is_empty() {

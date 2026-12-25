@@ -687,6 +687,20 @@ fn extend_resolved_gated(
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     kinds(body, asks, rounds)?;
+    // Past the floor of a hole in a moved face, or the top of a boss on it, the floor or top goes
+    // along (rows `PF8476`, `PF8492`, `crate::planar::past_ends`). Chosen from the input: on a
+    // body of planes alone, and the winding route makes it.
+    if matches!(offsetting, Offsetting::Faces) && rounds.is_empty() {
+        let mut budget = cx.budget();
+        if let Some(with) = crate::planar::past_ends(body, asks, &mut budget, cx.stop)? {
+            let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                faces: asks.iter().map(|a| a.0).collect(),
+                cause: None,
+            });
+            return resolve(body, &with, changes, &mut budget, cx).map(Gated::unpassed);
+        }
+        cx.scratch.note_unreported(budget.used());
+    }
     // Planar ends pushed in past a face they become flush with cut their own footprints, by the
     // direct move's rule (row `PF7643`, `crate::direct::pull`), chosen by geometry before
     // anything is built. It ends on its own gate.

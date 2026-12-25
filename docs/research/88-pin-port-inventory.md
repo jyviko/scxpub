@@ -160229,7 +160229,7 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Fault.** A cylinder r 20, 60 high, shelled 2.4 inward, with a blind hole r 2.4 at x = 17 down to z = 40: its top moved down 20.5 gave 13536.9006 for 13533.6796, by 30 it gave 10904.8760 for 10840.4550, with no warning and a clean full check, in Offset Face and in `scx_local::move_faces`. A solid part did it in `move_faces` once the move also passed a bore or a void.
 - **Cause.** The space a face sweeps (`scx_local::moved_through`, PF7149) is the face's own region carried along, so it has a gap where the face has a hole. Past the hole's floor the gap goes on, and the material under the floor stays in it as a step over the moved face. Raised past the top of a boss on it, a face leaves a pit over the boss the same way (23858.63 for 24000 by the plain move).
 - **Cure for now: refused by name**, `MoveRefusal::PassesEnd`. The sides of the space in the face's holes, on faces that run the way it goes (the edge between them convex where the move cuts, concave where it adds), are followed through the Booleans; where one still stands in the result, or a face of the body took a piece of one in, the move is refused. Not asked: a wall within 0.001 rad of tangent at the middle of the edge; a round the plane steps clear of (`Beside::Step`). A boss the face moves down along, a pin in a hole whose floor is not reached, and a hole whose floor moves too are built as before.
-- **The outer outline too.** A shelf in the part's side, and a hole that breaks out through it, belong to the face's outer outline and left the same step (40869.81 for 37699.11; 13539.14 for 13533.68), in both commands. Where the move cuts, the refusal reads the outline's walls as it reads a hole's. Where it adds, the outline is not asked: a side stands there by right where it closes the mouth of a bore in the wall (`an_underside_and_a_floor_moved_together_each_stand_at_their_target`), or rises past a riser as a step the other way about. It also takes a boss sunk into its plate past a void where the move is swept, whose pocket was right (23434.51). That every side of the space stands does not tell the two apart: a pad on the wall across from a shelf makes that wall's side stand too. A common foot all round the boss, read on the body before the move, would.
+- **The outer outline too.** A shelf in the part's side, and a hole that breaks out through it, belong to the face's outer outline and left the same step (40869.81 for 37699.11; 13539.14 for 13533.68), in both commands. Where the move cuts, the refusal reads the outline's walls as it reads a hole's. Where it adds, the outline is not asked: a side stands there by right where it closes the mouth of a bore in the wall (`an_underside_and_a_floor_moved_together_each_stand_at_their_target`), or rises past a riser as a step the other way about. It also takes a boss sunk into its plate past a void where the move is swept, whose pocket was right (23434.51). That every side of the space stands does not tell the two apart: a pad on the wall across from a shelf makes that wall's side stand too. A common foot all round the boss, read on the body before the move, does (`stands_in`, with PF8476): such a boss is built.
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
@@ -160242,6 +160242,21 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **The other way about.** A boss with a pin through it, its top lowered past the pin, would leave the pin's ends in the air: refused.
 - **Not covered.** A mouth that breaks through an edge of the wall is on the wall's outline, not a loop inside it, and is read as before. Solidcore was not run on these.
 - **slow-downs:** one Boolean more where a wall beside the face has such a loop on the way; otherwise the boxes of the walls' loops. **retries:** none. **sampled:** none.
+
+## PF8580 as built (2026-12-24): a plane moves in under what stands on the wall beside it
+
+- **Fault.** PF8465's `PassesEnd` refused a bevel moved in under a post that stands on the top beside it, which was built before: setback 1 to 1.5 and 2 on a block of 20, the post 3 x 4 from 1.25 on. The side of
+  the space that lies on the top stands under the post, and was read as the top's own end.
+- **Cure**, `scx-local/src/swept.rs` `stands_on`: a new face of the result on such a side is no passed end where one of its edges is of an inner loop of the wall it lies on. The wall has material all round that
+  loop, so what stands there is a boss's foot, and the boss stays whole over the moved plane. Beyond the wall's own outline (a shelf, an open notch, a pad that comes up from the part's foot) no such edge is
+  reached, and the move is refused as before. Asked at the outline of a cut only: the walls of a hole in the moved face are held as strictly as they were.
+- **Only on a wall nothing else in the move comes to** (`keeps_clear`). Another moved face's space can lead the foot onto what ends the wall before the cut: a knob's underside and the top moved down together, a pad
+  under the knob. An edge of the old loop then still stands, on the wall's outline. Where another space of the move comes within two resolutions of the wall's box, the foot is refused as an end, in either order.
+- A flat end beside a knob on the part's side is the same case and builds in the plain move too, the knob whole (D129).
+- Not covered: a boss whose foot reaches the wall's outline has no inner loop, and stays refused.
+- Tests: `direct::a_bevel_can_pass_the_end_of_a_round_and_return`, `direct::arc::a_bevel_passes_a_post_only_where_it_stands_clear`, `past_a_hole_floor::a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole` and
+  `a_knob_grown_onto_a_pad_in_the_same_move_is_refused`.
+- sampled: none. retries: none. slow-downs: the inner loops of the walls at a cut's outline are read once a side, only where the space is made. Not measured.
 
 ## PF8128 as built (2026-12-24): a rod within the resolution of a post under a slanted flange
 
@@ -161493,3 +161508,52 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   and one a straight ruling of a cylinder or cone, along the wall's normal there (`seam_view`); else, on a sphere, searched in space. The three
   never overlap: no straight line lies on a sphere. So two curved seams on one ball, which `seam_view` leaves alone (PF8517), are
   read here; on a cone or torus they are not asked.
+
+## PF8476, PF8492 as built (12-24): a flat face past the end of a hole or a boss, bodies of planes
+
+- **What was wrong.** A face kept the gap that a hole or a boss leaves in it after the hole's floor
+  or the boss's top was passed: a post stood under the floor (36360 for 36000), a pit over the boss
+  (71500 for 72000). With a bar across the hole, or a void right under its floor, a second lump was
+  left loose (37680 and 36252 for 36000). The body was clean and nothing was said.
+- **Cure.** `planar/ends.rs`: the floor or the top is found on the body as it stands, and asked to
+  go to the moved face's plane too. The winding route then makes the body. Offset Face and
+  `direct::move_faces` take the same route. The choice is made before anything is built, no retry.
+- **Closed gap and open one.** Inside the face's outline the face lies all round the gap, so once
+  the floor or the top is level with it the two are one face, and it goes on whole. At the outline
+  the face lies on one side only. What it passes there is a neighbour nobody picked, and the face
+  keeps its own footprint (D108, D129): a raised step stands the other way about, a boss sunk into
+  its plate leaves a pocket, and a boss flush with the plate's side keeps an open notch over it when
+  the plate is raised past it (71500).
+- **Also kept.** A pin standing on the floor; a hole down the boss; a slot through the boss, as a bore is, whether
+  the plate stops in it or passes it; the ring a tube cuts in its plate.
+- **Refused** as `PassesEnd` (PF8465) where the top or floor reaches out past the face's own outline (an
+  arm over the plate's side), and where a cut comes near another solid of the body.
+- **Round holes.** `direct/pull.rs` cut the footprint past a round hole's end (36282.7433 for
+  36000). A cut is now refused, `PassesEnd`, where a side it made in a hole of the face still stands after it, so
+  a chamber under the hole and a drill's tip are found too, until the hole's end goes along (PF8500).
+  A hole through a post that ends where the post does is not asked: its pin stays (D129).
+- **What makes a post.** Every wall of its outline, and for the footprint cut of the hole too, ends at the
+  floor's height along its whole line. Four tabs beside a block that reach the floor's height are not that: the
+  walls run on down between them, and the floor goes along (36000 and the tabs, no pin of 360). With a
+  round hole the cut is refused there. A collar all round is one, and the pin stays.
+- **What is over a boss's top** is read by faces, each with its loops together: under an opening in a
+  bridge the top is open to above and joins, as between bars.
+- **Supersedes PF8465's refusal for Offset Face** where the face passes a step beside it: a shelf or
+  an open notch on its outer loop, or the plate under a boss, stays and the face cuts its own footprint (D129).
+  `scx_local::move_faces` still refuses the shelf and the notch, `PassesEnd` (PF8482). It builds the sunk boss:
+  a foot that is one hole in one face, with all the outline's walls round it and no other, is no gap
+  (`swept.rs`, `stands_in`), while no other face of the same move comes to that foot.
+  A boss flush with its plate's side has no such foot and is refused there.
+- **A cup's rim is a face with a hole in it.** Moved in past the cavity's floor it takes the floor along:
+  30 x 20 x 10 with walls 1.5, rim in by 8.6, gives 840, 1.4 thick, and from 10 on nothing is left
+  and the move is refused (`NoRoom`, with how far it can go). This changes what the test `TG23` in `pin_move_pm1_5c.rs` asked for, 885.9, which kept the
+  cavity's floor as an island 27 x 17, 0.1 high (ruled 2026-12-24, coordinator). The same block with the
+  hole cut into it answers alike; what decides is that every face of the body is a plane, not how it was
+  made. With a round hole or cavity Offset Face refuses both, `PassesEnd`, until PF8500.
+- **The direct move past the floors of holes, on any body.** An end that reaches nothing at its outline and passes
+  only floors of holes in it is pulled in stages (`pull.rs`, `through_holes`): at each floor the two are
+  one face, and that face goes on. It was so before PF7643's single cut; 14 rows of PF8465's map were
+  lost by that, a round, a square and a stepped hole beside a void among them. Offset Face does not take it yet.
+- **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
+  `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
+  Offset Face is refused (PF8428's reading).
