@@ -52,6 +52,7 @@ use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
 use scx_num::polygon;
@@ -1183,36 +1184,78 @@ const WELD_NOISE: f64 = 32.0 * f64::EPSILON;
 
 /// When two readings of one mesh index are one place of the face's chart though their last bits
 /// differ ([`Points::weld`]). One index says one point in space, not one place in `uv`: a cut's
-/// two sides and a pole's line share theirs. Only a chart known to give each point once a turn
-/// tells the two apart, so this is made for a cylinder alone: any other surface, a closed net
-/// that reports no period among them, joins equal readings only.
+/// two sides and a pole's line share theirs. A cylinder's chart gives each point once a turn, a
+/// length as `v` is, so its readings are told apart by their distance on the chart. A net's
+/// parameters are no lengths and it need not state a period, so there the surface is enclosed
+/// over the box between two readings: all of it within the zone, the two are one place, where the
+/// box between a cut's two sides holds the whole turn (row `PF6060`). Any other surface joins
+/// equal readings only.
 #[derive(Clone, Copy)]
-struct Near {
-    /// A turn of `u`, a length as `v` is.
-    turn: f64,
-    /// The resolution's zone.
-    zone: f64,
+enum Near<'a> {
+    Cylinder {
+        /// A turn of `u`, a length as `v` is.
+        turn: f64,
+        /// The resolution's zone.
+        zone: f64,
+    },
+    Net {
+        net: &'a Surface,
+        /// How long its knots run along `u` and `v`.
+        spans: [f64; 2],
+        zone: f64,
+    },
 }
 
-impl Near {
-    fn of(surface: &Surface, zone: f64) -> Option<Self> {
-        if !matches!(surface, Surface::Cylinder(_)) {
+impl<'a> Near<'a> {
+    fn of(surface: &'a Surface, zone: f64) -> Option<Self> {
+        if !zone.is_finite() || zone <= 0.0 {
             return None;
         }
-        let turn = surface.domain().u.period()?;
-        (turn > 0.0 && WELD_NOISE * turn <= zone && zone.is_finite()).then_some(Self { turn, zone })
+        match surface {
+            Surface::Cylinder(_) => {
+                let turn = surface.domain().u.period()?;
+                (turn > 0.0 && WELD_NOISE * turn <= zone).then_some(Self::Cylinder { turn, zone })
+            }
+            Surface::Nurbs(n) => {
+                let spans = [ParamAxis::U, ParamAxis::V].map(|a| {
+                    let (lo, hi) = n.knot_vector(a).ends();
+                    hi - lo
+                });
+                Some(Self::Net {
+                    net: surface,
+                    spans,
+                    zone,
+                })
+            }
+            _ => None,
+        }
     }
 
-    /// Whether `p` and `q`, readings of one mesh index, are one place. In `u` they may differ by
+    /// Whether `p` and `q`, readings of one mesh index, are one place. On a cylinder: in `u` they may differ by
     /// the rounding of one turn, whatever turn they are on, so readings on two turns (a seam's)
     /// never join, wherever the chart starts; in `v`, which does not repeat, by the rounding of
     /// their own heights. Readings whose rounding passes the resolution's zone, or is not
-    /// finite, join only when equal.
+    /// finite, join only when equal. On a net: along each direction they may differ by the
+    /// rounding of its knots' length or of their own size, and the surface over the box between
+    /// them is proved within the zone.
+    // perf: a net's box is enclosed only for two readings of one vertex a rounding apart.
     fn joins(self, p: Point2, q: Point2) -> bool {
-        let rise = WELD_NOISE * p.y.abs().max(q.y.abs()).max(self.turn);
-        rise <= self.zone
-            && (p.x - q.x).abs() <= WELD_NOISE * self.turn
-            && (p.y - q.y).abs() <= rise
+        match self {
+            Self::Cylinder { turn, zone } => {
+                let rise = WELD_NOISE * p.y.abs().max(q.y.abs()).max(turn);
+                rise <= zone && (p.x - q.x).abs() <= WELD_NOISE * turn && (p.y - q.y).abs() <= rise
+            }
+            Self::Net { net, spans, zone } => {
+                let near = |a: f64, b: f64, span: f64| {
+                    (a - b).abs() <= WELD_NOISE * a.abs().max(b.abs()).max(span)
+                };
+                near(p.x, q.x, spans[0])
+                    && near(p.y, q.y, spans[1])
+                    && Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y))
+                        .and_then(|b| net.box_over(b))
+                        .is_some_and(|b| (b.max() - b.min()).length() <= zone)
+            }
+        }
     }
 }
 
@@ -2216,8 +2259,10 @@ impl Points {
     /// and the face was not drawn). Each reading is held against the one kept, never against
     /// one already joined to it, so a chain of near readings does not carry a join past the
     /// bound. One turn of a cylinder holds a point once, so a run's readings in order need only
-    /// the last one kept: a repeat costs one sort of the boundary, however many there are.
-    fn weld(&mut self, near: Option<Near>) -> Option<()> {
+    /// the last one kept: a repeat costs one sort of the boundary, however many there are. On a
+    /// net closed along both directions a reading of the cut's other side can stand between two
+    /// near ones, which then stay two.
+    fn weld(&mut self, near: Option<Near<'_>>) -> Option<()> {
         // The order of the numbers, equal only for equal ones (-0 is 0).
         let ordered = |x: f64| {
             let b = (x + 0.0).to_bits();
@@ -7674,7 +7719,7 @@ mod tests {
             triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
             Err(CdtError::Crossing)
         );
-        s.weld(turn_of(8.0)).unwrap();
+        s.weld(Some(turn_of(8.0))).unwrap();
         assert_eq!(s.uv.len(), 7);
         let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
         let (ok, area) = closed(&s, &tris);
@@ -7684,12 +7729,84 @@ mod tests {
     }
 
     /// The evidence of a cylinder whose turn is `turn` long, at the default resolution.
-    fn turn_of(turn: f64) -> Option<Near> {
+    fn turn_of(turn: f64) -> Near<'static> {
         let r = Length::from_mm(turn / TAU);
         let c = Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap();
-        let near = Near::of(&c.into(), 1e-6);
-        assert!(near.is_some());
-        near
+        let Some(Near::Cylinder { turn, zone }) = Near::of(&c.into(), 1e-6) else {
+            unreachable!()
+        };
+        Near::Cylinder { turn, zone }
+    }
+
+    /// Row PF6060: the wall of the lower of two cylinders with tangent walls as a net, one turn
+    /// of radius 1 and 6 long, its loop leaving its seam at the tangent point `(0, 3)`, round the
+    /// round's foot by `(pi, 3)` and back, the two readings of that vertex those the blend's
+    /// pcurves gave. Read apart the loop crossed itself, and the face was not drawn. They are one
+    /// place on the net whether it states its period or not; on a net so long that the rounding
+    /// between them passes the resolution they stay two.
+    #[test]
+    fn a_nets_loop_passing_a_vertex_twice_read_apart_by_roundoff_is_one_point() {
+        let rod = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, TAU, 6.0).unwrap();
+        let open = rod.to_nurbs(&over).unwrap();
+        let round = open.clone().with_period(ParamAxis::U).unwrap();
+        let long = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, TAU, TAU]).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 6.0, 6.0]).unwrap(),
+            scx_nurbs_surface::Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1e12, 0.0],
+                    [1e12, 0.0, 0.0],
+                    [1e12, 1e12, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let first = [0.0, 3.000_000_000_000_001];
+        let again = [3.400_601_480_751_27e-16, 3.000_000_000_000_000_4];
+        let lp = vec![
+            [0.0, 0.0],
+            [TAU, 0.0],
+            [TAU, 3.0],
+            [TAU, 6.0],
+            [0.0, 6.0],
+            again,
+            [FRAC_PI_2, 4.1],
+            [PI, 3.0],
+            [FRAC_PI_2, 1.9],
+            first,
+        ];
+        let gather = || {
+            let mut s = gathered(std::slice::from_ref(&lp));
+            // the one vertex, and the seam's other side of it
+            s.mesh[5] = s.mesh[9];
+            s.mesh[2] = s.mesh[9];
+            s
+        };
+        let s = gather();
+        assert_eq!(
+            triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
+            Err(CdtError::Crossing)
+        );
+        for net in [open, round] {
+            let net = Surface::from(net);
+            let mut s = gather();
+            s.weld(Near::of(&net, 1e-6)).unwrap();
+            assert_eq!(s.uv.len(), 9, "the seam's two sides stay two");
+            let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+            let (ok, area) = closed(&s, &tris);
+            assert!(ok, "the triangles follow the loop through its pinch");
+            // the turn less the foot, a rhombus of diagonals pi and 2.2
+            assert!((area - (6.0 * TAU - 1.1 * PI)).abs() < 1e-12, "area {area}");
+        }
+        let mut s = gather();
+        s.weld(Near::of(&long.into(), 1e-6)).unwrap();
+        assert_eq!(s.uv.len(), 10);
     }
 
     /// Two readings of one vertex a resolution apart (1e-9 of a 4-wide boundary, far past the
@@ -7705,7 +7822,7 @@ mod tests {
         ]]);
         s.mesh[3] = s.mesh[0];
         let before = (s.uv.clone(), s.segments.clone());
-        s.weld(turn_of(8.0)).unwrap();
+        s.weld(Some(turn_of(8.0))).unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 
@@ -7722,8 +7839,8 @@ mod tests {
 
     /// A seam's two sides stay apart wherever the chart starts: at `2^48` every station is
     /// exact, but 32 units of roundoff of `u` itself are longer than the turn. A closed net
-    /// that reports no period gives no evidence of a turn, so only its equal readings join; a
-    /// cylinder's bound is of its turn, not of where its readings lie.
+    /// that reports no period gives no evidence of a turn: the box between the cut's sides holds
+    /// all of it, no one place. A cylinder's bound is of its turn, not of where its readings lie.
     #[test]
     fn a_seam_translated_far_along_its_chart_keeps_both_sides() {
         use scx_nurbs::KnotVector;
@@ -7756,7 +7873,7 @@ mod tests {
             });
             let w = Net::new(9, 2, w.collect()).unwrap();
             let closed_net: Surface = NurbsSurface::new(ku, kv, net, Some(w)).unwrap().into();
-            for near in [Near::of(&closed_net, 1e-6), turn_of(1.0)] {
+            for near in [Near::of(&closed_net, 1e-6), Some(turn_of(1.0))] {
                 let mut s = wall(a);
                 let before = (s.uv.clone(), s.segments.clone());
                 s.weld(near).unwrap();
@@ -7769,7 +7886,10 @@ mod tests {
                     .sum();
                 assert_eq!(twice, 2.0);
             }
-            assert!(Near::of(&closed_net, 1e-6).is_none());
+            assert!(matches!(
+                Near::of(&closed_net, 1e-6),
+                Some(Near::Net { .. })
+            ));
         }
     }
 
@@ -7790,7 +7910,7 @@ mod tests {
             ]]);
             s.mesh[2] = s.mesh[0];
             s.mesh[4] = s.mesh[0];
-            s.weld(turn_of(1.0)).unwrap();
+            s.weld(Some(turn_of(1.0))).unwrap();
             let mut left: Vec<f64> = s.uv.iter().map(|q| q.x / e).filter(|x| *x < 99.0).collect();
             left.sort_by(f64::total_cmp);
             assert_eq!(left, [0.0, 48.0]);
@@ -7801,7 +7921,7 @@ mod tests {
     /// evidence the surface gives.
     #[test]
     fn a_poles_equal_readings_join_and_its_near_ones_do_not() {
-        for near in [None, turn_of(1.0)] {
+        for near in [None, Some(turn_of(1.0))] {
             let mut s = gathered(&[vec![
                 [0.25, 0.0],
                 [1.0, 0.0],
@@ -7830,7 +7950,7 @@ mod tests {
         for zone in [f64::NAN, f64::INFINITY, 0.0] {
             assert!(Near::of(&unit.into(), zone).is_none());
         }
-        let near = turn_of(1.0).unwrap();
+        let near = turn_of(1.0);
         let p = Point2::new;
         assert!(near.joins(p(0.0, 1e3), p(0.0, 1e3 + 1e-12)));
         // 32 units of roundoff of 2^48 are 2 mm.
@@ -7863,7 +7983,7 @@ mod tests {
             let q = Point2::new(f64::from(k % 2) + near, 0.5);
             s.push(q, Point3::new(0.0, 0.0, 0.0), Some(0), false);
         }
-        s.weld(turn_of(1.0)).unwrap();
+        s.weld(Some(turn_of(1.0))).unwrap();
         assert_eq!(s.uv.len(), 2);
     }
 
@@ -7902,7 +8022,7 @@ mod tests {
         s.mesh[1] = s.mesh[0];
         s.mesh[2] = s.mesh[3];
         let before = (s.uv.clone(), s.segments.clone());
-        s.weld(turn_of(1.0)).unwrap();
+        s.weld(Some(turn_of(1.0))).unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 
