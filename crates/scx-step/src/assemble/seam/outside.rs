@@ -54,7 +54,7 @@ const PARTS: u32 = 16;
 const MAX_SEATS: usize = 12;
 
 /// The `v` of a sphere's equator, midway between its poles at 0 and 1.
-const EQUATOR: f64 = 0.5;
+pub(super) const EQUATOR: f64 = 0.5;
 
 /// What the faces beside a face say of its one rim ([`Assembler::rim_contradicted`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,7 @@ fn largest(areas: &[Enclosed]) -> Option<usize> {
 /// The way `surface`'s natural normal points from its axis (`about`'s): 1 away from it, -1
 /// towards it, read at the middle of its `v`. For a cylinder, a cone, a sphere and a revolution
 /// whose generator's height runs one way, that is so all over it.
-fn outward(surface: &Surface, about: &Perpendicular, v: f64) -> Option<f64> {
+pub(super) fn outward(surface: &Surface, about: &Perpendicular, v: f64) -> Option<f64> {
     let uv = Point2 { x: 0.0, y: v };
     let normal = surface
         .normal(uv, [Approach::Above, Approach::Above])?
@@ -482,7 +482,7 @@ impl Assembler<'_> {
     }
 
     /// Whether the face of `entity` was taken as the narrower of the two lunes of its loop.
-    fn narrower_lune(&self, entity: u64) -> bool {
+    pub(super) fn narrower_lune(&self, entity: u64) -> bool {
         self.notes
             .iter()
             .any(|n| matches!(n, Note::NarrowerLune { face, .. } if *face == entity))
@@ -657,7 +657,11 @@ impl Assembler<'_> {
     /// The Bezier pieces of loop `l` about an axis, in its order, each edge read in [`PARTS`]
     /// parts. An edge the loop runs both ways, a seam, is passed over. `None` for an edge with
     /// no NURBS form.
-    fn fine_pieces(&self, about: &Perpendicular, l: &[(EdgeId, Sense)]) -> Option<Vec<Piece>> {
+    pub(super) fn fine_pieces(
+        &self,
+        about: &Perpendicular,
+        l: &[(EdgeId, Sense)],
+    ) -> Option<Vec<Piece>> {
         let tol = self.allowance();
         let mut pieces = Vec::new();
         for (e, sense) in crossed_out(l) {
@@ -687,7 +691,7 @@ impl Assembler<'_> {
 
 /// Whether a face on `surface` whose loops are right tells a face that runs an edge the same way
 /// that it is the one written wrong: on a plane, a cylinder or a cone.
-const fn tells(surface: &Surface) -> bool {
+pub(super) const fn tells(surface: &Surface) -> bool {
     matches!(
         surface,
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
@@ -723,7 +727,7 @@ pub(super) fn about_axis(origin: Point3, z: Vec3) -> Option<Perpendicular> {
 }
 
 /// Loop `l` without the edges it runs both ways.
-fn crossed_out(l: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
+pub(super) fn crossed_out(l: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
     let uses: BTreeSet<(EdgeId, bool)> = l.iter().map(|&(e, s)| (e, s == Sense::Forward)).collect();
     l.iter()
         .copied()
@@ -732,7 +736,7 @@ fn crossed_out(l: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
 }
 
 /// A `v` of a cylinder or a cone off its tip: one past the tip's.
-fn off_the_pole(surface: &Surface) -> f64 {
+pub(super) fn off_the_pole(surface: &Surface) -> f64 {
     let v = poles(surface).first().map_or(0.0, |p| p.v);
     if surface.domain().v.holds(v + 1.0) {
         v + 1.0

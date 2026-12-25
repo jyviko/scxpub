@@ -392,6 +392,8 @@ pub struct Assembler<'a> {
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
     reoriented: std::collections::BTreeSet<usize>,
+    /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
+    turned_over: std::collections::BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -505,6 +507,7 @@ impl<'a> Assembler<'a> {
             mode: Proofs::Prove,
             left_to_fit: false,
             reoriented: std::collections::BTreeSet::new(),
+            turned_over: std::collections::BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -2322,8 +2325,8 @@ impl<'a> Assembler<'a> {
             {
                 // A sphere's face whose side is settled has its loops right: it is the outside of
                 // them, and no seam was found for it. Turned over it would be laid over the faces
-                // beside it.
-                if self.neighbours.settled(fi) {
+                // beside it. One the seam pass turned over contradicts itself.
+                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
                     return Err(BuildError::Pending {
                         entity: f.entity,
                         waits: Waits::Seamless,

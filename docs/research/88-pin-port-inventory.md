@@ -163426,3 +163426,30 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8763 as built (2026-12-25): STEP faces whose rims alone say which side of them the face is
+
+- **The case.** A face on a torus between two circles with no seam edge, and a face on a sphere inside one, are the bend or the dome, or all
+  the rest of the torus or the ball, by the way the loops run. Written against their `same_sense` they came in as the rest, with no word:
+  a rod bent 90 degrees had 28424 mm3 for 9475, a rod with a dome 3167 for 1022. Bends with their seams were right since PF8051.
+- **From the faces further off** (`seam/told.rs`). Two faces of a closed shell run their shared edge against each other. From such a face
+  the shell is followed, across other faces, to the nearest flats, cylinders and cones whose own loops prove right, and they settle it.
+  A bend between bends is settled by the rod's ends.
+- **A closed ring** of bends has none. Its bands go round the torus once together; all the wrong way round, `n` go round `n - 1` times.
+- **Never guessed.** Where two right faces disagree about it, or the file contradicts itself and no right face is reached, a band or a face
+  of one whole circle is refused (`Seamless`). A patch of a sphere with corners is not: it is the inside of its loop as before.
+- **A file whose loops are right is not touched**: nothing is asked unless two faces of the shell run an edge the same way, or the shell is
+  bands of a torus alone.
+- **From the surface alone** (`seam/inside_out.rs`): a cone's rim that runs away from its tip, a loop through the tip that runs clockwise,
+  and a dome's seam that runs to the pole its rim does not name. Each face is then turned over and named (`TurnedFace`).
+  A loop through the tip is asked only where it is the face's one loop: beside a rim it is a hole and runs clockwise. A rim that says the face is
+  wrong beside such a hole that says it is right is refused, and no face is turned over twice (t2 1282F: a cone notched at its tip was
+  turned over and back without end). A line that stops short of the tip is bounded by what it adds there (`swing`).
+- **A whole ball bounded by one VERTEX_LOOP** anywhere on it, or two opposite each other, is the ball: its frame is turned to have a pole
+  there. It was refused off the frame's poles. A half ball with a stray VERTEX_LOOP is never the ball; two points on no axis are refused.
+- **solidcore** gives the wrong bodies: docs/12 `step-face-between-circles-unasked`.
+- Left: a cone with a notch that ends at its tip is refused (`PoleEdgeOffPole`), rightly written or not, as before.
+- Left: a band on a cylinder, a cone, a ball zone or a revolution with both its rims the wrong way round is refused, as before (#479).
+- pin-shape: none. sampled: none. retries: none. slow-downs: one pass over the edges of each body with a face on a sphere, a torus or a
+  revolution, and each torus band with no seam has its loops lifted twice. Not measured. splits: none.
+- Tests: `tests/bent_tube.rs`, `tests/bars/mod.rs`, `tests/tips/mod.rs` and `tests/tp_step.rs` (`a_ball_bounded_by_a_vertex_loop_anywhere_is_a_ball`), closed forms.

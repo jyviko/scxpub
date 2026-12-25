@@ -19,6 +19,7 @@ use scx_num::interval::Ivl;
 use scx_surface::{Surface, Torus};
 
 use super::outside::{Rim, same_sphere};
+use super::told::Told;
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
 
@@ -45,8 +46,8 @@ pub(in crate::assemble) struct Neighbours {
     settled: BTreeSet<usize>,
     /// The walls whose two rims are proved right ([`Assembler::turn_band_rims`]).
     bands: Bands,
-    /// The faces whose side the file contradicts itself about, with nothing to tell it
-    /// ([`Rim::Open`]).
+    /// The faces whose side the file contradicts itself about ([`Assembler::told_from_afar`],
+    /// [`Rim::Open`]).
     open: BTreeSet<usize>,
 }
 
@@ -94,7 +95,7 @@ impl Neighbours {
         self.settled.contains(&fi)
     }
 
-    /// Whether the file contradicts itself about which side of its rim face `fi` is, and nothing
+    /// Whether the file contradicts itself about which side of its rims face `fi` is, and nothing
     /// tells.
     pub(super) fn open(&self, fi: usize) -> bool {
         self.open.contains(&fi)
@@ -208,7 +209,7 @@ pub(super) fn has_seam(loops: &[Vec<(EdgeId, Sense)>]) -> bool {
 /// moving its centre, turning its axis onto the other's or its opposite, whichever is nearer, and
 /// changing its two radii. A turn moves a point by no more than its distance from the centre, the
 /// larger torus's radii together at most, times the chord between the two axes.
-fn one_surface(a: &Surface, b: &Surface, reach: f64) -> bool {
+pub(super) fn one_surface(a: &Surface, b: &Surface, reach: f64) -> bool {
     let (Surface::Torus(a), Surface::Torus(b)) = (a, b) else {
         return true;
     };
@@ -240,7 +241,7 @@ impl Assembler<'_> {
     /// way).
     ///
     /// `bands` are the walls [`Self::turn_band_rims`] found right.
-    pub(super) fn read_neighbours(&mut self, bands: Bands) {
+    pub(super) fn read_neighbours(&mut self, bands: Bands, work: &mut Work<'_>) {
         if !self.may_ask() {
             return;
         }
@@ -252,18 +253,28 @@ impl Assembler<'_> {
             self.neighbours = Neighbours::of(&self.faces, reach, bands);
             self.neighbours.settled.clone_from(&settled);
         }
-        // Whether a rim is turned is told by planes, cylinders, cones and walls between two rims,
-        // and only the one rim of a face on another surface is: no turn bears on another.
-        let told: Vec<(usize, Rim)> = (0..self.faces.len())
-            .filter_map(|fi| Some((fi, self.rim_contradicted(fi)?)))
-            .collect();
-        let (mut turned, mut open) = (false, BTreeSet::new());
-        for (fi, rim) in told {
-            if rim == Rim::Open {
-                open.insert(fi);
-                continue;
+        // Whether a rim is turned is told by planes, cylinders, cones and walls between two rims, and
+        // only the one rim of a face on another surface is: no turn bears on another. Those the faces
+        // beside them do not tell are told by the next ones that do, as the file has them all.
+        let Told {
+            wrong: mut told,
+            mut open,
+        } = self.told_from_afar(work);
+        for fi in 0..self.faces.len() {
+            match self.rim_contradicted(fi) {
+                Some(Rim::Open) if !told.contains_key(&fi) => {
+                    open.insert(fi);
+                }
+                Some(Rim::Open) | None => {}
+                Some(rim) => {
+                    told.insert(fi, rim == Rim::Wrong);
+                    open.remove(&fi);
+                }
             }
-            if rim == Rim::Wrong {
+        }
+        let mut turned = false;
+        for (fi, wrong) in told {
+            if wrong {
                 self.turn_rim(fi);
                 turned = true;
             }

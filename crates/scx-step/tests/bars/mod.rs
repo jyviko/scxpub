@@ -21,6 +21,8 @@ enum Cut {
     Seam,
     /// Two faces side by side.
     Halves,
+    /// One face with a seam edge along it, but a last span to a point bounded by its rim alone.
+    Cap,
 }
 
 /// A wall from the bottom of the bar to its top: the height and the radius at the ends of its
@@ -150,12 +152,20 @@ impl Bar<'_> {
                 arcs.push(ring);
             }
             for (k, (span, ends)) in wall.ends().enumerate() {
-                let along: Vec<usize> = (0..n)
-                    .map(|i| {
-                        let [low, high] = [k, k + 1].map(|k| corners[k][i % corners[k].len()]);
-                        self.meridian(&mut w, span, ends, radial(i), [low, high])
-                    })
-                    .collect();
+                let bare = match self.cut {
+                    Cut::Seam | Cut::Halves => false,
+                    Cut::Cap => arcs[k + 1].is_empty(),
+                };
+                let along: Vec<usize> = if bare {
+                    Vec::new()
+                } else {
+                    (0..n)
+                        .map(|i| {
+                            let [low, high] = [k, k + 1].map(|k| corners[k][i % corners[k].len()]);
+                            self.meridian(&mut w, span, ends, radial(i), [low, high])
+                        })
+                        .collect()
+                };
                 for i in 0..n {
                     let surface = self.surface(&mut w, span, ends);
                     // Counter-clockwise about the normal away from the axis.
@@ -276,6 +286,8 @@ fn every(walls: &[Wall<'_>], cuts: &[Cut], leans: &[bool], failed: &mut Vec<Stri
 
 const CUTS: [Cut; 2] = [Cut::Seam, Cut::Halves];
 
+const DOMES: [Cut; 3] = [Cut::Seam, Cut::Halves, Cut::Cap];
+
 const CYLINDERS: Wall<'_> = Wall {
     at: &[[0.0, 5.0], [4.0, 5.0], [9.0, 5.0], [11.0, 5.0]],
     spans: &[Span::Cylinder; 3],
@@ -350,6 +362,36 @@ fn a_bar_or_a_bore_of_one_span_imports_whole_whichever_loops_disagree() {
         if matches!(span, Span::Ball(_)) {
             every(&[wall], &[Cut::Halves], &[true], &mut failed);
             every(&[outer, wall], &[Cut::Halves], &[true], &mut failed);
+        }
+    }
+    assert!(failed.is_empty(), "{} {failed:#?}", failed.len());
+}
+
+/// A cylinder that ends in a cone's point, or in less than half a ball, half of one or more, whose
+/// face holds the pole; and each on a flat alone.
+#[test]
+fn a_bar_that_ends_in_a_point_or_a_dome_imports_whole_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    for (top, span) in [
+        (14.0, Span::Cone),
+        (10.0, Span::Ball(0.0)),
+        (14.0, Span::Ball(8.0)),
+        (26.0, Span::Ball(16.0)),
+    ] {
+        let rod = Wall {
+            at: &[[0.0, 6.0], [8.0, 6.0], [top, 0.0]],
+            spans: &[Span::Cylinder, span],
+        };
+        let end = Wall {
+            at: &rod.at[1..],
+            spans: &[span],
+        };
+        let leans = [false, true];
+        for wall in [rod, end] {
+            every(&[wall], &DOMES, &leans[..1], &mut failed);
+            if matches!(span, Span::Ball(_)) {
+                every(&[wall], &DOMES[2..], &leans[1..], &mut failed);
+            }
         }
     }
     assert!(failed.is_empty(), "{} {failed:#?}", failed.len());

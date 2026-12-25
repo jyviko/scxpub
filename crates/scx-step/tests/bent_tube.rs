@@ -18,6 +18,7 @@
 )]
 
 mod bars;
+mod tips;
 
 use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -450,6 +451,58 @@ fn a_rod_bent_once_or_twice_imports_whole_whichever_loops_disagree() {
     }
     all(ROD, &[0.0, FRAC_PI_2, PI], &mut failed);
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The same rods and tubes with no seam edges: each torus face lies between two circles, and is the
+/// bend or all the rest of its torus by the way they run alone.
+#[test]
+fn a_rod_bent_between_circles_alone_imports_whole_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    for degrees in [
+        &[90.0_f64][..],
+        &[270.0],
+        &[90.0, 90.0],
+        &[30.0, 90.0, 30.0],
+    ] {
+        let bends: Vec<f64> = degrees.iter().map(|d| d.to_radians()).collect();
+        for walls in [&[8.0][..], &[8.0, 5.0]] {
+            let bent = Tube {
+                walls,
+                bends: &bends,
+                rims: true,
+                ..ROD
+            };
+            all(bent, &[0.0, 0.5], &mut failed);
+        }
+    }
+    let ring = Tube {
+        bends: &[FRAC_PI_2; 4],
+        rims: true,
+        ring: true,
+        ..ROD
+    };
+    all(ring, &[0.5], &mut failed);
+    assert!(failed.is_empty(), "{} {failed:#?}", failed.len());
+}
+
+/// A rod bent once between circles alone, its two flat ends each right in itself, one saying that
+/// the bend's loops are right and the other that they are not: nothing tells which it is, and it is
+/// refused by name, whichever way they run.
+#[test]
+fn a_bend_whose_ends_disagree_about_it_is_refused() {
+    for against in [0, 1] {
+        let bent = Tube {
+            bends: &[FRAC_PI_2],
+            rims: true,
+            end_in: true,
+            against,
+            ..ROD
+        };
+        for order in orders(bent.faces()) {
+            let why = fault(&bent.step(&order), false, false).unwrap();
+            assert!(why.contains("waits: Seamless"), "{against}: {why}");
+        }
+    }
 }
 
 /// The pin's tube of radii 8 and 5 bent through two quarter circles, each wall of each bend one

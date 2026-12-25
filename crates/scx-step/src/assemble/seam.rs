@@ -57,11 +57,13 @@ pub(super) use beside::Neighbours;
 mod about;
 mod bands;
 mod beside;
+mod inside_out;
 mod lunes;
 mod outside;
 mod round_slit;
 mod slit;
 mod sphere_run;
+mod told;
 
 /// Where `edge` passes within `reach` of one of `poles` of `surface` (a sphere's poles or a
 /// cone's apex) inside its interval, more than `eps` in from each end, with both its ends
@@ -1407,7 +1409,7 @@ impl Assembler<'_> {
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
         let bands = self.turn_band_rims(&mut work)?;
-        self.read_neighbours(bands);
+        self.read_neighbours(bands, &mut work);
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
         // seamed in turn.
         let mut fi = 0;
@@ -1462,6 +1464,9 @@ impl Assembler<'_> {
                 entity: f.entity,
                 waits: Waits::Seamless,
             });
+        }
+        if self.clockwise_through_tip(fi) || self.seam_to_other_pole(fi) {
+            self.turn_over(fi)?;
         }
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
@@ -1552,6 +1557,19 @@ impl Assembler<'_> {
         }
         // A band with a rim the writer gave backwards: that rim turned.
         if self.turn_band_rim(fi, &lifted, &winding, work)? {
+            return self.seam_face(fi, work);
+        }
+        // A rim whose face, as written, is off the surface: the loop says the other side.
+        if let [i] = *winding.as_slice()
+            && lifted
+                .get(i)
+                .is_some_and(|rim| inside_out::runs_off(&surface, rim))
+        {
+            // A hole through the tip that is right as written says it is not.
+            if self.tip_hole_right(fi, i) {
+                return wait(Waits::Seamless);
+            }
+            self.turn_over(fi)?;
             return self.seam_face(fi, work);
         }
         let mut wound = false;
