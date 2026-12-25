@@ -43,6 +43,7 @@ use scx_surface::{
 };
 
 use crate::ball_ring::{Ring, SeamAtPlane, on_edge, seam_at_plane, seam_ball, seam_dip};
+use crate::clear::Clear;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
@@ -765,6 +766,23 @@ enum Candidate {
     Ef(Side, EdgeId, FaceId),
 }
 
+impl Candidate {
+    /// Whether the two are proved apart by the faces they lie in ([`Clear`]).
+    fn clear(self, ops: Operands<'_>, clear: &Clear) -> bool {
+        if clear.is_empty() {
+            return false;
+        }
+        let vertex = |side: Side, v| walls_at(ops.of(side), v);
+        let edge = |side: Side, e| walls_of(ops.of(side), e);
+        match self {
+            Self::Vv(v, w) => clear.part(Side::A, &vertex(Side::A, v), &vertex(Side::B, w)),
+            Self::Ve(s, v, e) => clear.part(s, &vertex(s, v), &edge(s.other(), e)),
+            Self::Vf(s, v, f) => clear.part(s, &vertex(s, v), &[f]),
+            Self::Ef(s, e, f) => clear.part(s, &edge(s, e), &[f]),
+        }
+    }
+}
+
 /// What the tests read of a face, read once: its vertices and edges, each once in id
 /// order, its accuracy, its accuracy away from its vertices and recorded edges, the vertices
 /// and edges recorded wider than that, and its box (each derived in time linear in the
@@ -1143,7 +1161,7 @@ impl ByPlace {
 /// The faces the pairs name on each side, with their parts: built once, read by every
 /// test and by the merge.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2], RimMemo, OwnCrossings);
+pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2], RimMemo, OwnCrossings, Clear);
 
 /// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
 /// `b`: stage 2's band tests, stage 4's closed form and the merge's coincident corners all
@@ -1223,6 +1241,12 @@ impl Touched {
     /// not the faces of a whole stage 2.
     pub(crate) const fn apart(&self) -> &OwnCrossings {
         &self.2
+    }
+
+    /// The faces of the two sides proved clear of each other ([`Clear`]); none where these are not
+    /// the faces of a whole stage 2.
+    pub(crate) const fn clear(&self) -> &Clear {
+        &self.3
     }
 
     /// The faces `faces` of `side` and their parts, nothing on the other side: the faces a
@@ -1399,9 +1423,13 @@ pub(crate) fn interferences(
     let rails = given.rails(ops, sampling.proofs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::promoting(sampling.promotes);
+    touched.3 = Clear::of(ops, &touched, pairs, &mut readings, budget, stop)?;
     let mut run = |found: &mut Found| -> Result<(), BooleanError> {
         for c in candidates(ops, &touched) {
             stop.check()?;
+            if c.clear(ops, touched.clear()) {
+                continue;
+            }
             match c {
                 Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, &touched, va, vb)),
                 Candidate::Ve(s, v, e) => {
@@ -3138,7 +3166,7 @@ pub(crate) fn near_face(
 }
 
 /// The faces at vertex `v` of `body`, each once, in id order.
-fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
+pub(crate) fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
     let mut faces: Vec<FaceId> = body
         .vertex(v)
         .into_iter()
@@ -3148,6 +3176,12 @@ fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
     faces.sort_unstable();
     faces.dedup();
     faces
+}
+
+/// The faces at edge `e` of `body`.
+pub(crate) fn walls_of(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+    let fins = body.edge(e).into_iter().flat_map(Edge::fins);
+    fins.map(|fin| fin.face).collect()
 }
 
 /// PF2882: whether the vertex `v` of `side`, a pole of the sphere its faces lie on, is apart
