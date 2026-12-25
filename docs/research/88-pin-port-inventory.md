@@ -163610,6 +163610,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Refused by its shape.** The bar on a leg with the face in the plane of its underside: the bar's ends and the face share an
   edge and no more, four faces at one edge.
 - **Open.** Offset Face refuses the pin beside a round (PF8810).
+
 ## PF8520 as built (12-24): a face passed and left standing is said
 
 A flat face moved past a face beside it keeps its own footprint and leaves that face where it is (D108, D129). Offset Face, the direct move (`direct::move_faces`, `replace_faces`, a prepared move's `apply`) and the plain move (`scx_local::move_faces`) now say so: `WarningKind::LeftStanding { at, above, passed, by }`, one for each face left. It is a warning, never a refusal, and no body changes.
@@ -163620,6 +163621,7 @@ A flat face moved past a face beside it keeps its own footprint and leaves that 
 - **Limit: only what is shown is said.** An edge on an ellipse, a circle against a net, or two different nets of one shape are passed over, so there a face can be left standing without a warning.
 - **Not said** for a face level with the end (they are one face), one that went along (a hole's floor), one with nothing left (`FaceUsedUp`), a step farther off that the moved face does not stand beside, or a face of another piece.
 - `above` is measured from the plane asked for, so it is told too where the moved face came out at the far side and is gone. It is negative where the face lies below: a boss raised past a taller one, a plate raised past the top of a boss flush with its side (71500).
+- **What stays inside the face is said too** (PF8769): a pin on the floor of a hole the face is cut down past, and the floor of a hole in the top of a boss the face is raised past. Tested on bodies of planes, a pin with a rib to the wall too (PF8789); a round floor or top is refused until PF8500 builds it, and the reading is the same there. The walls that lead there start at the moved face's own edges in the finished body. Only a face that was passed counts: a pin that reaches past where the face started, or a hole in the boss that is deeper than that, is not named. Nor is a pin while the face ends over the hole's floor: it stands clear in the open hole, not beside the face.
 - The stock that shows through a hole in a post, left as a pin in the pocket, is a face of its own and is said as well as the plate round the post.
 - The plain move still refuses a shelf and an open notch (PF8482). It builds a boss sunk into its plate past a void, and says it there; with no void on the way it refuses that too, `GapDoesNotClose`. `move_faces_unread` and its like are steps of other operations and say nothing.
 - The pin says nothing of this.
