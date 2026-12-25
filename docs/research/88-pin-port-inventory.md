@@ -161731,3 +161731,46 @@ d917cbe37f builds the opening (29812.247815, 26822.169710). The seam stays where
 - **Not changed**: a side admitted by the coincidence margin (`Rules::rim_within`) states its distance to the crossing with no proof that the crossing exists. `CurveBound` says so.
 - **Tests**: `general::tests::rim_along`: walls that share a rim, 144 answers in both modes against the closed form (36 short before, all of them of two nets under Sample; by proof two nets
   may be refused); a wall beside the rim by a rounding, which claims no crossing. `zeros::tests::a_near_miss_along_the_rim_is_not_a_crossing`.
+
+
+## PF8424 as built (2026-12-24, area-rise-line-1): a sampled span is read in each piece of the walls
+
+- The case: `x = s, y = 0.0656 s (s - g(z))` against `y = 0`, `g` 5e-6 but for a quartic rise to 0.05 over 0.27 of the 20 of height. The two meet
+  along `s = 0` and `s = g(z)`. Under Sample the second line was given without its rise, 0.05 off, and stated 5.6e-6.
+- Two blind spots, both the pin's (`test_span_accuracy`, five inner points a span). A step several long passed the whole rise between two samples: the wall has
+  knots at both ends of the rise. And a sample over the rise is on both walls all the same, as the touch line runs under it.
+- Now a span is cut where its feet pass a knot line of either wall and read at the same points in each part (`sampled::pieces_passed`), in the march's step, the
+  sampled span certificate and the Hermite refit with its record. And a sample where `n_a x n_b` runs against the span's own way is on another
+  curve: its distance is taken to the span's own, `2 r / kappa` across (`rim_curves::other_crossing`), so the step is halved and the bound says it. In a
+  crossing strip, where the two are one within the coincidence, only where the walls part by more than that between them.
+- Where the bend at such a sample is not read, as at `s = 0` of `y = s (s^2 - g^2)`, how far the walls part is not known, and no span is kept on it, in a strip or out of
+  one (`SpanReading::held`). A span whose walls' knot lines cannot be told is not read either.
+- A line counts as passed only where the feet stand clear of it by more than the tolerance on both sides. A crossing along a wall's own side has its feet on the
+  side's line, their rounding to either side of it: cut there, three screwed bars were refused (`a_slanted_rod_screwed_has_the_flux_volume`).
+- The refit compares its samples with the curve it re-traces (`off_guide`): farther than the bar from it, the walls crossing the other way round, fails the span.
+- Sampled still: a knot line passed and passed back between two samples is not seen, nor is a rise inside one polynomial piece narrower than its samples. A
+  span with a node at both ends has no way of its own to compare with. The slope at a sample is read there; the bend is enclosed over balls about it.
+- Test, red before: `a_sampled_line_beside_a_touch_follows_its_rise` (3 widths, rises 0.05 and 0.11, both orders, all modes, the march and the refit): the line at
+  4,001 points against its formula, and no farther from it than it states.
+
+## PF8220 as built (2026-12-24, area-rise-line-1): a line that leaves a touch along a side and comes back to it
+
+- The case: the same walls with `g` 0 beside the rise. Both ends of the second line are at the touch, so no side has a start of it, and the search passed over the
+  flat pieces beside the touch with the line on them. solidcore gives the touch alone too (docs/12 `line-leaving-a-touch-lost`).
+- `Pair::leaving` reads each side the walls touch along at 17 stations between every two knots; over a run where they part by more than the coincidence before
+  they meet again, the line is followed across from the deepest and given to the march as a seed. Decided up front, no retry.
+- sampled: `Owed::LineBesideTouch` (53, pending, both modes): a line between two stations is not seen. Beside the answer's other debts (`Traced::owe`).
+- perf: a curvature enclosure at each station of every side two walls touch along.
+- Still refused, as before: `g` 0 with a rise of 1.
+
+## PF8220, splits as built (2026-12-24, area-rise-line-1): a split takes the pairs a Boolean takes
+
+- `split_faces`, `trim`, `trim_by`, `trim_to` and `split_sheet` asked stage 4 for proved pairs alone (`face_face`), in every mode, so a pair only the readings
+  from the sides answer was refused in a split and built in a Boolean. They ask `face_face_sampled` under the call's own mode now, as the pin's splits use its one
+  intersector. A proved answer stays the first one; under Prove a reading by samples is a named debt, never a proof. Under Sample the march is the sampled one.
+- The debts of every pair are noted (`Scratch::rest_on`), and the entries settle their notes on the result, on each piece of `split_sheet`. They never did:
+  `SplitMeetingsUnproved` reached no body unless the caller settled.
+- A point found on a side of either wall is left to the sides' own reading, which has that line's start. Where a touch parts from a corner of the patch the search
+  runs along the next side; marched from there as an interior start, corpus case 1140 (a lofted tube cut in half and joined) was refused.
+- Test, refused 16 of 16 before: `a_cut_that_leaves_the_shared_side_and_comes_back_takes_its_piece`: the piece's area `8/15 h 0.27`, the pieces' total, the full check, the
+  debt on each.

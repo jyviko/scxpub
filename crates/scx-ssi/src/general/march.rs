@@ -5081,7 +5081,7 @@ impl March<'_, '_> {
     /// step between two near-parallel curves of the intersection (two walls' offsets meeting
     /// near tangentially, their normal curvatures small) is not taken from one to the other.
     /// The span's cubic Hermite and its pcurves' (the vertices' uv velocities), read at the
-    /// pin's inner samples ([`sampled::span_reading`]) within the bars the sampled span
+    /// pin's inner samples, in each piece of the walls ([`sampled::span_reading`]), within the bars the sampled span
     /// certificate takes. The certified rule steps by the curvature bounds alone: its spans
     /// are proved afterwards.
     fn span_reads(&self, a: &State, fa: &Frame, b: &State, fb: &Frame, sign: f64) -> bool {
@@ -5105,14 +5105,15 @@ impl March<'_, '_> {
             Point2::new(x, y)
         };
         let [pa, pb] = &pc;
-        let mut points = [(a.p, a.uv); sampled::SPAN_POINTS];
-        for (i, pt) in points.iter_mut().enumerate().skip(1) {
-            // usize to f64: a point's index, exact
-            #[allow(clippy::cast_precision_loss)]
-            let t = i as f64 / (sampled::SPAN_POINTS - 1) as f64;
-            *pt = (c.point(t), self.clamp([bez(pa, t), bez(pb, t)]));
-        }
-        sampled::span_reading(&points, [self.side(0).s, self.side(1).s]).is_some_and(|r| {
+        let at = |s: f64| {
+            if s <= 0.0 {
+                (a.p, a.uv)
+            } else {
+                (c.point(s), self.clamp([bez(pa, s), bez(pb, s)]))
+            }
+        };
+        let walls = [self.side(0).s, self.side(1).s];
+        sampled::span_reading(at, walls, Some(sign), self.tol).is_some_and(|r| {
             r.on.iter().all(|&o| o <= certify::RESIDUAL * self.tol)
                 && r.dist <= certify::DISTANCE * self.tol
         })

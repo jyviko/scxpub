@@ -7,8 +7,8 @@
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
-use super::super::sampled;
 use super::super::traced::{Away, CurveBound, Definitions, Reading};
+use super::super::{rims, sampled};
 use super::{
     Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
     Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, iv, node_reach, set_coord,
@@ -1659,18 +1659,24 @@ impl March<'_, '_> {
     ) -> Verdict {
         let [ba, bb] = pc;
         // the ends and the pin's inner samples (`span_reading`); the ends are the vertices
-        let mut points = [(a.p, a.uv); sampled::SPAN_POINTS];
-        for (i, pt) in points.iter_mut().enumerate().skip(1) {
-            // usize to f64: a point's index, exact
-            #[allow(clippy::cast_precision_loss)]
-            let t = i as f64 / (sampled::SPAN_POINTS - 1) as f64;
-            *pt = if i == sampled::SPAN_POINTS - 1 {
+        let at = |s: f64| {
+            if s <= 0.0 {
+                (a.p, a.uv)
+            } else if s >= 1.0 {
                 (b.p, b.uv)
             } else {
-                (c.point(t), [eval2(ba, t), eval2(bb, t)])
-            };
-        }
-        let read = sampled::span_reading(&points, [self.side(0).s, self.side(1).s]);
+                (c.point(s), [eval2(ba, s), eval2(bb, s)])
+            }
+        };
+        let walls = [self.side(0).s, self.side(1).s];
+        // which way round the walls cross along the walk, as an end on the curve tells it
+        let way = [a, b].into_iter().find(|v| v.node.is_none()).and_then(|v| {
+            let ([wa, wb], [ua, ub]) = (walls, v.uv);
+            let (na, nb) = (rims::normal(wa, ua), rims::normal(wb, ub));
+            let along = na?.cross(nb?).dot(v.t);
+            (along != 0.0).then(|| along.signum())
+        });
+        let read = sampled::span_reading(at, walls, way, self.tol);
         // `Owed::TacnodeSpan`'s site (row PF5124, chosen up front from where the ends lie, as
         // in `span`): a span in the pin's zone of a torus/cylinder tacnode reads its distance
         // from the intersection off the branch's closed form (`Tacnode::off_branch`), as
@@ -1686,7 +1692,12 @@ impl March<'_, '_> {
                 } else {
                     b.p
                 };
-                let d = t.off_branch(&points.map(|(p, _)| p), off)?;
+                let d = t.off_branch(
+                    &core::array::from_fn::<_, { sampled::SPAN_POINTS }, _>(|i| {
+                        at(sampled::span_point([0.0, 1.0], i)).0
+                    }),
+                    off,
+                )?;
                 let inner = d
                     .iter()
                     .skip(1)
@@ -1711,6 +1722,8 @@ impl March<'_, '_> {
         // within the bar and the span was halved down to the resolution (row PF7392: 7,700
         // knots in the last 0.1 before a loft's touch).
         let strip = self.walls_span(a, b);
+        // Not where a sample is on another crossing than the span's (row PF8424).
+        let read = read.filter(|r| r.held(strip.is_some(), self.tol));
         let read = read.map(|r| match strip {
             Some(_) => {
                 let ([oa, ob], [ba, bb]) = (r.on, r.bound.0);

@@ -81,7 +81,7 @@ use scx_surface::{Surface, SurfaceKind};
 use crate::boolean::{Interference, NoItems, interfere_pairs, same_document};
 use crate::contact::{On, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::{FaceFace, Section, Stated, face_face};
+use crate::faceface::{FaceFace, Section, Stated, face_face_sampled};
 use crate::geom::{Operands, Side, face_foot};
 use crate::given::Given;
 use crate::imprint::{Dangling, draft_defect, imprint as stage5};
@@ -196,7 +196,10 @@ pub fn split_faces(
     tools: &[Tool<'_>],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    cx.own_budget(|budget, cx| split_faces_on(body, faces, tools, budget, cx))
+    let mark = cx.scratch.owed_mark();
+    let mut done = cx.own_budget(|budget, cx| split_faces_on(body, faces, tools, budget, cx))?;
+    done.settle(cx.scratch, mark);
+    Ok(done)
 }
 
 /// [`split_faces`] on `budget`.
@@ -491,7 +494,17 @@ pub(crate) fn cuts_of<'a>(
             cx.stop,
         )
         .map_err(at)?;
-        let ff = face_face(ops, &mut found, budget, cx.stop).map_err(at)?;
+        let proofs = cx.settings.proofs;
+        let ff = face_face_sampled(ops, &mut found, proofs, budget, cx.stop).map_err(at)?;
+        // What a pair's answer owes, the split does, also where the faces turn out not to cross.
+        // A sliver such an answer leaves beside a side ([`FaceFace::strips`]) is not taken out
+        // here: a split keeps both its sides.
+        for owed in (ff.sampled.iter().map(|&(_, owed)| owed))
+            .chain(ff.decided.iter().filter_map(|&(_, basis)| basis.decided()))
+            .collect::<BTreeSet<_>>()
+        {
+            cx.scratch.rest_on(owed);
+        }
         own.extend(own_joins(ops, &ff, &asked, i)?);
         let mut mapped: BTreeMap<usize, usize> = BTreeMap::new();
         for s in ff.sections {
