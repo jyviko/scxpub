@@ -5599,3 +5599,80 @@ fn a_bevel_can_pass_the_end_of_a_round_and_return() {
         from = to;
     }
 }
+
+/// The far plane x = 21 touches the small end of a cone and the
+/// cylindrical part of a countersink. At a spherical opening it
+/// touches two rims at once. Compare both operations with the same cut
+/// either side and insist on the requested plane, including at contact.
+#[test]
+fn a_pocket_opens_exact_rim_contacts() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let cut = |b: &Brep, t: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, t, scx_boolean::BooleanOp::Subtract, cx).unwrap()
+    };
+    let at = frame(22., 10., -1.);
+    let bored = cut(
+        &stock,
+        &scx_make::cylinder(&at, mm(1.), mm(7.), cx).unwrap().body,
+        cx,
+    )
+    .body;
+    let sink = scx_make::cone(&frame(22., 10., 2.), [mm(0.5), mm(2.5)], mm(4.), cx)
+        .unwrap()
+        .body;
+    let sphere = scx_make::sphere(&frame(22., 10., 2.5), mm(3.), cx)
+        .unwrap()
+        .body;
+    let cone = scx_make::cone(&at, [mm(0.8), mm(2.2)], mm(7.), cx)
+        .unwrap()
+        .body;
+    for (input, d) in [
+        (cut(&bored, &sink, cx).body, 7.),
+        (
+            cut(&stock, &sphere, cx).body,
+            8. - scx_num::vector3d::sqrt(9. - 2.5 * 2.5),
+        ),
+        (cut(&stock, &cone, cx).body, 7.),
+    ] {
+        let old = channel_wall(&input, Vec3::X, 14.);
+        let plan = direct::prepare(&input, &[old], cx).unwrap();
+        let mut previous = f64::INFINITY;
+        for travel in [d - 0.001, d, d + 0.001] {
+            let out = plan.apply(Motion::Offset(mm(-travel)), cx).unwrap();
+            let volume = valid(&out.body, cx);
+            no_tool(&out.changes);
+            let kept = out.changes.faces.kept(old);
+            assert!(!kept.is_empty());
+            for id in kept {
+                let Surface::Plane(s) = out.body.face(id).unwrap().surface() else {
+                    panic!("missing tool plane")
+                };
+                assert!((s.frame().origin().x - 14. - travel).abs() < 1e-10);
+            }
+            let swept = scx_make::block(&frame(14., 7., 0.), [mm(travel), mm(6.), mm(5.)], cx)
+                .unwrap()
+                .body;
+            let fixed = cut(&input, &swept, cx);
+            assert!((valid(&fixed.body, cx) - volume).abs() < 1e-7);
+            assert!(volume < previous);
+            previous = volume;
+            if travel.to_bits() == d.to_bits() {
+                for result in [&out.body, &fixed.body] {
+                    assert!(
+                        result
+                            .removed()
+                            .iter()
+                            .any(|r| r.how == scx_brep::op::Removal::Opened && r.bound < 1e-3)
+                    );
+                    let text = scx_record::write_text(result).unwrap();
+                    let read =
+                        scx_record::read_text(&text, &doc, scx_record::Limits::default()).unwrap();
+                    assert!((valid(&read, cx) - volume).abs() < 1e-7);
+                }
+            }
+        }
+    }
+}

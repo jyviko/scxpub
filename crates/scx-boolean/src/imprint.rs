@@ -96,6 +96,8 @@ type Chord = Option<(Point3, Vec3)>;
 /// What the imprint built: the draft, and where each operand face went.
 #[derive(Debug, Clone)]
 pub(crate) struct Imprint {
+    /// The edges whose record [`reaching`] raised.
+    pub(crate) ends_raised: EndsRaised,
     /// `a.edit()`, cut, with `b`'s faces copied in.
     pub(crate) draft: Draft,
     /// Each operand face's pieces in the draft, by side and face, ascending.
@@ -571,6 +573,7 @@ pub(crate) fn imprint(
         })
         .collect();
     Ok(Imprint {
+        ends_raised: b.ends_raised,
         bridged,
         reached: core::mem::take(&mut b.reached),
         spurs: core::mem::take(&mut b.spurs),
@@ -736,6 +739,24 @@ fn reaching(
         .or_else(|| had.cloned())
 }
 
+/// Each edge whose record [`reaching`] raised to its merged end vertex, with the record it had
+/// and the raised one: a build that gives the end a vertex of its own puts the first back.
+pub(crate) type EndsRaised = BTreeMap<EdgeId, (Option<Arc<Recorded>>, Arc<Recorded>)>;
+
+/// Notes in `raised` that `e`'s record `had` became `now`, where [`reaching`] changed it.
+fn note_raise(
+    raised: &mut EndsRaised,
+    e: EdgeId,
+    had: Option<&Arc<Recorded>>,
+    now: Option<Arc<Recorded>>,
+) {
+    if let Some(now) = now
+        && had.is_none_or(|h| !Arc::ptr_eq(h, &now))
+    {
+        raised.insert(e, (had.cloned(), now));
+    }
+}
+
 /// The `Certified` record of `cert`.
 ///
 /// # Errors
@@ -782,6 +803,8 @@ struct Build<'a> {
     draft: Draft,
     /// The draft vertex of each merged point.
     at: Vec<VertexId>,
+    /// The edges whose record [`reaching`] raised ([`Imprint::ends_raised`]).
+    ends_raised: EndsRaised,
     /// Each merged point's draft vertex, with the merge's own reach there: the farthest any
     /// member, or a crossing the point holds, stands from it ([`reaching`]).
     merged: BTreeMap<VertexId, f64>,
@@ -837,6 +860,7 @@ impl<'a> Build<'a> {
             doc,
             draft: ops.a.edit(),
             at: Vec::new(),
+            ends_raised: EndsRaised::new(),
             merged: BTreeMap::new(),
             bv: BTreeMap::new(),
             edges: BTreeMap::new(),
@@ -1345,7 +1369,8 @@ impl Build<'_> {
                                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
                             e.shape = shape;
                             e.ends = p.ends;
-                            e.accuracy = accuracy;
+                            e.accuracy.clone_from(&accuracy);
+                            note_raise(&mut self.ends_raised, id, g.accuracy.as_ref(), accuracy);
                             self.made.push(id);
                         }
                     }
@@ -1359,8 +1384,9 @@ impl Build<'_> {
                             zone,
                         );
                         let mut e = EdgeGeom::new(shape, p.ends);
-                        e.accuracy = accuracy;
+                        e.accuracy.clone_from(&accuracy);
                         p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
+                        note_raise(&mut self.ends_raised, p.edge, g.accuracy.as_ref(), accuracy);
                         self.draft
                             .derive(p.edge, Origin::Edge(id))
                             .map_err(draft_defect)?;
@@ -1382,8 +1408,14 @@ impl Build<'_> {
                                 zone,
                             );
                             let mut e = EdgeGeom::new(shape, p.ends);
-                            e.accuracy = accuracy;
+                            e.accuracy.clone_from(&accuracy);
                             p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
+                            note_raise(
+                                &mut self.ends_raised,
+                                p.edge,
+                                g.accuracy.as_ref(),
+                                accuracy,
+                            );
                             self.draft
                                 .derive(p.edge, Origin::Operand(one, Entity::Edge(id)))
                                 .map_err(draft_defect)?;
@@ -1546,15 +1578,18 @@ impl Build<'_> {
             // A section ending at a merged point that stands off it (a mouth line's end on a
             // face beside the crevice's plane, the zone off it by construction) records that
             // distance as a cut operand edge does (PF3538).
-            geom.accuracy = reaching(
+            let had = geom.accuracy.take();
+            let accuracy = reaching(
                 &self.draft,
                 &self.merged,
-                geom.accuracy.as_ref(),
+                had.as_ref(),
                 &geom.shape,
                 geom.ends,
                 self.doc.resolution().zone().mm(),
             );
+            geom.accuracy.clone_from(&accuracy);
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
+            note_raise(&mut self.ends_raised, e, had.as_ref(), accuracy);
             self.draft
                 .derive(e, Origin::Face(fa))
                 .map_err(draft_defect)?;

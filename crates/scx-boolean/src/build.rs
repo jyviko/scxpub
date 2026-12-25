@@ -71,6 +71,7 @@ use crate::own_crossing::OwnCrossings;
 use crate::pinch;
 
 mod caps;
+mod cusp;
 mod handles;
 mod lens;
 mod partition;
@@ -2169,6 +2170,18 @@ fn selected(
             .map(scx_brep::Edge::id)
             .collect();
         m.draft.note_removed_along(r, line, along);
+    }
+    // PF8475: two thin ends of the material left meeting at one point are each taken back to a
+    // vertex of their own. All face and edge joins are final here.
+    if !cellular && crate::mouth::Pinch::of(rule).is_some_and(|p| !p.unites()) {
+        cusp::open(
+            &mut m.draft,
+            &kept,
+            &m.ends_raised,
+            reach,
+            &mut warnings,
+            stop,
+        )?;
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
