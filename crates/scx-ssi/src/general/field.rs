@@ -4812,6 +4812,66 @@ fn off_the_field(out: &Out<'_>, vs: &[Placed], sag: f64) -> bool {
         })
 }
 
+/// A bound of how far the chords of `vs` stand from the net side `ns` where they cross a knot line
+/// of it between two vertices, 0 with none. A second partial bounds a
+/// chord's sag only between knot lines, as the surface may turn at one; the traces keep a vertex
+/// there, but one beside another may have been dropped since ([`prepared`],
+/// [`collapse_pole_spans`]). Between two such places the surface along the chord is within its
+/// sag of the chord of the two, which is no farther from the whole chord than they are.
+///
+/// The crossing's own coordinate is the knot, never a place worked out along the chord, which may
+/// round to the chord's end; the other one, the surface there and the chord's point are enclosed.
+/// `None` where the knot lines cannot be told ([`NurbsSurface::knot_lines`]) or the surface there
+/// has no box: nothing is proved of the chords then (t2 1275K).
+fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
+    let (Surface::Nurbs(n), Some(e)) = (ns, Extent2d::hull(vs.iter().map(|v| v.uv))) else {
+        return Some(0.0);
+    };
+    let lines = |axis: ParamAxis, lo: f64, hi: f64| -> Option<Vec<f64>> {
+        Some(n.knot_lines(axis, lo, hi)?.map(|k| k.at).collect())
+    };
+    let us = lines(ParamAxis::U, e.x_min(), e.x_max())?;
+    let ws = lines(ParamAxis::V, e.y_min(), e.y_max())?;
+    let mut most = 0.0_f64;
+    if us.is_empty() && ws.is_empty() {
+        return Some(most);
+    }
+    for w in vs.windows(2) {
+        let [a, b] = w else { continue };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let (ks, p, q, r, s) = match axis {
+                ParamAxis::U => (&us, a.uv.x, b.uv.x, a.uv.y, b.uv.y),
+                ParamAxis::V => (&ws, a.uv.y, b.uv.y, a.uv.x, b.uv.x),
+            };
+            let (lo, hi) = (p.min(q), p.max(q));
+            let from = ks.partition_point(|&k| k <= lo);
+            for &k in ks.iter().skip(from).take_while(|&&k| k < hi) {
+                let t = (Ivl::from(k) - Ivl::from(p)) / (Ivl::from(q) - Ivl::from(p));
+                let along = |x: f64, y: f64| Ivl::from(x) + (Ivl::from(y) - Ivl::from(x)) * t;
+                let other = along(r, s);
+                let (from, to) = (other.lo.max(r.min(s)), other.hi.min(r.max(s)));
+                let at = match axis {
+                    ParamAxis::U => Extent2d::from_bounds(k, from, k, to),
+                    ParamAxis::V => Extent2d::from_bounds(from, k, to, k),
+                }?;
+                let on = ns.box_over(at)?;
+                let (least, greatest) = (on.min(), on.max());
+                let off = Vec3::new(
+                    Ivl::new(least.x, greatest.x) - along(a.p.x, b.p.x),
+                    Ivl::new(least.y, greatest.y) - along(a.p.y, b.p.y),
+                    Ivl::new(least.z, greatest.z) - along(a.p.z, b.p.z),
+                );
+                let off = off.norm().hi;
+                if !off.is_finite() {
+                    return None;
+                }
+                most = most.max(off);
+            }
+        }
+    }
+    Some(most)
+}
+
 /// One output branch from a run's vertices `vs` and `ends` ([`prepared`]), on a chord-length
 /// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
 /// sag give (a contact chain's vertices are within the coincidence of the field side).
@@ -4846,6 +4906,8 @@ fn branch(
         })
     };
     let hn = step(&|v| v.uv);
+    // The net side's rounding, and what its chords miss at a knot line between two vertices.
+    let missed = up(round + knots_missed(out.ns, &vs).ok_or_else(|| unresolved_at(at, 0.0))?);
     // The field side's chords' second derivative, each span by its own uv step ([`along`]).
     let bend_f = |k: [f64; 3]| {
         vs.windows(2).fold(0.0_f64, |m, w| match w {
@@ -4873,7 +4935,7 @@ fn branch(
     for limit in [&cubic_limit as &dyn Fn(f64) -> f64, &chords] {
         let cubic = Cubic::new(out, &vs, closed, limit);
         // The net side's chords: the arcs' spacing bounds their bend too (the chain's `net`).
-        let mut on_n = up(up(0.125 * hn * hn * chain.d2).min(chain.net) + round);
+        let mut on_n = up(up(0.125 * hn * hn * chain.d2).min(chain.net) + missed);
         let (mut on_n_dev, mut on_f_dev) = (0.0, 0.0);
         let (j1f, d2f) =
             jet_bounds(&nf, cubic.box_f.extent()).ok_or_else(|| unresolved_at(at, 0.0))?;
@@ -4892,7 +4954,7 @@ fn branch(
         // built"). The cell's bound and the run box's both hold for every partial there, so
         // the smaller of each starts the halving.
         // Where the cubics' own deviation leaves nothing of the bar, no bend can meet it.
-        let need = out.bar - up(round + on_n_dev);
+        let need = out.bar - up(missed + on_n_dev);
         if on_n > out.bar && need > 0.0 {
             let mut c = Corners::default();
             for v in &vs {
@@ -4904,7 +4966,7 @@ fn branch(
             let bend = nn().map_or(f64::INFINITY, |n| {
                 bend_over(n, |v| v.uv, &vs, k, need, BEND_DEPTH)
             });
-            on_n = on_n.min(up(up(0.125 * bend + round) + on_n_dev));
+            on_n = on_n.min(up(up(0.125 * bend + missed) + on_n_dev));
         }
         let mut on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
         // The last pass over the bar: the bend bounded again over halves of the run, each
@@ -5518,10 +5580,24 @@ fn side_point(side: usize, fixed: f64, along: f64) -> Point2 {
     }
 }
 
+/// One span of a rim in the net uv: (side, fixed parameter, start, end, strip, d2).
+type RimPart = (usize, f64, f64, f64, f64, f64);
+
+/// The longest step between two neighbours of `at`, in increasing order.
+fn longest_step(at: &[f64]) -> f64 {
+    at.windows(2).fold(0.0_f64, |m, w| match w {
+        [p, q] => m.max(up(q - p)),
+        _ => m,
+    })
+}
+
 /// The rim spans of every cell (research 73 §34), as chains along the extent's sides: the
 /// spans of one side that abut (bit for bit, as the cells' edges do) are one run, its
-/// vertices on the rim isocurve as many as keep each chord's sag within half of `bar`, each
-/// with the run's strip as its distance bound. A run on the high side of a parameter whose
+/// vertices on the rim isocurve. Each span is spaced by its own second partial, with as many
+/// vertices as keep each chord's sag within half of `bar`, and has its own strip as their
+/// distance bound; the joint of two spans is a vertex, as the rim may turn there (a knot line
+/// of full multiplicity: no second partial bounds a chord across it). The run's sag is the
+/// largest of its spans'. A run on the high side of a parameter whose
 /// every vertex lies within an eighth of the tolerance of the low side's point at the same
 /// place, where the low side has a run over it, is the other copy of one seam curve (the
 /// net side is closed there): it is dropped, as is a run whose points all lie within a
@@ -5535,8 +5611,7 @@ fn rim_runs(
     tol: f64,
     bar: f64,
 ) -> Vec<Chain> {
-    // (side, fixed bits, start, end, strip, d2), the span along the side in the net uv.
-    let mut parts: Vec<(usize, f64, f64, f64, f64, f64)> = spans
+    let mut parts: Vec<RimPart> = spans
         .iter()
         .map(|(uv, r, d2)| {
             let (fixed, lo, hi) = match r.edge {
@@ -5561,15 +5636,18 @@ fn rim_runs(
             .then(x.1.total_cmp(&y.1))
             .then(x.2.total_cmp(&y.2))
     });
-    let mut merged: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
+    // The runs, each its spans in order.
+    let mut merged: Vec<Vec<RimPart>> = Vec::new();
     for p in parts {
         match merged.last_mut() {
-            Some(m) if m.0 == p.0 && m.1.to_bits() == p.1.to_bits() && m.3 == p.2 => {
-                m.3 = p.3;
-                m.4 = m.4.max(p.4);
-                m.5 = m.5.max(p.5);
+            Some(m)
+                if m.last().is_some_and(|l| {
+                    l.0 == p.0 && l.1.to_bits() == p.1.to_bits() && l.3 == p.2
+                }) =>
+            {
+                m.push(p);
             }
-            _ => merged.push(p),
+            _ => merged.push(vec![p]),
         }
     }
     let ends_on_rim = |side: usize, x: f64| {
@@ -5579,7 +5657,7 @@ fn rim_runs(
             x <= ne.x_min() || x >= ne.x_max()
         }
     };
-    let verts_of = |m: &(usize, f64, f64, f64, f64, f64)| -> (Vec<(Point2, f64)>, f64) {
+    let verts_of = |m: &RimPart| -> (Vec<(Point2, f64)>, f64) {
         let &(side, fixed, a, b, strip, d2) = m;
         let len = b - a;
         // Chord sag `h^2 d2 / 8` within half of `bar`.
@@ -5599,39 +5677,60 @@ fn rim_runs(
             1
         };
         #[allow(clippy::cast_precision_loss)]
-        let verts: Vec<(Point2, f64)> = (0..=n)
+        let mut at: Vec<f64> = (0..=n)
             .map(|i| {
-                let x = if i == n {
+                if i == n {
                     b
                 } else {
                     lerp(a, b, i as f64 / n as f64)
-                };
-                (side_point(side, fixed, x), strip)
+                }
             })
             .collect();
-        #[allow(clippy::cast_precision_loss)]
-        let h = len / n as f64;
-        (verts, up(0.125 * h * h * d2 + strip))
+        at.dedup();
+        // The steps as they came out, not as asked for: a span a few parameters long has no
+        // room for more vertices, and its sag is then as large as its bend makes it (t2 1275K).
+        let h = longest_step(&at);
+        let verts = (at.into_iter())
+            .map(|x| (side_point(side, fixed, x), strip))
+            .collect();
+        (verts, up(up(up(0.125 * h * h) * d2) + strip))
     };
     let mut out = Vec::new();
     for m in &merged {
-        let &(side, _, a, b, _, d2) = m;
-        let (verts, sag) = verts_of(m);
+        let (Some(&(side, _, a, ..)), Some(&(_, _, _, b, ..))) = (m.first(), m.last()) else {
+            continue;
+        };
+        let d2 = m.iter().fold(0.0_f64, |x, s| x.max(s.5));
+        let mut verts: Vec<(Point2, f64)> = Vec::new();
+        let mut sag = 0.0_f64;
+        for s in m {
+            let (vs, own) = verts_of(s);
+            // The joint is one vertex, within the wider strip of the two spans.
+            if let (Some(l), Some(f)) = (verts.last_mut(), vs.first()) {
+                l.1 = l.1.max(f.1);
+            }
+            let from = usize::from(!verts.is_empty());
+            verts.extend(vs.into_iter().skip(from));
+            sag = sag.max(own);
+        }
         // A degenerate edge (a pole): the run is one point in space, which is no curve; its
-        // squares' zeros all lie within the strip of that point.
+        // squares' zeros all lie within the strip of that point. Between two vertices the run
+        // strays by its sag, so a run whose steps have no room for its bend is kept, however near
+        // each other its vertices are (t2 1276S).
         let first = verts.first().map(|v| ns.point(v.0));
         if first.is_some_and(|f| {
             verts
                 .iter()
-                .all(|v| (ns.point(v.0) - f).length() <= 0.25 * tol)
+                .all(|v| up((ns.point(v.0) - f).length() + sag) <= 0.25 * tol)
         }) {
             continue;
         }
         if side == 1 || side == 3 {
             let low = if side == 1 { ne.x_min() } else { ne.y_min() };
-            let covered = merged
-                .iter()
-                .any(|o| o.0 == side - 1 && o.1 == low && o.2 <= a && o.3 >= b);
+            let covered = merged.iter().any(|o| {
+                matches!((o.first(), o.last()), (Some(f), Some(l))
+                    if f.0 == side - 1 && f.1 == low && f.2 <= a && l.3 >= b)
+            });
             let same = covered
                 && verts.iter().all(|(uv, _)| {
                     let partner = if side == 1 {
