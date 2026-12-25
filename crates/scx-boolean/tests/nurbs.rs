@@ -2267,7 +2267,7 @@ fn without_promotion_a_union_of_nurbs_blocks_keeps_its_nets() {
 /// `body` with every use of every face owing `basis` on a stated 2e-6.
 fn owing_all(body: &Brep, basis: Basis, doc: Document) -> Brep {
     let mut d = body.edit();
-    let faces: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         let rec = d.face_mut(f).unwrap();
         for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
