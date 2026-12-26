@@ -18471,7 +18471,8 @@ fn once(
     }
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
-        (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
+        let takes = || crate::crease::takes_corner(body, c.blended(), c.others(), *v);
+        (*r == CornerRoute::Built(end) && !takes()).then_some(*v)
     });
     // a rail leaving partway, or a round off its face that the analytic roll does not take:
     // the rounds continued and cut at the creases (rows BL36c, BL36d), on plans whose corners

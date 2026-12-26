@@ -3349,7 +3349,8 @@ pub(crate) fn far_ends(
                 point: foot,
                 along: None,
             };
-            let runs_on = crate::turned_back::end_face_runs_on(body, &end, convex, budget, stop)?;
+            let runs_on =
+                crate::turned_back::end_face_runs_on(body, &end, convex, None, budget, stop)?;
             if let Some(slot) = out.retried.get_mut(rail).and_then(|r| r.get_mut(at_end)) {
                 *slot = runs_on.retried;
             }

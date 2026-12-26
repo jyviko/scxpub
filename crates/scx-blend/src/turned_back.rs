@@ -181,6 +181,10 @@ pub(crate) const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
 /// A concave blend adds material only up to `P`'s plane, which `H` does not bound: `false` there
 /// (`convex` unset), the pin's condition.
 ///
+/// Across a crease `T` too, where `H` and `P` cut the blend in turn (`folded`, the face `H` the rail
+/// leaves onto there, [`crate::plan::cut_in_turn`]): `P`'s plane past `W` lies inside the solid,
+/// and bounds nothing.
+///
 /// Row `PF7133`: a chamfer runs on as a round does, where the pin's rule here is for rounds
 /// only. solidcore-ops builds the chamfer of #23834's rib run on too, but leaves a column's
 /// standing above the round its side runs down to, or refuses it (docs/12
@@ -198,6 +202,7 @@ pub(crate) fn end_face_runs_on(
     body: &Brep,
     tb: &TurnedBack,
     convex: bool,
+    folded: Option<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<crate::retried::Retried<bool>, crate::TraceError> {
@@ -252,7 +257,7 @@ pub(crate) fn end_face_runs_on(
     }
     let smooth = crate::corner::tangent_within(body, t, tb.far, RUN_ON_SIN, budget, stop)?;
     Ok(Retried {
-        value: smooth.value,
+        value: smooth.value || folded == Some(h),
         retried: sharp.retried.or(smooth.retried),
     })
 }
