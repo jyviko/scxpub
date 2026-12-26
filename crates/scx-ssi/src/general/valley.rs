@@ -44,7 +44,8 @@
 //!   `|m''| = |g_uu - g_ud^2 / g_dd| <= |g_uu| + g_ud^2 / lambda` between, so
 //!   `m >= -coincident W^k`: no pair of crossings deeper than the coincidence hides under
 //!   the floor. A vertex past it (`g_i < -coincident W^k`) is a crossing, not a tangency:
-//!   outside the field side's face the square is split (PF815), inside it the square is a
+//!   outside the field side's face, or in a square too large for a trace of its own
+//!   (`Margins::traceable`), the square is split (PF815), inside it the square is a
 //!   *crossing square* (below). So is a column outside the span whose least value, on the edge
 //!   the floor leaves by, is past it; one not proved within it splits the square (row PF7767).
 //!
@@ -131,12 +132,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
-use super::field::{bounds, signed_past};
+use super::field::{along, bounds, signed_past};
 use super::implicit::Implicit;
 use super::net::{Net, up};
 use super::pieces::boxes_apart;
@@ -208,6 +209,9 @@ pub(super) struct Margins<'a> {
     pub(super) bar: f64,
     /// The net side's largest second partial over the piece.
     pub(super) d2: f64,
+    /// Bounds of `|S_uu|`, `|S_uv|` (`d2` itself) and `|S_vv|` of the net side over the piece, each
+    /// at most `d2`: a chord's sag is by its own direction's ([`Margins::sag`]).
+    pub(super) bends: [f64; 3],
     /// The net side over the piece, for its bend along one parameter alone: made on first
     /// use, by [`rim_rise`] only, so pieces that never reach it pay nothing.
     pub(super) net: OnceCell<Option<NurbsSurface<3>>>,
@@ -222,6 +226,41 @@ pub(super) struct Margins<'a> {
     /// [`CONTACT_RES`] of the pair's size; 0 where the pair has no box (no contact curve is
     /// then taken).
     pub(super) res: f64,
+}
+
+impl Margins<'_> {
+    /// A bound of the net side's sag from its uv chord of the steps `on` along the floor and
+    /// `off` across it (`across_t`: the floor runs along `u`). A surface bent across a floor alone
+    /// leaves the floor's chords straight.
+    fn sag(&self, across_t: bool, on: f64, off: f64) -> f64 {
+        let d = if across_t {
+            Vec2::new(on, off)
+        } else {
+            Vec2::new(off, on)
+        };
+        (Ivl::from(0.125) * Ivl::from(along(d, self.bends))).hi
+    }
+
+    /// How many chords of equal steps over `len` of uv along a floor keep each one's sag within
+    /// half of `bar`: the sag goes as the square of the step.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count past the range saturates, and is refused as too many"
+    )]
+    fn chords(&self, across_t: bool, len: f64) -> usize {
+        let k = (self.sag(across_t, len, 0.0) / (0.5 * self.bar)).sqrt();
+        (k.ceil() as usize).max(1)
+    }
+
+    /// Whether a crossing over `len` of uv may be left to a trace of its square: it may leave in
+    /// any direction, so [`MAX_CHORDS`] chords are to keep the sag of the largest bend, not the
+    /// floor's own, within half of `bar`. A larger square is split first.
+    fn traceable(&self, len: f64) -> bool {
+        #[allow(clippy::cast_precision_loss)]
+        let step = Ivl::from(len) / Ivl::from(MAX_CHORDS as f64);
+        (Ivl::from(0.125) * step * step * Ivl::from(self.d2)).hi <= 0.5 * self.bar
+    }
 }
 
 /// The pin's resolution per unit of a pair's size (its `Options::resolution`,
@@ -653,30 +692,14 @@ fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<
             Point2::new(fixed, x)
         }
     };
-    // Chords along the edge with their sag `h^2 d2 / 8` within half of `bar`.
+    // Chords along the edge with their sag within half of `bar`.
     let len = (Ivl::from(along[1]) - Ivl::from(along[0])).hi;
-    let n = if m.d2 > 0.0 {
-        let step = (4.0 * m.bar / m.d2).sqrt();
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let k = if step > 0.0 {
-            (len / step).ceil() as usize
-        } else {
-            MAX_CHORDS + 1
-        };
-        k.max(1)
-    } else {
-        1
-    };
+    let n = m.chords(across_t, len);
     if n > MAX_CHORDS {
         return None;
     }
     #[allow(clippy::cast_precision_loss)]
-    let h = len / n as f64;
-    let sag = (Ivl::from(0.125) * Ivl::from(h) * Ivl::from(h) * Ivl::from(m.d2)).hi;
+    let sag = m.sag(across_t, len / n as f64, 0.0);
     if sag > 0.5 * m.bar {
         return None;
     }
@@ -1091,7 +1114,7 @@ fn test(
         0.5 * (lo + hi)
     };
     let span = ub - ua;
-    let mut n = first_chords(la * span, m);
+    let mut n = m.chords(across_t, la * span).max(2);
     let lam = Ivl::from(lambda);
     let m2 = (Ivl::from(a2) + Ivl::from(b2) * Ivl::from(b2) / lam).hi;
     while n <= MAX_CHORDS {
@@ -1117,7 +1140,11 @@ fn test(
             .map(|v| to_uv(v.0, v.1))
             .collect();
         if !deep.is_empty() {
-            return Ok(Test::Deep(deep));
+            return Ok(if m.traceable(la * span) {
+                Test::Deep(deep)
+            } else {
+                Test::Split
+            });
         }
         let mut ok = true;
         let mut sag = 0.0_f64;
@@ -1152,9 +1179,8 @@ fn test(
                 break;
             }
             least = least.min(floor);
-            let step = (Ivl::from(la) * Ivl::from(dx) + Ivl::from(lc) * Ivl::from(dd)).hi;
-            sag = sag
-                .max((Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(m.d2)).hi);
+            let (on, off) = (Ivl::from(la) * Ivl::from(dx), Ivl::from(lc) * Ivl::from(dd));
+            sag = sag.max(m.sag(across_t, on.hi, off.hi));
         }
         if ok && sag <= 0.5 * m.bar {
             // An end's slack along its edge: `|g| + |g'| delta + G delta^2 / 2 <= cw`, with
@@ -1310,27 +1336,6 @@ fn lower_is_rim(uv: &Extent2d, q: &Sq, across_t: bool, m: &Margins<'_>) -> bool 
         (uv.x_min(), [m.rim.x_min(), m.rim.x_max()])
     };
     d0 == 0.0 && lo <= ext[0] && !glued(uv, q, across_t, m)
-}
-
-/// The first count of a floor's chords over `len` of uv along it: two, or more to keep their
-/// sag in space within half of `bar` (`h^2 d2 / 8 <= bar / 2` for a uv step `h`).
-fn first_chords(len: f64, m: &Margins<'_>) -> usize {
-    let mut n = 2_usize;
-    if m.d2 > 0.0 {
-        let step = (4.0 * m.bar / m.d2).sqrt();
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let k = if step > 0.0 {
-            (len / step).ceil() as usize
-        } else {
-            MAX_CHORDS
-        };
-        n = n.max(k);
-    }
-    n
 }
 
 /// An end's slack along its edge, in uv: the reach `delta` of the edge (in the square's units,
@@ -1697,7 +1702,7 @@ fn contact(
                 });
             (sum + kmax * ipow(delta, k - j) / Ivl::from(factorial(k - j))).hi
         };
-        let mut n = first_chords(la, m);
+        let mut n = m.chords(across_t, la).max(2);
         while n <= MAX_CHORDS {
             budget.charge(u64::try_from(n + 1).unwrap_or(u64::MAX))?;
             #[allow(clippy::cast_precision_loss)]
@@ -1745,10 +1750,8 @@ fn contact(
                 }
                 let dx = (Ivl::from(*u1) - Ivl::from(*u0)).mag();
                 let dd = (Ivl::from(*d1) - Ivl::from(*d0)).mag();
-                let step = (Ivl::from(la) * Ivl::from(dx) + Ivl::from(lc) * Ivl::from(dd)).hi;
-                sag = sag.max(
-                    (Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(m.d2)).hi,
-                );
+                let (on, off) = (Ivl::from(la) * Ivl::from(dx), Ivl::from(lc) * Ivl::from(dd));
+                sag = sag.max(m.sag(across_t, on.hi, off.hi));
             }
             if ok && sag <= 0.5 * m.bar {
                 if shoulder {

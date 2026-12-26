@@ -4524,7 +4524,7 @@ fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<(f64, [f64; 3]
 /// 2 S_uv du dv + S_vv dv^2`, term by term. Each partial is weighed by its own step, so a
 /// surface curved hard along `u` (a cone's `u` is in turns) does not charge that curvature
 /// to the step along its straight `v` (research 75, BO29).
-fn along(d: Vec2, k: [f64; 3]) -> f64 {
+pub(super) fn along(d: Vec2, k: [f64; 3]) -> f64 {
     let (u, v) = (d.x.abs(), d.y.abs());
     let [uu, uv, vv] = k;
     up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
@@ -8063,6 +8063,15 @@ pub(super) fn traced(
             rim: rim(&uv, ne),
             rules: &piece,
         };
+        // The net side's second partial along `u` alone and along `v` alone.
+        let over = [
+            Ivl::new(uv.x_min(), uv.x_max()),
+            Ivl::new(uv.y_min(), uv.y_max()),
+        ];
+        let bend = |d: [f64; 2]| {
+            path_bend(&cell.net, over, d.map(Ivl::from), [Ivl::from(0.0); 2])
+                .map_or(d2, |k| k.min(d2))
+        };
         let margins = || Margins {
             form: &form,
             ns,
@@ -8071,6 +8080,7 @@ pub(super) fn traced(
             tol,
             bar,
             d2,
+            bends: [bend([1.0, 0.0]), d2, bend([0.0, 1.0])],
             net: OnceCell::new(),
             rim: *ne,
             j,

@@ -272,6 +272,131 @@ fn two_loops_of_the_tubes(t: &Traced, tubes: [&(Surface, Extent2d); 2], most: f6
     }
 }
 
+/// The NURBS image of the part of a cylinder of radius `r` about the line along z through
+/// `(x, 0)`, over the arc `turn` (its length over `r`) from the direction at the angle `from`, `z`
+/// within `h` of 0.
+fn tube_part(x: f64, r: f64, from: f64, turn: [f64; 2], h: f64) -> (Surface, Extent2d) {
+    let (sn, cs) = fmath::sin_cos(from);
+    let f = Frame::new(
+        Point3::new(x, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(cs, sn, 0.0),
+    )
+    .unwrap();
+    let c = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+    let n = c
+        .to_nurbs(&Extent2d::from_bounds(turn[0] * r, -h, turn[1] * r, h).unwrap())
+        .unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(std::sync::Arc::new(n)), e)
+}
+
+/// Two long tubes held as nets that touch along a straight line, inside both and along the side of
+/// one, are answered by a branch of a few points there (once one every few micrometres: the
+/// chords were spaced for the bend across the line).
+#[test]
+fn a_straight_touch_of_two_long_tubes_takes_a_few_points() {
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let wall = tube_part(0.0, 2.0, -1.0, [0.1, 1.9], 30.0);
+    // The other's place on the line: inside its part, then on its side.
+    for at in [0.6, 0.0] {
+        let round = tube_part(2.7, 0.7, core::f64::consts::PI - at, [0.0, 1.2], 30.0);
+        for [a, b] in [[&wall, &round], [&round, &wall]] {
+            let got = trace(
+                [&a.0, &b.0],
+                [&a.1, &b.1],
+                [scx_num::units::Accuracy::ZERO; 2],
+                res,
+                res.approx(),
+                true,
+                &mut scx_num::budget::Budget::unlimited(),
+                &scx_num::budget::Stop::new(),
+            );
+            let Ok(Some(Formed::Whole(t))) = got else {
+                panic!("{at}: no fitted answer");
+            };
+            let [br] = &t.branches[..] else {
+                panic!("{at}: {} branches", t.branches.len());
+            };
+            assert!(
+                br.curve.points().len() < 32,
+                "{at}: {}",
+                br.curve.points().len()
+            );
+            let (lo, hi) = br.curve.knot_vector().ends();
+            let point = |s: f64| br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            for i in 0..=64 {
+                let [x, y, _] = point(lo + (hi - lo) * f64::from(i) / 64.0);
+                assert!(fmath::hypot(x - 2.0, y) < 1e-6, "{at} {i}: {x} {y}");
+            }
+            assert!(((point(hi)[2] - point(lo)[2]).abs() - 60.0).abs() < 1e-6);
+        }
+    }
+}
+
+/// A sheet that touches a tube along a line and crosses it along another, both from one point on its
+/// side and 1 in 200 apart, is answered where they are one contact and past it as two curves: a
+/// large square that holds both is split, not left whole to a trace of the crossing.
+#[test]
+fn a_touch_line_that_parts_into_two_crossings_is_followed() {
+    let res = scx_num::units::Resolution::new(mm(1e-5)).unwrap();
+    let tube = tube_part(0.0, 10.0, -core::f64::consts::PI, [2.5, 3.8], 12.0);
+    // `x = 10 - 0.03 y^2 - 1e-4 y (z + 10)`, `y` from -1 to 3 as a cubic, `z` from -10 to 10: on the
+    // tube at `y = 0` and at `y = (z + 10) / 200`.
+    let depth = |y: f64, yy: f64, z: f64| 10.0 - 0.03 * yy - 1e-4 * y * (z + 10.0);
+    let points = [
+        (-1.0, 1.0),
+        (1.0 / 3.0, -5.0 / 3.0),
+        (5.0 / 3.0, 1.0),
+        (3.0, 9.0),
+    ]
+    .into_iter()
+    .flat_map(|(y, yy)| [-10.0, 10.0].map(|z| [depth(y, yy, z), y, z]))
+    .collect();
+    let sheet = bezier(3, 1, points);
+    for [a, b] in [[&tube, &sheet], [&sheet, &tube]] {
+        let got = trace(
+            [&a.0, &b.0],
+            [&a.1, &b.1],
+            [scx_num::units::Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            true,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        );
+        let Ok(Some(Formed::Whole(t))) = got else {
+            panic!("no fitted answer");
+        };
+        let mut ends = Vec::new();
+        for br in &t.branches {
+            let bound = br.certificate.curve.to_surfaces().mm();
+            assert!(bound <= 2e-5, "{bound}");
+            let (lo, hi) = br.curve.knot_vector().ends();
+            let point = |s: f64| br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            ends.extend([point(lo), point(hi)]);
+            for i in 0..=64 {
+                let [x, y, z] = point(lo + (hi - lo) * f64::from(i) / 64.0);
+                assert!(
+                    (fmath::hypot(x, y) - 10.0).abs() <= bound + 1e-12,
+                    "{x} {y} {z}"
+                );
+                assert!(
+                    (x - depth(y, y * y, z)).abs() <= bound + 1e-12,
+                    "{x} {y} {z}"
+                );
+            }
+        }
+        // From the common point on one side of the sheet to each line's end on the other.
+        for [y, z] in [[0.0, -10.0], [0.0, 10.0], [0.1, 10.0]] {
+            assert!(
+                ends.iter().any(|p| fmath::hypot(p[1] - y, p[2] - z) < 0.01),
+                "{y} {z}: {ends:?}"
+            );
+        }
+    }
+}
+
 fn bezier(du: usize, dv: usize, points: Vec<[f64; 3]>) -> (Surface, Extent2d) {
     let knots = |d: usize| {
         let mut k = vec![0.0; d + 1];
