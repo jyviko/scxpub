@@ -167132,10 +167132,18 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   mouth found no partner and was carried along the wall's normal, through fill beside the bore: 0.015406 lost at a chamfer of 3,
   0.582783 at 4, up to 3.207184 with a bore of 0.45, with a clean full check. Where the fill reaches the wall's
   mouth and not the tube's foot the bore stayed closed in part, 0.055044 too much at 3.2 (before PF8695 too).
-- **The rule.** The other mouth is looked for in the edge's other face and in the faces of the bosses that stand on it
-  (`on_bosses`, `to_other_mouths`' reading of a boss), and from a mouth in a boss's end the other face is that of the edge
-  the boss's support has (`Through::base`). What makes two mouths one bore, and which makes the prism, is PF8843's.
+- **The rule.** The other mouth is looked for in the edge's other face, as in PF8843, and where that has none by the bore's own walls
+  (`opposite`): a convex edge, anywhere in the body, on a face that is one surface with one of them, ahead of the mouth and on the bore's line, whose
+  other face looks back at the mouth. Which boss holds it, on how many feet, or whether its foot is in the floor's outer outline is not
+  asked. A whole mouth proved one outline with this one is the partner; an edge on a mouth that is not told refuses the bore `BoreNotCarried`, unless its
+  walls stand square on the face, where both laws agree. A bore that goes away from the edge's other faces does not cross the corner and is not
+  looked for: a post on its line changes nothing.
   So a tube on the floor, on the wall or on each, a stepped tube, and a bore that leans in its tube go along the bore's axis.
+- **A counterbore** square to the floor goes on up as wide as it is and opens the bore's mouth in the wall (`open_into_others`, PF8696's rule, now
+  also for a bore whose other mouth is no kept cut's, along that prism's line only).
+- **A countersink** round the mouth, in the floor or in a tube's end, is a mouth that is not told. Where its rim's prism runs along the bore it opens the
+  bore's mouth in the wall the same way, as wide as the rim. Where no prism does (a countersink in a floor the bore leans to, or in a tube whose foot the fill does not
+  reach) the bore is refused `BoreNotCarried`; those that were built before were wrong (0.055044 too much at 3.2).
 - **The shape** (Brett, D160 `cover`): the fill goes over what of the tube is lower than it, also over a part of the ring
   alone; what stands higher stays; the bore is open. For the tube above: 142.901558 at 2.75, 170.126820 at 3,
   181.684682 at 3.1, 193.624201 at 3.2, 231.732567 at 3.5, 302.871797 at 4, by two integrals (chords along the axis;
@@ -167170,3 +167178,11 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   (`exact_side`, past the rounding, no tolerance), or as any other piece where that proves nothing. Before PF7411 it was placed by its inside point, after a looser box did not show it to lie on the end: right, and not proved.
 - Volumes against an integral of the slit: within 2e-5 for slits of 1.5e-4 and 6.2e-4 mm3, checked in full, upright, turned and as nets, in both modes.
 - Tests: scx-blend `rim_under_boss`. The tests and tables of PF7411 and PF6749 are as they were.
+- **Two earlier forms of the rule** walked the bosses on the other face and lost the mouth without a word where the walk was not told: a tube tied to the
+  floor at a second foot (t2, 1304C), and a rib grown together with the tube and flush with the part's side, whose foot is in the outer
+  outline (t2, 1304X). Both gave 194.266037 for 194.210993 at 3.2 with a clean check. Hence the search by walls.
+- **Plain bodies**: 36 with a leaning bore and no tube (bore in the wall alone, crossing, leaving the floor away from the wall through and
+  blind; each alone and with a post, a flush rib, a plate, a foot over the edge, a leg below, a flush rib and a plate on the wall, a post on the line), chamfer 3.2 and
+  round 2, both modes: every volume as without the search, none refused.
+- Tests: scx-blend `tube_at_mouth.rs` (15). sampled: none new. retries: none.
+- slow-downs: for each cut under a concave fill that has no other mouth in the edge's other face, a look at the box of every face of the body, and a certificate for each net on its line (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
