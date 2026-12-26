@@ -62,7 +62,7 @@ fn p(x: f64, y: f64, z: f64) -> Point3 {
 
 /// The solid bounded by `faces`, each a polygon of indices into `points` counter-clockwise
 /// seen from outside, its edges lines.
-fn polyhedron(points: &[Point3], faces: &[&[usize]]) -> Brep {
+pub(crate) fn polyhedron(points: &[Point3], faces: &[&[usize]]) -> Brep {
     let doc = Document::default();
     let mut draft = Draft::new();
     let outside = draft
@@ -181,7 +181,7 @@ fn bar(c: f64) -> Brep {
     )
 }
 
-fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+pub(crate) fn edge_at(body: &Brep, q: Point3) -> EdgeId {
     let mut best = (f64::INFINITY, None);
     for e in body.edges() {
         if let EdgeShape::Curve { curve, interval } = e.shape() {
@@ -210,7 +210,7 @@ fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
     blend(body, asks, &mut cx)
 }
 
-fn vol(b: &Brep) -> f64 {
+pub(crate) fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
@@ -222,7 +222,7 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-fn sound(b: &Brep) {
+pub(crate) fn sound(b: &Brep) {
     let d = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
@@ -231,7 +231,7 @@ fn sound(b: &Brep) {
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
-fn close(a: f64, b: f64) {
+pub(crate) fn close(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
 }
 

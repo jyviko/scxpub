@@ -5215,7 +5215,7 @@ fn near_box(
 
 /// [`traced_rounds`]'s rib: the curve, its run, its pcurves on the two rounds, and its
 /// record where it is taken on the sampled check.
-type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
+pub(crate) type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
 
 /// The rib of rounds `f` by the general intersector (the pin's second method in
 /// `srf_srf_intersection`, [`exact_side_turn`]'s retry): the branch of their surfaces'
@@ -5230,7 +5230,7 @@ type Traced = (Curve, Extent1d, [Curve2; 2], Option<Arc<Recorded>>);
 /// [`CornerError::Trace`] where the branch is neither certified nor sampled within the
 /// tolerance;
 /// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
-fn traced_rounds(
+pub(crate) fn traced_rounds(
     f: [&BlendFace; 2],
     ends: [Point3; 2],
     reach: f64,
