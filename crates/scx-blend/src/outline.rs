@@ -1974,7 +1974,7 @@ pub(crate) fn with_room(
 /// curved edge is told by [`curved_beside`] (the pin takes no face with one, row `PF9623`). Of several edges
 /// that are not clear one that crosses tells, whatever their order: no ball is kept over the whole edge then,
 /// a boss in the band or not. A
-/// line past the whole of the face passes ([`stretch_in_face`]). An edge the face shares with a flat side that
+/// line past the whole of the face passes ([`stretch_in_face`], [`rests_on`]). An edge the face shares with a flat side that
 /// closes `e` (`closing`, [`closing_sides`]) does not count either: the round ends on that side (row `PF9311`).
 /// So does one along an edge of the
 /// face where `ends_there` allows it: a chamfer that uses its kept side up exactly.
@@ -2147,12 +2147,7 @@ fn within_strip(
         budget.charge(1)?;
         read += 1;
         let x = curve.enclose_over(a, b);
-        let along = |d: Vec3| {
-            (x.x - Ivl::from(at.x)) * Ivl::from(d.x)
-                + (x.y - Ivl::from(at.y)) * Ivl::from(d.y)
-                + (x.z - Ivl::from(at.z)) * Ivl::from(d.z)
-        };
-        let (u, v) = (along(dir), along(across));
+        let (u, v) = (along(x, at, dir), along(x, at, across));
         if u.hi <= lo + tol || u.lo >= hi - tol || v.hi < near - tol || v.lo > far + tol {
             continue;
         }
@@ -2211,9 +2206,44 @@ fn runs_to(
     })
 }
 
+/// Whether a ball on the line through `contact` along the unit `dir`, over the span `[lo, hi]` of the picked edge `e`,
+/// rests on the planar `face` as far as the round goes: some of the line lies on it ([`stretch_in_face`]), or the flat
+/// sides that close `e` (`closing`, [`closing_sides`]) bound the face all round but for `e`, as on a triangular top.
+/// They meet short of the line then and end the round there.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
+fn rests_on(
+    body: &Brep,
+    (face, e): (FaceId, EdgeId),
+    line: (Point3, Vec3),
+    span: [f64; 2],
+    closing: &[Option<FaceId>; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let on_a_side = |x: EdgeId| {
+        let beyond = faces_of(body, x);
+        closing.iter().flatten().any(|g| beyond.contains(g))
+    };
+    Ok(face_edges(body, face)
+        .into_iter()
+        .all(|x| x == e || on_a_side(x))
+        || stretch_in_face(body, face, e, line, span, tol, budget, stop)?)
+}
+
 /// Whether some of the stretch `[lo, hi]` of the line through `contact` along the unit `dir` lies in
-/// the planar `face` of straight edges, on which `e` runs along it: between two neighbouring ends
-/// of the face's edges, an even number of them stands between it and `e`.
+/// the planar `face`, on which `e` runs along it: between two neighbouring places where the face's straight edges
+/// end or cross the line, an even number of its edges stands between it and `e`. A curved edge is one that keeps
+/// off the line ([`curved_beside`]); one not told ([`odd_between`]) is not shown to leave the stretch in the face.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
 fn stretch_in_face(
     body: &Brep,
     face: FaceId,
@@ -2221,36 +2251,53 @@ fn stretch_in_face(
     (contact, dir): (Point3, Vec3),
     [lo, hi]: [f64; 2],
     tol: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
     let Some((l, _)) = line_edge(body, e) else {
-        return false;
+        return Ok(false);
     };
     let back = l.origin() - contact;
     let back = back - dir * back.dot(dir);
     let width = back.length();
     if width.is_nan() || width <= tol {
-        return false;
+        return Ok(false);
     }
     let back = back * (1.0 / width);
-    // each edge's ends along the line, and from the contact back toward `e`
-    let ends: Vec<[(f64, f64); 2]> = face_edges(body, face)
-        .into_iter()
-        .filter(|x| *x != e)
-        .filter_map(|x| line_edge(body, x))
-        .map(|(_, ends)| ends.map(|p| ((p - contact).dot(dir), (p - contact).dot(back))))
-        .collect();
+    // each straight edge's ends along the line, and from the contact back toward `e`
+    let mut ends: Vec<[(f64, f64); 2]> = Vec::new();
+    let mut curved: Vec<(&Curve, [f64; 2])> = Vec::new();
+    for x in face_edges(body, face) {
+        if x == e {
+            continue;
+        }
+        if let Some((_, at)) = line_edge(body, x) {
+            ends.push(at.map(|p| ((p - contact).dot(dir), (p - contact).dot(back))));
+        } else if let Some(EdgeShape::Curve { curve, interval }) =
+            body.edge(x).map(scx_brep::Edge::shape)
+        {
+            curved.push((curve, [interval.min(), interval.max()]));
+        }
+    }
+    let crossing = |[(t0, s0), (t1, s1)]: &[(f64, f64); 2]| {
+        ((*s0 < 0.0) != (*s1 < 0.0)).then(|| t0 + (t1 - t0) * (s0 / (s0 - s1)))
+    };
     let mut cuts: Vec<f64> = ends
         .iter()
         .flatten()
         .map(|(t, _)| *t)
+        .chain(ends.iter().filter_map(crossing))
         .filter(|t| *t > lo && *t < hi)
         .chain([lo, hi])
         .collect();
     cuts.sort_by(f64::total_cmp);
-    cuts.windows(2).any(|w| {
-        let &[a, b] = w else { return false };
+    for w in cuts.windows(2) {
+        let &[a, b] = w else { continue };
+        if b - a <= tol {
+            continue;
+        }
         let t = f64::midpoint(a, b);
-        let between = ends
+        let straight = ends
             .iter()
             .filter(|[(t0, s0), (t1, s1)]| {
                 (*t0 <= t) != (*t1 <= t) && {
@@ -2260,8 +2307,70 @@ fn stretch_in_face(
                 }
             })
             .count();
-        b - a > tol && between % 2 == 0
-    })
+        let mut odd = Some(straight % 2 == 1);
+        for (curve, over) in &curved {
+            let Some(had) = odd else { break };
+            let at = contact + dir * t;
+            odd = odd_between(curve, *over, (at, dir), (back, width), budget, stop)?
+                .map(|has| had != has);
+        }
+        if odd == Some(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `curve` over `[a, b]` crosses an odd number of times the segment from `at` that goes `width` along the
+/// unit `across`, square to the unit `dir`. By enclosures, halved where a piece may pass an end of the segment;
+/// `None` where one is not told in [`STRIP_HALVINGS`] or the curve in [`STRIP_PIECES`].
+///
+/// # Errors
+///
+/// A spent budget or a stop: each piece read is charged and polled.
+fn odd_between(
+    curve: &Curve,
+    over: [f64; 2],
+    (at, dir): (Point3, Vec3),
+    (across, width): (Vec3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let ahead = |x: f64| (curve.point(x) - at).dot(dir) > 0.0;
+    let mut odd = false;
+    let mut read = 0;
+    let mut todo = vec![(over, STRIP_HALVINGS)];
+    while let Some(([a, b], halvings)) = todo.pop() {
+        if read >= STRIP_PIECES {
+            return Ok(None);
+        }
+        stop.check()?;
+        budget.charge(1)?;
+        read += 1;
+        let x = curve.enclose_over(a, b);
+        let (u, v) = (along(x, at, dir), along(x, at, across));
+        if u.hi < 0.0 || u.lo > 0.0 || v.hi < 0.0 || v.lo > width {
+            continue;
+        }
+        if v.lo > 0.0 && v.hi < width {
+            odd ^= ahead(a) != ahead(b);
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if halvings == 0 || !(a < m && m < b) {
+            return Ok(None);
+        }
+        todo.push(([m, b], halvings - 1));
+        todo.push(([a, m], halvings - 1));
+    }
+    Ok(Some(odd))
+}
+
+/// How far the points of `x` are from `at` along `d`.
+fn along(x: Point3<Ivl>, at: Point3, d: Vec3) -> Ivl {
+    (x.x - Ivl::from(at.x)) * Ivl::from(d.x)
+        + (x.y - Ivl::from(at.y)) * Ivl::from(d.y)
+        + (x.z - Ivl::from(at.z)) * Ivl::from(d.z)
 }
 
 /// Refuses the ball of radius `r` about a closed rim `e` whose contact circle on the planar
@@ -4259,9 +4368,8 @@ fn touch(
     // a blend wide enough clears a tapering face altogether: it keeps no foot across it
     if foot
         && !uncut
-        && line.is_some_and(|(contact, du, span)| {
-            !stretch_in_face(body, kept, e, (contact, du), span, tol)
-        })
+        && let Some((contact, du, span)) = line
+        && !stretch_in_face(body, kept, e, (contact, du), span, tol, budget, stop)?
     {
         return Ok(None);
     }
@@ -4274,6 +4382,25 @@ fn touch(
     }
     // no ball is kept over the whole edge: rolled past, and said (row PF9623)
     if crossed && !uncut {
+        return Ok(Some(Taken::Past { edge: e, far }));
+    }
+    // nor where the kept face ends before the line its ball would rest on and no far edge there was read as passed
+    // (`past_both` is one that was, and says so)
+    if !foot
+        && !uncut
+        && !past_both
+        && let Some((contact, du, span)) = line
+        && !rests_on(
+            body,
+            (kept, e),
+            (contact, du),
+            span,
+            &closing,
+            tol,
+            budget,
+            stop,
+        )?
+    {
         return Ok(Some(Taken::Past { edge: e, far }));
     }
     let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {

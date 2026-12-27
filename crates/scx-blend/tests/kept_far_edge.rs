@@ -20,9 +20,12 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, NotHonoured, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_check::{Class, Scope};
+use scx_make::Span;
 use scx_num::budget::Stop;
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -2024,4 +2027,130 @@ fn a_round_past_the_corner_of_a_triangular_window_ends_on_its_two_sides() {
         }
     }
     cases.done();
+}
+
+/// A wall 8 by 4, 10 high, its top's far side straight or one spline of 200 cubics, straight but for a bump of
+/// a control point raised `bump`.
+fn wall_with_a_bump(bump: Option<f64>) -> Brep {
+    let step = 0.04;
+    // the bump's four cubics by their control points, in sixths of its height
+    let raised = |i: usize| match i {
+        69 => [0.0, 0.0, 0.0, 1.0],
+        70 => [1.0, 2.0, 4.0, 4.0],
+        71 => [4.0, 4.0, 2.0, 1.0],
+        72 => [1.0, 0.0, 0.0, 0.0],
+        _ => [0.0; 4],
+    };
+    let mut segs: Vec<Segment> = match bump {
+        None => vec![line([0.0, 0.0], [8.0, 0.0])],
+        Some(height) => (0..200_u32)
+            .map(|i| {
+                let [start, c1, c2, end] = core::array::from_fn(|k| {
+                    let x = step * (f64::from(i) + [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0][k]);
+                    Point2::new(x, height * raised(i as usize)[k] / 6.0)
+                });
+                Segment::Cubic { start, c1, c2, end }
+            })
+            .collect(),
+    };
+    let far = segs.len();
+    let corners = [[8.0, 0.0], [8.0, -4.0], [0.0, -4.0], [0.0, 0.0]];
+    segs.extend(corners.windows(2).map(|w| line(w[0], w[1])));
+    let joins = vec![
+        (0..segs.len())
+            .map(|i| i > 0 && i < far)
+            .collect::<Vec<_>>(),
+    ];
+    let at = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    with_cx(|cx| {
+        let region = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(10.0));
+        scx_make::extrude_joined(&region, &joins, &at, span, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A round whose ball would rest past the far side of its top keeps no edge of the wall: the straight far side is
+/// kept, one with a small bump is rolled past and said to be, and neither takes a round of 50 (a ball once stood on
+/// the top's plane beyond the wall and on its foot).
+#[test]
+fn a_round_does_not_rest_past_a_far_side_with_a_small_bump() {
+    let r = 11.0_f64;
+    // the ball's centre is `r` in from the picked wall and `r` below the top; `u` is the way back from it
+    let under = |u: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * fmath::asin(u / r));
+    let near = r - 4.0;
+    let level = (r * r - near * near).sqrt();
+    let foot = (r * r - (r - 10.0) * (r - 10.0)).sqrt();
+    // kept, the ball stands on the wall and the far edge instead: its centre `level` below the top
+    let kept = 8.0 * (4.0 * (10.0 - level) + under(r) - under(near));
+    let rolled = 8.0 * (under(foot) - under(near) - (r - 10.0) * (foot - near));
+    // a uniform cubic's control point raised `h` adds its spacing times `h`, up to the round there
+    let bump = 0.003;
+    let added = 0.04 * bump * (level - (r - 10.0));
+    let mut wrong = Vec::new();
+    let mut refusals = Vec::new();
+    for (height, want, says) in [
+        (None, kept, vec![]),
+        (
+            Some(bump),
+            rolled + added,
+            vec![NotHonoured::EdgeRolledPast],
+        ),
+    ] {
+        let b = wall_with_a_bump(height);
+        let e = edge_at(&b, [4.0, -4.0, 10.0]);
+        match blended(&b, e, Size::Radius(mm(r)), &keeping()) {
+            Ok((o, said)) => {
+                let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                if (vol(&o) - want).abs() > 1e-6 || said != says || !report.is_clean() {
+                    wrong.push(format!("{height:?}: {} for {want}, {said:?}", vol(&o)));
+                }
+            }
+            Err(x) => wrong.push(format!("{height:?}: {x}")),
+        }
+        match blended(&b, e, Size::Radius(mm(50.0)), &keeping()) {
+            Ok((o, said)) => wrong.push(format!("{height:?} at 50: {}, {said:?}", vol(&o))),
+            Err(x) => refusals.push(x),
+        }
+    }
+    if let [a, b] = &refusals[..]
+        && core::mem::discriminant(a) != core::mem::discriminant(b)
+    {
+        wrong.push(format!("at 50: {a}, but {b}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A round over a triangular top is cut by the two end walls where they meet, short of the line its ball rests on:
+/// it keeps the wall's far edge.
+#[test]
+fn a_round_past_the_apex_of_a_triangular_top_keeps_the_walls_far_edge() {
+    let (r, deep) = (9.0_f64, 8.0);
+    let b = extrude_xy(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [5.0, deep]]),
+        Vec::new(),
+        0.0,
+        5.0,
+    );
+    let e = edge_at(&b, [5.0, 0.0, 5.0]);
+    let (o, said) = blended(&b, e, Size::Radius(mm(r)), &keeping()).unwrap();
+    // the ball's centre is `r` below the top and `line` in from the wall; `u` is the way back from it, where
+    // the top is `10 (deep - line + u) / deep` wide and the round's height is over the wall's foot
+    let line = (r * r - (r - 5.0) * (r - 5.0)).sqrt();
+    let left = |u: f64| {
+        let root = (r * r - u * u).sqrt();
+        let height = 0.5 * (u * root + r * r * fmath::asin(u / r)) - (r - 5.0) * u;
+        let moment = -root * root * root / 3.0 - 0.5 * (r - 5.0) * u * u;
+        10.0 / deep * ((deep - line) * height + moment)
+    };
+    let want = left(line) - left(line - deep);
+    assert!(
+        line > deep && (vol(&o) - want).abs() < 1e-6,
+        "{} for {want}",
+        vol(&o)
+    );
+    assert!(said.is_empty(), "{said:?}");
+    let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:.300?}");
 }
