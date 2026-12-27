@@ -14,7 +14,9 @@
 //!   whose boxes meet the patch's, a conic's whole range), halved while it turns more than
 //!   [`LEAF_TURN_DEG`] or is more than twice the leaf's size, a half whose box misses the
 //!   leaf's dropped, and a pair whose boxes along their own shapes miss: the pin's leaf pairs of
-//!   its curve and surface trees whose boxes meet.
+//!   its curve and surface trees whose boxes meet. A piece past the surface between two ends on
+//!   one side of it is then parted there ([`Search::dip`]), each part solved on its own side of
+//!   the parting: from one start the pin finds one of the two crossings.
 //! - **Guesses** (`LocalSolve`): the leaf's middle and the piece's middle; where the piece's
 //!   box is more than twice the leaf's (`bigger`) the curve's foot of the leaf's middle point
 //!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
@@ -95,6 +97,18 @@ const SADDLE_PART: f64 = 0.01;
 /// The pin's curve-cache angular tolerance, in degrees: the most a leaf of the curve's tree
 /// turns (`make_curve_cache`, `angle_tol_deg = 15.0`, "15 degrees might be ok").
 const LEAF_TURN_DEG: f64 = 15.0;
+
+/// How a curve stands off a surface at one parameter ([`Search::off`]).
+#[derive(Debug, Clone, Copy)]
+struct Off {
+    /// The signed distance along the surface's normal at the foot.
+    d: f64,
+    /// How fast that distance grows with the parameter: the curve's direction along that normal,
+    /// as the foot's own move is square to it.
+    slope: f64,
+    /// The foot.
+    foot: Point2,
+}
 
 /// A root the local solves found: the curve's parameter, the surface's, and the distance of
 /// the two points.
@@ -566,6 +580,14 @@ impl Search<'_> {
                     if leaf.turned.is_some_and(|b| self.passes(t, &b)) {
                         continue;
                     }
+                    if let Some(m) = self.dip(t, Point2::new(u.mid(), v.mid()), budget)? {
+                        let parts = [
+                            (Ivl::new(m, t.hi), Ivl::new(m, whole.hi)),
+                            (Ivl::new(t.lo, m), Ivl::new(whole.lo, m)),
+                        ];
+                        todo.extend(parts.map(|(p, room)| (p, self.span_box(p), room)));
+                        continue;
+                    }
                     let [pu, pv] = job.clip;
                     let room = Cell {
                         u: pu,
@@ -969,6 +991,89 @@ impl Search<'_> {
             .fold(0.0_f64, |m, x| m.max(x.abs()));
         let d = (p - s).dot(n);
         (d.is_finite() && d.abs() > ROUNDING * big).then_some(d)
+    }
+
+    /// A parameter inside the piece `t` where the curve is more than `tol` past the surface, both
+    /// ends of the piece more than `tol` off it on the other side: the curve crosses on each side
+    /// of it. The distance falls from both ends into the piece, so it turns between them: the
+    /// turn is closed in on by the slope's sign (the Illinois rule) until the curve is seen past
+    /// the surface, or what is left of it is too short to come there.
+    ///
+    /// `None` too where the distance does not fall from both ends, and where a foot lies on the
+    /// extent's rim: there the curve may be past the surface's end, and the side says nothing.
+    // perf: one foot a piece, a second where the distance falls from its start, more only where
+    // it falls from its end as well.
+    fn dip(&self, t: Ivl, start: Point2, budget: &mut Budget) -> Result<Option<f64>, Halt> {
+        let clear = |o: Option<Off>| o.filter(|o| o.d.abs() > self.tol);
+        let Some(a) = clear(self.off(t.lo, Approach::Above, start, budget)?) else {
+            return Ok(None);
+        };
+        let up = a.d.signum();
+        if up * a.slope >= 0.0 {
+            return Ok(None);
+        }
+        let Some(b) = clear(self.off(t.hi, Approach::Below, start, budget)?) else {
+            return Ok(None);
+        };
+        if up * b.d <= 0.0 || up * b.slope <= 0.0 {
+            return Ok(None);
+        }
+        let (mut lo, mut hi) = ((t.lo, up * a.slope), (t.hi, up * b.slope));
+        let (mut foot, mut height) = (a.foot, (up * a.d).max(up * b.d));
+        let mut fell = None;
+        loop {
+            let long = self
+                .span_box(Ivl::new(lo.0, hi.0))
+                .map_or(f64::INFINITY, |b| diagonal(&b));
+            let m = lo.0 + (hi.0 - lo.0) * (lo.1 / (lo.1 - hi.1));
+            if height - long > -self.tol || !(lo.0 < m && m < hi.0) {
+                return Ok(None);
+            }
+            let Some(at) = self.off(m, Approach::Above, foot, budget)? else {
+                return Ok(None);
+            };
+            let (d, slope) = (up * at.d, up * at.slope);
+            if d < -self.tol {
+                return Ok(Some(m));
+            }
+            (foot, height) = (at.foot, d);
+            let falls = slope < 0.0;
+            let again = fell == Some(falls);
+            if falls {
+                lo = (m, slope);
+                if again {
+                    hi.1 *= 0.5;
+                }
+            } else {
+                hi = (m, slope);
+                if again {
+                    lo.1 *= 0.5;
+                }
+            }
+            fell = Some(falls);
+        }
+    }
+
+    /// How the curve stands off the surface at `t`, its foot found from `uv`: `None` where the
+    /// foot lies on the extent's rim. The slope is read on `side` of `t`.
+    fn off(
+        &self,
+        t: f64,
+        side: Approach,
+        uv: Point2,
+        budget: &mut Budget,
+    ) -> Result<Option<Off>, Halt> {
+        self.tick(budget)?;
+        let [cu, cv] = self.clip;
+        let inside = |[u, v]: &[f64; 2]| cu.lo < *u && *u < cu.hi && cv.lo < *v && *v < cv.hi;
+        Ok((|| {
+            let foot = self.float_foot(t, uv.to_array()).filter(inside)?;
+            let (n, _) = self.float_normal(foot)?;
+            let foot = Point2::new(foot[0], foot[1]);
+            let j = self.c.jet::<1>(t, side);
+            let (d, slope) = ((j.point - self.surface_point(foot)?).dot(n), j.d[0].dot(n));
+            (d.is_finite() && slope.is_finite()).then_some(Off { d, slope, foot })
+        })())
     }
 
     /// The parameter `side` of `r` its side of the surface is read at: where the curve's slope
@@ -2095,6 +2200,64 @@ mod tests {
         };
         assert!((p1.x - p0.x) > 0.5, "{p0:?} {p1:?}");
         assert!(c.0.point(0.5 * (t0 + t1)).z < -1e-2, "{got:?}");
+    }
+
+    /// An arc that turns 8 degrees over a flat sheet of one patch, its lowest point `low` off it
+    /// and `part` of the way along: every crossing within the arc, from either side, and none
+    /// where it stops short.
+    #[test]
+    fn a_shallow_arc_that_dips_through_one_patch_crosses_twice() {
+        const RADIUS: f64 = 50.0;
+        const TURN: f64 = 0.14;
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 8.0, 8.0, 8.0]).unwrap();
+        let points = (0..9)
+            .map(|i| [f64::from(i / 3) * 4.0, f64::from(i % 3) * 4.0, 0.0])
+            .collect();
+        let net = Net::new(3, 3, points).unwrap();
+        let s = Surface::from(NurbsSurface::new(k.clone(), k, net, None).unwrap());
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let lows = [-0.1, -0.02, -0.01, -1e-3, -1e-4, 1e-4, 0.01];
+        for (up, part) in [1.0, -1.0]
+            .into_iter()
+            .flat_map(|up| [0.5, 0.2, 0.3, 0.8].map(|part| (up, part)))
+        {
+            // the arc's angle runs from its lowest point, toward `x`
+            let ends = [-TURN * part, TURN * (1.0 - part)];
+            let x0 = 0.6 - RADIUS * fmath::sin(ends[0]);
+            for low in lows {
+                let frame = Frame::new(
+                    Point3::new(x0, 4.1, up * (RADIUS + low)),
+                    Vec3::new(0.0, -up, 0.0),
+                    Vec3::new(0.0, 0.0, -up),
+                )
+                .unwrap();
+                let c = Circle::new(frame, Length::from_mm(RADIUS), Sense::Forward).unwrap();
+                let ce = Extent1d::new(ends[0], ends[1]).unwrap();
+                let got = seeded(&(Curve::from(c), ce), &s, &se, res);
+                let mut at: Vec<f64> = got
+                    .iter()
+                    .map(|h| match h {
+                        CurveSurfaceHit::Point {
+                            t,
+                            contact: Contact::Crossing,
+                            ..
+                        } => *t,
+                        _ => panic!("{up} {part} {low}: {got:?}"),
+                    })
+                    .collect();
+                at.sort_by(f64::total_cmp);
+                let half = fmath::acos((RADIUS + low).min(RADIUS) / RADIUS);
+                let want: Vec<f64> = [-half, half]
+                    .into_iter()
+                    .filter(|t| low < 0.0 && ends[0] < *t && *t < ends[1])
+                    .collect();
+                assert_eq!(at.len(), want.len(), "{up} {part} {low}: {got:?}");
+                for (g, w) in at.iter().zip(&want) {
+                    assert!((g - w).abs() < 1e-6, "{up} {part} {low}: {got:?}");
+                }
+            }
+        }
     }
 
     /// Row PF2834: a root on a side line of the extent is read by the pin's boundary-iso step
