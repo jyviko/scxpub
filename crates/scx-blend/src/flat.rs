@@ -1734,13 +1734,25 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
         && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
 }
 
+/// Whether one round ends at `corner` between two end faces ([`Corner::same_side`]). The edge the
+/// two share meets the round past its rails' ends, so its net would be run on to be cut there:
+/// between walls proved planes it is the planes' to build or refuse.
+fn between_end_faces(body: &Brep, corner: &Corner) -> bool {
+    let [edge] = corner.blended() else {
+        return false;
+    };
+    body.edge(*edge)
+        .is_some_and(|e| e.fins().any(|f| corner.same_side(f.face).is_some()))
+}
+
 /// NURBS faces to put on their planes, cylinders and spheres, and the corner they are asked for by.
 pub(crate) struct CornerFlats {
     /// The first corner whose faces are among them, in the plan's order.
     pub vertex: VertexId,
     /// Whether a turn of two net rounds that builds on its nets
     /// ([`crate::corner::turns_on_nets`]), or a convex N x N corner ([`convex_on_planes`], row
-    /// `PF6552`), or an apex of four or more ([`crate::corner::apex_on_nets`], row `PF7984`), is among the corners whose faces these are: the planes replace that route, and
+    /// `PF6552`), or an apex of four or more ([`crate::corner::apex_on_nets`], row `PF7984`), or
+    /// an end between two end faces ([`between_end_faces`]), is among the corners whose faces these are: the planes replace that route, and
     /// it is not tried after them.
     pub replaces: bool,
     /// Each face with its surface.
@@ -1762,7 +1774,8 @@ impl CornerFlats {
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
 /// ([`crate::corner::turns_on_nets`]), or that are convex N x N ([`convex_on_planes`]), or whose
 /// crowded end the free cap would close on its nets ([`crate::free_cap::crowded_nets`], row
-/// `PF6955`), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
+/// `PF6955`), or where a round ends between two end faces
+/// ([`between_end_faces`]), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
 /// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]). At a
@@ -1803,7 +1816,9 @@ pub(crate) fn corner_flats<R>(
             || crate::corner::turns_on_nets(body, plan, asks, corner, route)
             || crate::corner::apex_on_nets(body, plan, asks, corner, route);
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
-        if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
+        let left = flattens(route) || crate::free_cap::crowded_nets(body, corner);
+        let replaces = replaces || (!left && between_end_faces(body, corner));
+        if !replaces && !left {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
                 && let Some(s) = Flats::wall(body, shared, UP_TO_CYLINDER, budget, cx)?

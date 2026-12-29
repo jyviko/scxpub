@@ -3394,7 +3394,8 @@ struct Ready {
     /// a chain of end faces that holds a face a rail ran past its end face onto (row
     /// `PF953`), whose cut crosses the edge between them past where the rails leave, or
     /// whose shared edges all meet the round past the rails' end stations ([`chain_past`]).
-    ahead: [bool; 2],
+    /// The length is how far past those stations the crossing may lie, 0 where none is known.
+    ahead: [Option<f64>; 2],
     /// Per rail and end, the proof owed where its crossing read a refusal as the pin reads it
     /// ([`crate::runout::crossing`], RD18): the end's vertex records it, as
     /// [`BlendFace::ends_owed`].
@@ -3417,7 +3418,7 @@ impl Ready {
         };
         *slot = EndAt::Lens(p.at.join, p.at.face, Box::new((link.clone(), p.at.end)));
         if let Some(a) = self.ahead.get_mut(p.end) {
-            *a = true;
+            *a = Some(0.0);
         }
         Ok(())
     }
@@ -3457,7 +3458,7 @@ pub(crate) fn square_ended(
         overs,
         on_plane: [None, None],
         exact: None,
-        ahead: [true, true],
+        ahead: [Some(0.0); 2],
         owed: [[None; 2]; 2],
         busy: Vec::new(),
     };
@@ -4930,7 +4931,7 @@ fn ready(
         let kind = kinds.get(end).copied().flatten();
         let v = match ends.get(end) {
             Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..)) => {
-                return matches!(kind, Some(CornerKind::End(_)));
+                return matches!(kind, Some(CornerKind::End(_))).then_some(0.0);
             }
             Some(EndAt::Cuts(v, chain)) => {
                 // the end faces' shared edges all lie past the rails' ends along the spine,
@@ -4951,9 +4952,9 @@ fn ready(
                 });
                 let corner = (run.at_vertex(body, *v), *v, q);
                 if matches!(kind, Some(CornerKind::End(_)))
-                    && chain_past(body, spine, (t, end), corner, chain, tol)
+                    && let Some(far) = chain_past(body, spine, (t, end), corner, chain, tol)
                 {
-                    return true;
+                    return Some(far);
                 }
                 *v
             }
@@ -4967,17 +4968,18 @@ fn ready(
                     && kind == Some(CornerKind::Turn) =>
             {
                 let t = if end == 0 { along.min() } else { along.max() };
-                return turn_past(body, blend.spine(), (t, end), *v, tol);
+                return turn_past(body, blend.spine(), (t, end), *v, tol).then_some(0.0);
             }
-            _ => return false,
+            _ => return None,
         };
         let round = plan
             .end_others(v)
             .and_then(|c| crate::corner::faces_round(body, &c, split_faces(end)));
-        matches!(kind, Some(CornerKind::End(_)))
+        (matches!(kind, Some(CornerKind::End(_)))
             && round.is_some_and(|(round, _)| {
                 (0..2).any(|j| leave(j, end).is_some_and(|l| !round.contains(&l.onto())))
-            })
+            }))
+        .then_some(0.0)
     });
     Ok(Ready {
         ends,
@@ -5310,16 +5312,17 @@ fn build_face(
     let (mut run_ahead, mut wide) = (run.clone(), along);
     // the net is kept to each end's planned end past the end faces' cut ([`planned_until`])
     let inner = run.blend().spine().point(along.mid());
-    for (end, on) in ahead.into_iter().enumerate() {
-        if !on {
+    for (end, far) in ahead.into_iter().enumerate() {
+        let Some(far) = far else {
             continue;
-        }
+        };
         let planes = match ends.get(end) {
             Some(e) => end_planes(body, e, tol, budget, stop)?,
             None => Vec::new(),
         };
         let planned = (planes.as_slice(), inner);
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, (end, far), planned, budget, stop)?
+        {
             (run_ahead, wide) = (r, over);
         } else {
             // the run's spans already run on past the rails' ends: a smooth vertex's cap
@@ -5958,16 +5961,17 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
     span.unwrap_or(wide)
 }
 
-/// Whether every shared edge of the end faces' `chain` at end `end` meets the round past the
-/// rails' ends along the spine. One does that leaves the corner behind those ends and heads for
-/// the round's flat ([`to_flat`]) beyond them: two walls that go on at a slight bend, their edge
-/// starting behind where the farther rail leaves. `corner` is the run's edge at the corner, the
+/// How far past the rails' ends along the spine the shared edges of the end faces' `chain` at end
+/// `end` may meet the round: to the farthest crossing of the flat below, 0 where none is read.
+/// `None` unless every one meets it past them. One does that leaves the corner behind those ends
+/// and heads for the round's flat ([`to_flat`]) beyond them: two walls that go on at a slight bend,
+/// their edge starting behind where the farther rail leaves. `corner` is the run's edge at the corner, the
 /// corner and the rails' ends. So does one that lies wholly past them (row `PF2359`): strictly ahead of the plane square to `spine`
 /// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a
 /// segment's ends, a NURBS curve's control points over its own interval (its hull), else its box's corners over its
 /// own interval. The
 /// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
-/// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
+/// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `None`
 /// where an edge has no curve or the spine no direction at `t`.
 fn chain_past(
     body: &Brep,
@@ -5976,29 +5980,31 @@ fn chain_past(
     (e, v, q): (EdgeId, VertexId, [Point3; 2]),
     chain: &Chain,
     tol: f64,
-) -> bool {
+) -> Option<f64> {
     let (side, sign) = if end == 0 {
         (Approach::Above, -1.0)
     } else {
         (Approach::Below, 1.0)
     };
-    let Some(d) = spine.tangent_dir(t, side) else {
-        return false;
-    };
+    let d = spine.tangent_dir(t, side)?;
     let (p, out) = (spine.point(t), d.as_vec() * sign);
     // a point within `tol` of the plane is on it: an edge from the rails' end station runs
     // on past it (row `PF4778`: a twin's corner, the shared edge starting at the station a
     // last digit either side of it, and the net then built over the run only, its crossing
     // past the net's end missed)
-    let past = |q: Point3| (q - p).dot(out) > -tol;
-    chain.edges().iter().all(|&x| {
+    let ahead = |q: Point3| (q - p).dot(out);
+    let past = |q: Point3| ahead(q) > -tol;
+    chain.edges().iter().try_fold(0.0_f64, |far, &x| {
         let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
             body.edge(x).map(scx_brep::Edge::shape)
         else {
-            return false;
+            return None;
         };
-        edge_past(curve, *interval, past)
-            || to_flat(body, e, x, v, q, tol).is_some_and(|(d, at)| d > 0.0 && past(at))
+        // the round's arc bows from the flat towards the corner, so the crossing lies short of it
+        let flat = to_flat(body, e, x, v, q, tol)
+            .filter(|&(d, at)| d > 0.0 && past(at))
+            .map(|(_, at)| far.max(ahead(at)));
+        flat.or_else(|| edge_past(curve, *interval, past).then_some(far))
     })
 }
 
@@ -6056,13 +6062,13 @@ fn edge_past(curve: &Curve, interval: Extent1d, past: impl Fn(Point3) -> bool) -
     }
 }
 
-/// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
-/// grown to where it reached. `None` where it does not run on.
+/// `run` traced on past its `end`, to hold a crossing `far` past it ([`crate::trace::past_end`]),
+/// and the net's span `wide` grown to where it reached. `None` where it does not run on.
 fn run_on(
     ctx: &Ctx<'_>,
     run: &Run,
     wide: Extent1d,
-    end: usize,
+    (end, far): (usize, f64),
     planned: (&[Frame], Point3),
     budget: &mut Budget,
     stop: &Stop,
@@ -6072,7 +6078,7 @@ fn run_on(
     let on = crate::trace::past_end(
         ctx.body,
         [run, ctx.run],
-        end,
+        (end, far),
         cut.as_ref(),
         ctx.tol,
         budget,

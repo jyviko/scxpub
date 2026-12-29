@@ -617,14 +617,12 @@ fn a_groove_top_written_as_a_nurbs_plane_blends_as_the_plane() {
         let v = mass(&out);
         assert!(rel(v, truth) < 1e-9, "{kind:?} {d}: {v} against {truth}");
         beside_the_kept_arcs(&grooved, &out, &truth_body, &format!("{kind:?} {d}"));
-        // with geometry promotion disabled the top is no plane: nothing is put on one, and the
-        // blend is refused as it was
-        let refused = with_promotion_disabled(|cx| blend(&top, &[ask(edges, kind, d)], cx));
-        let e = refused.map(|_| ()).unwrap_err();
-        assert_eq!(
-            e.kind(),
-            scx_num::error::ErrorKind::Unsupported,
-            "{kind:?} {d}: {e:?}"
+        // with geometry promotion disabled the top stays the net it is, blended to the same volume
+        let net = with_promotion_disabled(|cx| blend(&top, &[ask(edges, kind, d)], cx));
+        let v = mass(&net.unwrap().done.body);
+        assert!(
+            rel(v, truth) < 1e-9,
+            "net {kind:?} {d}: {v} against {truth}"
         );
     }
 }
