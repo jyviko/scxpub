@@ -1099,14 +1099,34 @@ impl Flats {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(), InsertError> {
-        let Some(v) = body.vertex(vertex) else {
-            return Ok(());
-        };
-        let at: BTreeSet<FaceId> = v
-            .edges()
-            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-            .collect();
-        self.planes_of(body, at, with, budget, cx)
+        self.planes_of(body, faces_at(body, vertex), with, budget, cx)
+    }
+
+    /// The walls to put with the planes at `vertex` ([`Self::wall`]) where that leaves no face
+    /// there a net: each NURBS face is proved a plane ([`Self::plane`]) or such a wall. `None` where
+    /// one is neither.
+    fn none_left_at(
+        &mut self,
+        body: &Brep,
+        vertex: VertexId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Vec<(FaceId, Wall)>>, InsertError> {
+        let mut walls = Vec::new();
+        for face in faces_at(body, vertex) {
+            budget.charge(1)?;
+            let net = body
+                .face(face)
+                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+            if !net || self.plane(body, face, 0, budget, cx)?.is_some() {
+                continue;
+            }
+            let Some(s) = Self::wall(body, face, UP_TO_CYLINDER, budget, cx)? else {
+                return Ok(None);
+            };
+            walls.push((face, s));
+        }
+        Ok(Some(walls))
     }
 
     /// Adds to `with` each face of `faces` read and proved a NURBS plane, with its plane.
@@ -1681,6 +1701,15 @@ fn faces_beside(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
         .collect()
 }
 
+/// The faces at `vertex`.
+fn faces_at(body: &Brep, vertex: VertexId) -> BTreeSet<FaceId> {
+    body.vertex(vertex)
+        .into_iter()
+        .flat_map(|v| v.edges().collect::<Vec<_>>())
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect()
+}
+
 /// The faces at the ends of `edges`.
 fn faces_at_ends(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
     edges
@@ -1736,7 +1765,9 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
 
 /// Whether one round ends at `corner` between two end faces ([`Corner::same_side`]). The edge the
 /// two share meets the round past its rails' ends, so its net would be run on to be cut there:
-/// between walls proved planes it is the planes' to build or refuse.
+/// where no face at the corner would be left a net ([`Flats::none_left_at`]) it is the planes' to
+/// build or refuse. Beside an end face that stays one the walls stay nets too: the round on their
+/// planes would be cut by that net all the same.
 fn between_end_faces(body: &Brep, corner: &Corner) -> bool {
     let [edge] = corner.blended() else {
         return false;
@@ -1817,7 +1848,12 @@ pub(crate) fn corner_flats<R>(
             || crate::corner::apex_on_nets(body, plan, asks, corner, route);
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
         let left = flattens(route) || crate::free_cap::crowded_nets(body, corner);
-        let replaces = replaces || (!left && between_end_faces(body, corner));
+        let own = if !replaces && !left && between_end_faces(body, corner) {
+            flats.none_left_at(body, corner.vertex(), budget, cx)?
+        } else {
+            None
+        };
+        let replaces = replaces || own.is_some();
         if !replaces && !left {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
@@ -1868,6 +1904,7 @@ pub(crate) fn corner_flats<R>(
         if all {
             if !found.is_empty() {
                 from.push((corner.vertex(), replaces));
+                walls.extend(own.into_iter().flatten());
             }
             with.extend(found);
             edges.extend(corner.blended());
