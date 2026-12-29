@@ -459,10 +459,13 @@ fn a_round_on_a_notch_sides_chamfered_lower_edge_is_the_same_on_nets() {
                     }
                     let counts = [&made, &plain]
                         .map(|b| [b.faces().count(), b.edges().count(), b.vertices().count()]);
-                    // a net is not continued past its domain: the cap is a face of its own there,
-                    // where the plain body's is part of the back wall
+                    // the block's 6 faces, the notch's 4, the 8 chamfers and the round. With
+                    // promotion on the nets are their planes, and the cap is part of the back wall
+                    // as on the plain body; off, a net is not continued past its domain, and the
+                    // cap is a face of its own, one edge parting it from the wall
                     let [f, e, v] = counts[1];
-                    if counts[0] != [f + 1, e + 1, v] {
+                    let own = usize::from(off);
+                    if f != 6 + 4 + 8 + 1 || counts[0] != [f + own, e + own, v] {
                         wrong.push(format!("{case}: faces, edges, vertices {counts:?}"));
                     }
                     let took = before - vol(&made);

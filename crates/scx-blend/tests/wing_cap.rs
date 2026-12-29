@@ -192,18 +192,13 @@ fn ends_on_the_wings_edges(deg: [f64; 2], r: f64) {
                     Err(e) => panic!("{name}: {e:?}"),
                 };
                 sound(&x, proofs);
-                // with promotion on, flat nets whose cap would be crowded are read as planes, as
-                // the pin reads them, and the round is a cylinder; a straight wing with no tower
-                // merges into the box, two faces cut the end, and the nets are kept
+                // a round between two planes is a cylinder; with promotion on, the twin's nets are
+                // those planes at a crowded end and at one that two end faces cut (a straight wing
+                // with no tower merges into the box); with it off they stay nets
                 let cylinder = x
                     .faces()
                     .any(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)));
-                let flat = tower || !deg.contains(&0.0);
-                assert_eq!(
-                    cylinder,
-                    form == "planes" || form == "twin" && flat,
-                    "{name}"
-                );
+                assert_eq!(cylinder, form != "nets", "{name}");
                 let fill = vol(&x) - vol(b);
                 assert!(
                     (fill - square - 2.0 * end).abs() < 1e-6,
