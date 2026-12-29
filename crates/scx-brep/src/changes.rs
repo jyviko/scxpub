@@ -33,6 +33,7 @@
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use core::fmt;
+use core::mem::discriminant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -156,6 +157,24 @@ impl Origin {
             Entity::Region(_) | Entity::Shell(_) => None,
         }
     }
+}
+
+/// What `origin`, declared of the new entity `new`, says of it in earlier terms, where `origin`
+/// stands for `read`. An origin of `new`'s own kind says that `new` is a piece of it, which only an
+/// origin of that kind can: a face made along an edge is no piece of the face that edge lies on, nor
+/// an edge lying on a round of the edge the round was made along.
+fn named_by(new: Entity, origin: Origin, mut read: Vec<Origin>) -> Vec<Origin> {
+    let own_kind = |o: Origin| {
+        let entity = match o {
+            Origin::Offset(e) | Origin::Operand(_, e) => Some(e),
+            o => o.part_of(),
+        };
+        entity.is_some_and(|e| discriminant(&e) == discriminant(&new))
+    };
+    if !own_kind(origin) {
+        read.retain(|&o| !own_kind(o));
+    }
+    read
 }
 
 /// A new entity's origins: sorted, without repeats, never empty. `[Free]` when nothing was
@@ -1034,8 +1053,9 @@ impl Log {
         }
     }
 
-    /// Gives the new `entity` the resolved `origins`.
-    pub(crate) fn derive(&mut self, entity: Entity, origins: Vec<Origin>) {
+    /// Gives the new `entity` what `origin` says of it, resolved ([`named_by`]).
+    pub(crate) fn derive(&mut self, entity: Entity, origin: Origin) {
+        let origins = named_by(entity, origin, self.resolve(origin));
         self.origins.entry(entity).or_default().extend(origins);
     }
 
