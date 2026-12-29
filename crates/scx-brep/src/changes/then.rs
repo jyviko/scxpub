@@ -24,7 +24,7 @@ impl Changes {
     /// the survivor of this edit's merge for it and all it took in (the entities it
     /// absorbed and what the new ones it took in came from), as within one edit; so a
     /// piece cut from a survivor comes from what it absorbed too, as a step-by-step walk
-    /// finds. Read through an origin of another kind, a new entity names none of its own kind. A
+    /// finds. A new face read through an edge or a vertex names no face. A
     /// coincidence onto an entity this edit made names no entity of the first body and is
     /// dropped. Splits follow from the composed origins, ordered as within one edit.
     #[must_use]

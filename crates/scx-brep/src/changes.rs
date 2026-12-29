@@ -33,7 +33,6 @@
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use core::fmt;
-use core::mem::discriminant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -160,19 +159,16 @@ impl Origin {
 }
 
 /// What `origin`, declared of the new entity `new`, says of it in earlier terms, where `origin`
-/// stands for `read`. An origin of `new`'s own kind says that `new` is a piece of it, which only an
-/// origin of that kind can: a face made along an edge is no piece of the face that edge lies on, nor
-/// an edge lying on a round of the edge the round was made along.
+/// stands for `read`. A face made along an edge or at a vertex is no piece of the faces that one
+/// lies on, so it names none of them.
 fn named_by(new: Entity, origin: Origin, mut read: Vec<Origin>) -> Vec<Origin> {
-    let own_kind = |o: Origin| {
-        let entity = match o {
-            Origin::Offset(e) | Origin::Operand(_, e) => Some(e),
-            o => o.part_of(),
-        };
-        entity.is_some_and(|e| discriminant(&e) == discriminant(&new))
+    let face = |o: Origin| match o {
+        Origin::Face(_) => true,
+        Origin::Offset(e) | Origin::Operand(_, e) => matches!(e, Entity::Face(_)),
+        _ => false,
     };
-    if !own_kind(origin) {
-        read.retain(|&o| !own_kind(o));
+    if matches!(new, Entity::Face(_)) && !face(origin) {
+        read.retain(|&o| !face(o));
     }
     read
 }
