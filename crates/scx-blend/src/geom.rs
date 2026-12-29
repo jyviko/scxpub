@@ -3393,7 +3393,7 @@ struct Ready {
     /// face or on its plane (row `BL7n-a`, every such end, row `PF1008`), and an End cut by
     /// a chain of end faces that holds a face a rail ran past its end face onto (row
     /// `PF953`), whose cut crosses the edge between them past where the rails leave, or
-    /// whose shared edges all lie past the rails' common end station (row `PF2359`).
+    /// whose shared edges all meet the round past the rails' end stations ([`chain_past`]).
     ahead: [bool; 2],
     /// Per rail and end, the proof owed where its crossing read a refusal as the pin reads it
     /// ([`crate::runout::crossing`], RD18): the end's vertex records it, as
@@ -4943,8 +4943,15 @@ fn ready(
                 // net over the run alone holds only the crease's continuation the other way
                 let spine = blend.spine();
                 let t = if end == 0 { along.min() } else { along.max() };
+                // where the rails end at this end, on the supports
+                let [s0, s1] = blend.supports();
+                let q = [(s0, o0), (s1, o1)].map(|(s, over)| {
+                    let t = if end == 0 { over.min() } else { over.max() };
+                    s.surface().point(s.rail().point(t))
+                });
+                let corner = (run.at_vertex(body, *v), *v, q);
                 if matches!(kind, Some(CornerKind::End(_)))
-                    && chain_past(body, spine, t, end, chain, tol)
+                    && chain_past(body, spine, (t, end), corner, chain, tol)
                 {
                     return true;
                 }
@@ -5951,15 +5958,25 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
     span.unwrap_or(wide)
 }
 
-/// Whether every shared edge of the end faces' `chain` at end `end` lies wholly past the
-/// rails' ends along the spine (row `PF2359`): strictly ahead of the plane square to `spine`
+/// Whether every shared edge of the end faces' `chain` at end `end` meets the round past the
+/// rails' ends along the spine. One does that leaves the corner behind those ends and heads for
+/// the round's flat ([`to_flat`]) beyond them: two walls that go on at a slight bend, their edge
+/// starting behind where the farther rail leaves. `corner` is the run's edge at the corner, the
+/// corner and the rails' ends. So does one that lies wholly past them (row `PF2359`): strictly ahead of the plane square to `spine`
 /// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a
 /// segment's ends, a NURBS curve's control points over its own interval (its hull), else its box's corners over its
 /// own interval. The
 /// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
 /// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
 /// where an edge has no curve or the spine no direction at `t`.
-fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain, tol: f64) -> bool {
+fn chain_past(
+    body: &Brep,
+    spine: &Spine,
+    (t, end): (f64, usize),
+    (e, v, q): (EdgeId, VertexId, [Point3; 2]),
+    chain: &Chain,
+    tol: f64,
+) -> bool {
     let (side, sign) = if end == 0 {
         (Approach::Above, -1.0)
     } else {
@@ -5981,6 +5998,30 @@ fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain, tol
             return false;
         };
         edge_past(curve, *interval, past)
+            || to_flat(body, e, x, v, q, tol).is_some_and(|(d, at)| d > 0.0 && past(at))
+    })
+}
+
+/// Where the line that edge `x` leaves the corner `v` along meets the flat that holds both rails'
+/// ends `q` and runs along the blended edge `e`: how far from `v`, less than 0 behind it, and the
+/// point. `None` where it runs along the flat or `v` lies on it.
+fn to_flat(
+    body: &Brep,
+    e: EdgeId,
+    x: EdgeId,
+    v: VertexId,
+    q: [Point3; 2],
+    tol: f64,
+) -> Option<(f64, Point3)> {
+    let along = crate::runout::leaving(body, e, v)?;
+    let line = crate::runout::leaving(body, x, v)?;
+    let normal = Vec3::from((q[1] - q[0]).cross(along).normalized()?);
+    let from = body.vertex(v)?.point();
+    let rise = line.dot(normal);
+    let off = (q[0] - from).dot(normal);
+    (rise.abs() > scx_local::TANGENT_ANGLE && off.abs() > tol).then(|| {
+        let d = off / rise;
+        (d, from + line * d)
     })
 }
 
@@ -10773,16 +10814,9 @@ impl Ctx<'_> {
     /// a blend along a bent edge, the tangents at `v` prove no side: they choose how far to look and
     /// whether the faces past `x`'s far vertex are asked, and any end is still checked as made.
     fn meets_at(&self, x: EdgeId, v: VertexId, q: [Point3; 2]) -> MeetsAt {
-        let told = || {
-            let along = crate::runout::leaving(self.body, self.run.at_vertex(self.body, v), v)?;
-            let line = crate::runout::leaving(self.body, x, v)?;
-            let normal = Vec3::from((q[1] - q[0]).cross(along).normalized()?);
-            let rise = line.dot(normal);
-            let off = (q[0] - self.body.vertex(v)?.point()).dot(normal);
-            (rise.abs() > scx_local::TANGENT_ANGLE && off.abs() > self.tol).then_some(off / rise)
-        };
-        match told() {
-            Some(d) if d < 0.0 => MeetsAt::Before(-d),
+        let e = self.run.at_vertex(self.body, v);
+        match to_flat(self.body, e, x, v, q, self.tol) {
+            Some((d, _)) if d < 0.0 => MeetsAt::Before(-d),
             Some(_) => MeetsAt::Past,
             None => MeetsAt::Untold,
         }
