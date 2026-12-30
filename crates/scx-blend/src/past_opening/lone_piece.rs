@@ -1523,6 +1523,26 @@ impl Beyond {
         }))
     }
 
+    /// Whether the wall and the face `r` past its fold are one end of the ordinary blend, which both cut
+    /// it, with no cap at the fold ([`crate::plan::one_end`]).
+    fn one_end(
+        &self,
+        body: &Brep,
+        r: Reached,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        if r.from != self.wall {
+            return Ok(false);
+        }
+        match crate::plan::one_end(body, r.over, budget, cx.stop) {
+            Ok(one) => Ok(one == Some(true)),
+            Err(crate::TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Whether the ordinary blend ends on the wall and on the flat `r` past its fold, where the line
     /// through `on` leaves the part at `p`.
     fn ends_on_both(
@@ -1576,6 +1596,9 @@ impl Beyond {
         };
         let turns_away = (p - q).dot(wall) < 0.0;
         if (q - self.at).dot(self.onward) > self.near {
+            if self.one_end(body, r, budget, cx)? {
+                return Ok(turns_away);
+            }
             let Some([a, b]) = self.feet(about) else {
                 return Ok(false);
             };
