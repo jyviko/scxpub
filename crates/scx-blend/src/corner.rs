@@ -6069,7 +6069,7 @@ fn held(
 /// `near`, as the pin's `edge_closest_point` minimises over the edge's interval, so a point
 /// past the end's far vertex meets it there, not on its curve run on (row `PF1507`). `None`
 /// where the inversion is refused.
-fn met_on_end(curve: &Curve, interval: &Extent1d, near: Point3) -> Option<Point3> {
+pub(crate) fn met_on_end(curve: &Curve, interval: &Extent1d, near: Point3) -> Option<Point3> {
     let inv = curve.invert(near, Some(interval)).ok()?;
     Some(curve.foot_within(interval, near, inv).point)
 }
