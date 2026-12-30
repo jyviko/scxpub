@@ -41,7 +41,9 @@
 use std::borrow::Cow;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
-use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
+use scx_curve::{
+    Circle, Curve, Curve2, CurveError, Inversion, Line, PairGoal, PropertyError, Seen,
+};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -2803,14 +2805,18 @@ pub(crate) const RUN_ON: usize = 3;
 /// of it: `fillet_geom/p2.rs`'s retry, `FilletSolver::reaching_extension`).
 pub(crate) const REACH: f64 = 1.0;
 
-/// How far off [`bends_to`]'s estimate is taken to be, of itself.
+/// How far past the place a rail is run on to it is traced, of the way there: what [`bends_to`]'s estimate is
+/// taken to be off by, and more than a step of the scan that then reads the end.
 const SLACK: f64 = 0.1;
 
 /// Row `PT10b`: where the trace of `run` must run on to past each open end (`joins` none,
 /// the edge's ends at spine parameters `tv`) for a rail that ran out there to cross its
 /// support's other edge at the vertex. A rail whose signed side `g` ([`side`]) from that
-/// edge falls toward zero from the vertex to where the rail stopped, without crossing, is
-/// owed the crossing further on, where the line through the two sides puts it (`t*`). Where
+/// edge falls toward zero from the vertex to where the rail stopped, without crossing, may be
+/// owed the crossing further on. Where the rail and the edge are both curves known past the trace,
+/// [`comes_to`] says where they meet or pass nearest, and the trace runs on to there; where that place is on the
+/// run already made it does not run on. Else the line through the two
+/// sides puts it (`t*`). Where
 /// that is no further past where the rail stopped than the rail ran past the vertex, the trace
 /// runs on twice its step to `t*`, and at least as far again as it ran past the vertex (a side
 /// that levels off is doubled out over the rounds); where it is further but within [`REACH`]
@@ -2957,35 +2963,44 @@ pub(crate) fn run_on(
             if on.get(end).copied().flatten() == Some(limit) {
                 continue;
             }
-            let at = reached + gr * out / (gv - gr);
-            let want = if (at - reached).abs() <= out.abs() {
-                // twice the secant's step, and at least as far again as the run already went
-                reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs())
-            } else if !matches!(crate::chain::runs_on(body, own, next, v), Ok(true)) {
-                // past where the secant is owed: one whose secant crossing lies within the
-                // reach the pin extends the round over to find where a rail ends (a short first
-                // run toward an edge that turns back short of the rail: row NG4's crest,
-                // #23675), falling all the way over the run (its middle between its ends), is
-                // traced on twice the secant's step, to the reach; `crossing` proves the end.
-                // Not past an edge that continues the run's within the pin's tangency: that is
-                // the smooth vertex's End, square to the edge (Brett D166; the pin's cap of a missed
-                // rail is not taken there). By the rule before D166 not where the round run on past
-                // the vertex runs out of the part ([`crate::plan::run_on_leaves`], the pin's
-                // `run_on_leaves_the_part`: a rim a hair off tangent, its bend no deeper than
-                // the tolerance): there the End is the run-out's, and the rail is traced on to its
-                // crossing as the pin's run-out rail is (row PF1661). Not where a second asked
-                // edge makes the vertex a corner of two rounds and the edge crossed is not
-                // asked: the pin asks its test only at a lone end (`FilletCorner`'s one blended
-                // edge use, `end_at_smooth_vertex`), and each rail is owed its crossing with
-                // the edge between the two rounds however near that edge is to its tangent (row
-                // PF6523); nor at an end that meets a chamfer of another pass (`meets`, row
-                // PF7768), the same corner built in turns. A chain that runs on through the
-                // vertex is one round, not a corner. Two edges the plan turns between, the only
-                // two asked there, are a corner
-                // however straight they run on (row PF12455: a wall across a tunnel that starts
-                // to climb): the rail beside the edge between them is owed its crossing with it,
-                // and the one on the face both share meets the other round's rail, not its edge
-                if (at - t_v).abs() > reach
+            // where the rail and the edge are curves known past the trace, they are asked where
+            // they meet; else the line through the rail's two sides stands for them
+            let known = comes_to(body, run, j, next, [t_v, reached, limit], budget, stop)?;
+            let at = match known {
+                Some(ComesTo::Beyond) => continue,
+                Some(ComesTo::At(t)) => t,
+                None => reached + gr * out / (gv - gr),
+            };
+            // so far past a known place that the scan of the end has it between two stations; a run that
+            // goes half of that past it does already
+            let past = |by: f64| t_v + (at - t_v) * (1.0 + by);
+            if known.is_some() && (past(0.5 * SLACK) - reached) * out <= 0.0 {
+                continue;
+            }
+            let past = past(SLACK);
+            let far = (at - reached).abs() > out.abs();
+            let bends = far && matches!(crate::chain::runs_on(body, own, next, v), Ok(true));
+            // Not past an edge that continues the run's within the pin's tangency, unless near:
+            // that is the smooth vertex's End, square to the edge (Brett D166; the pin's cap of a
+            // missed rail is not taken there). By the rule before D166 not where the round run on past
+            // the vertex runs out of the part ([`crate::plan::run_on_leaves`], the pin's
+            // `run_on_leaves_the_part`: a rim a hair off tangent, its bend no deeper than
+            // the tolerance): there the End is the run-out's, and the rail is traced on to its
+            // crossing as the pin's run-out rail is (row PF1661). Not where a second asked
+            // edge makes the vertex a corner of two rounds and the edge crossed is not
+            // asked: the pin asks its test only at a lone end (`FilletCorner`'s one blended
+            // edge use, `end_at_smooth_vertex`), and each rail is owed its crossing with
+            // the edge between the two rounds however near that edge is to its tangent (row
+            // PF6523); nor at an end that meets a chamfer of another pass (`meets`, row
+            // PF7768), the same corner built in turns. A chain that runs on through the
+            // vertex is one round, not a corner. Two edges the plan turns between, the only
+            // two asked there, are a corner
+            // however straight they run on (row PF12455: a wall across a tunnel that starts
+            // to climb): the rail beside the edge between them is owed its crossing with it,
+            // and the one on the face both share meets the other round's rail, not its edge
+            if far
+                && !bends
+                && ((at - t_v).abs() > reach
                     || (!meets(v)
                         && (asked(next) || !corner_at(own, v))
                         && crate::plan::continues_at(body, own, next, v)
@@ -3000,10 +3015,25 @@ pub(crate) fn run_on(
                                 budget,
                                 stop,
                             )
-                            .map_err(missed_of)?))
-                {
-                    continue;
+                            .map_err(missed_of)?)))
+            {
+                continue;
+            }
+            let want = if known.is_some() {
+                if (past - limit) * out > 0.0 {
+                    limit
+                } else {
+                    past
                 }
+            } else if !far {
+                // twice the secant's step, and at least as far again as the run already went
+                reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs())
+            } else if !bends {
+                // past where the secant is owed: one whose secant crossing lies within the
+                // reach the pin extends the round over to find where a rail ends (a short first
+                // run toward an edge that turns back short of the rail: row NG4's crest,
+                // #23675), falling all the way over the run (its middle between its ends), is
+                // traced on twice the secant's step, to the reach; `crossing` proves the end
                 match side(s, curve, t_v + 0.5 * out, budget, stop)? {
                     Some(gm)
                         if (gm > 0.0) == (gv > 0.0)
@@ -3042,6 +3072,136 @@ pub(crate) fn run_on(
         }
     }
     Ok(share_turn(body, run, tv, joins, further, crossed))
+}
+
+/// Where a rail run on past the vertex comes to the support's edge there ([`comes_to`]).
+#[derive(Clone, Copy)]
+enum ComesTo {
+    /// The rail's parameter where it first meets the edge's curve, or passes nearest it where the two
+    /// never meet: the end is that crossing, or the crest.
+    At(f64),
+    /// Not within the reach: the rail still nears the edge there.
+    Beyond,
+}
+
+/// Where rail `j` of `run` comes to the curve of its side edge `next`, run on from the vertex at `t_v` past the
+/// trace's stop `reached` as far as `limit`. The two curves are asked themselves: a rail that only nears the edge
+/// over the run made does not owe it a crossing. The rail is the closed form the round's own rails are written in
+/// ([`crate::geom::analytic_rail`]).
+///
+/// `None` where one of the two is not known there, and the line through the rail's two sides still stands for it
+/// ([`run_on`]): a rail with no closed form (a round whose size varies on curved faces, a sampled sweep) is
+/// known only as far as it is traced; a curve that ends (a spline) has nothing past its end to come to, and one
+/// with more breaks than the search takes is not searched.
+fn comes_to(
+    body: &Brep,
+    run: &Run,
+    j: usize,
+    next: EdgeId,
+    [t_v, reached, limit]: [f64; 3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ComesTo>, Missed> {
+    let (Some(s), Some(edge)) = (run.blend().supports().get(j), body.edge(next)) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let tol = body.resolution().approx().mm();
+    let Some(traced) = Extent1d::spanning(t_v, reached) else {
+        return Ok(None);
+    };
+    let Some(rail) = crate::geom::analytic_rail(run, s, traced, tol) else {
+        return Ok(None);
+    };
+    comes_near(
+        &rail,
+        s.surface(),
+        (curve, *interval),
+        [t_v, limit],
+        tol,
+        budget,
+        stop,
+    )
+}
+
+/// [`comes_to`] for the closed form `rail` on the surface `on`, from `t_v` as far as `limit`.
+fn comes_near(
+    rail: &Curve,
+    on: &Surface,
+    (curve, interval): (&Curve, Extent1d),
+    [t_v, limit]: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ComesTo>, Missed> {
+    // a rail that closes on itself passes everything within its first turn: a turn on, the same place
+    // is as near again
+    let limit = match rail.domain().period() {
+        Some(turn) if (limit - t_v).abs() > turn => t_v + turn.copysign(limit - t_v),
+        _ => limit,
+    };
+    let Some(ahead) = Extent1d::spanning(t_v, limit) else {
+        return Ok(None);
+    };
+    let whole = if let Some(turn) = curve.domain().period() {
+        Extent1d::new(interval.min(), interval.min() + turn)
+    } else if let Curve::Line(line) = curve {
+        // past the feet of all the rail ahead
+        let far = rail.enclose_over(ahead.min(), ahead.max());
+        let from = line.origin();
+        let off = [(far.x, from.x), (far.y, from.y), (far.z, from.z)]
+            .map(|(x, o)| (x.lo - o).abs().max((x.hi - o).abs()));
+        let most = off.iter().sum::<f64>() / line.direction().length();
+        Extent1d::new(-most, most)
+    } else {
+        Some(interval)
+    };
+    let Some(whole) = whole else {
+        return Ok(None);
+    };
+    let read = |e: PropertyError| match e {
+        PropertyError::Exhausted(x) => Err(Missed::Exhausted(x)),
+        PropertyError::Stopped => Err(Missed::Stopped),
+        _ => Ok(None),
+    };
+    let goal = (PairGoal::Nearest, Seen::Whole);
+    let near = match rail.pair_extreme(ahead, curve, whole, goal.0, goal.1, tol, budget, stop) {
+        Ok(near) => near,
+        Err(e) => return read(e),
+    };
+    if near.distance > tol {
+        // nearest where a curve ends: what it would do past there is not known
+        let ended = |t: f64| (curve.point(t) - near.points[1]).length() <= tol;
+        let ends = curve.domain().period().is_none() && !matches!(curve, Curve::Line(_));
+        if ends && (ended(whole.min()) || ended(whole.max())) {
+            return Ok(None);
+        }
+        // still nearing it at the limit
+        let last = (rail.point(limit) - near.points[0]).length() <= tol;
+        return Ok(Some(if last {
+            ComesTo::Beyond
+        } else {
+            ComesTo::At(near.at[0])
+        }));
+    }
+    // the first of the places where they meet, seen square to the support there
+    let foot = crate::foot::on_surface(on.invert(near.points[0], None, None, budget, stop))?;
+    let Some(n) = foot.and_then(|f| on.normal(f.foot().at, [Approach::Above; 2])) else {
+        return Ok(None);
+    };
+    let met = match rail.pair_crossings(ahead, curve, whole, n.as_vec(), [tol; 2], budget, stop) {
+        Ok(met) => met,
+        Err(e) => return read(e),
+    };
+    let past = |t: f64| (t - t_v) * (limit - t_v);
+    let first = met
+        .iter()
+        .filter(|z| (rail.point(z.at[0]) - curve.point(z.at[1])).length() <= tol)
+        .map(|z| z.at[0])
+        .fold(near.at[0], |a, b| if past(b) < past(a) { b } else { a });
+    Ok(Some(ComesTo::At(first)))
 }
 
 /// Row `PF2593`: an open arc of a circle or an ellipse, whose spine runs on past each end as
@@ -3996,6 +4156,7 @@ pub(crate) fn no_deeper(
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::TAU;
     use std::sync::Arc;
 
     use super::*;
@@ -4005,6 +4166,65 @@ mod tests {
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A rail that is a whole circle, asked further than a turn, comes to an edge it never meets where its first
+    /// turn passes nearest: a line and a wider circle placed at known turns from the start, 0.9 off there. The place
+    /// is held by its distance, which the search settles to the tolerance.
+    #[test]
+    fn a_circle_rail_comes_nearest_within_its_first_turn() {
+        let tol = Document::default().resolution().approx().mm();
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let circle = |o: Point3, r: f64| {
+            let f = Frame::new(o, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let mut wrong = Vec::new();
+        for (start, way) in [(0.0, 1.0), (0.0, -1.0), (1.3, 1.0), (1.3, -1.0)] {
+            for turns in [0.02, 0.08, 0.125, 0.25, 0.5, 0.75, 0.9] {
+                let at = start + way * turns * TAU;
+                let out = Vec3::new(fmath::cos(at), fmath::sin(at), 0.0);
+                let across = Vec3::new(-out.y, out.x, 0.0);
+                for r in [3.0, 6.7, 11.0] {
+                    let line = Line::new(Point3::ORIGIN + out * (r + 0.9), across).unwrap();
+                    let far = Point3::ORIGIN - out * (2.5 * r);
+                    let wide = circle(far, 3.5 * r + 0.9);
+                    for (what, edge, span) in [
+                        ("line", Curve::Line(line), [-1.0, 1.0]),
+                        ("circle", wide, [at - 0.2, at + 0.2]),
+                    ] {
+                        let got = comes_near(
+                            &circle(Point3::ORIGIN, r),
+                            &plane,
+                            (&edge, Extent1d::new(span[0], span[1]).unwrap()),
+                            [start, start + way * 2.0 * TAU],
+                            tol,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        );
+                        let place = match got {
+                            Ok(Some(ComesTo::At(t))) => Some(t),
+                            _ => None,
+                        };
+                        let nearest = place.is_some_and(|t| {
+                            let p = Vec3::new(fmath::cos(t), fmath::sin(t), 0.0) * r;
+                            let off = if what == "line" {
+                                r + 0.9 - p.dot(out)
+                            } else {
+                                3.5 * r + 0.9 - (p + out * (2.5 * r)).length()
+                            };
+                            (t - at).abs() < 0.5 * TAU && off <= 0.9 + tol
+                        });
+                        if !nearest {
+                            wrong.push(format!(
+                                "{what}, r {r}, {turns} turns from {start}: at {place:?} for {at}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 
     /// A rail of radius 48 beside a circle of radius 2 (row PF8629), run either way and in either
     /// sense: at 50 off the end is the touch; at a hair less, two crossings 3.9e-3 apart, it is
