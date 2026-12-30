@@ -9227,7 +9227,13 @@ fn run<R: Reach>(
     let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
         marched_from(tracer, tm, first, lims, budget)
     };
+    let onto_next = rolled.contains(&true);
     let first_at = |tracer: &Tracer<'_>, budget: &mut Budget| {
+        let first_station = if onto_next {
+            first_station_rolled
+        } else {
+            first_station
+        };
         let got = first_station(tracer, &reading, tm, seeds, own_nears, &size, budget, stop);
         tight.name(got, budget, stop)
     };
@@ -9534,6 +9540,11 @@ fn run<R: Reach>(
     // the section read without its proof ([`SectionAt`]): [`AtFirst`]'s route, whose first
     // station goes on to `march_run`'s reads before it is told against the faces
     let unproved = R::UNPROVED.then(|| {
+        let first_near = if onto_next {
+            first_near_rolled
+        } else {
+            first_near
+        };
         let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop);
         let near = tight.name(near, budget, stop)?;
         let read = first_reads(&tracer, &reading, tm, &near, budget, stop);
@@ -11272,17 +11283,75 @@ fn first_near(
         size,
         budget,
         stop,
-        |b, t, s| {
-            let near = b.feet_from(t, s)?;
-            if near.residual <= settled {
-                Ok(near)
-            } else {
-                Err(StationError::Undecided {
-                    t,
-                    residual: Some(near.residual),
-                })
-            }
-        },
+        |b, t, s| settled_to(b.feet_from(t, s)?, settled),
+    )
+}
+
+/// `near` where what is left of its system is at most `settled`, else
+/// [`StationError::Undecided`] with it.
+fn settled_to(near: FeetNear, settled: f64) -> Result<FeetNear, StationError> {
+    if near.residual <= settled {
+        Ok(near)
+    } else {
+        Err(StationError::Undecided {
+            t: near.t,
+            residual: Some(near.residual),
+        })
+    }
+}
+
+/// [`first_station`] of a link with a side rolled onto the face beyond the edge's own. Its foot
+/// starts from a point beside the edge, off that face, and the centre curve is no other start: its
+/// end balls are told by growing the edge, which is not on that support. So Newton runs on while its
+/// system falls ([`Blend::feet_settled_from`]), its second step longer than its first where the ball
+/// rolls far round the face, and the station is proved from where it settles.
+#[allow(clippy::too_many_arguments)]
+fn first_station_rolled(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    start: [Point2; 2],
+    own: Option<[Point3; 2]>,
+    size: &DefSize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Station, TraceError> {
+    first_solved(
+        tracer,
+        reading,
+        tm,
+        start,
+        own,
+        size,
+        budget,
+        stop,
+        |b, t, s| b.station_from(t, b.feet_settled_from(t, s)?.uv),
+    )
+}
+
+/// [`first_station_rolled`] read without its proof, as [`first_near`] reads [`first_station`].
+#[allow(clippy::too_many_arguments)]
+fn first_near_rolled(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    start: [Point2; 2],
+    own: Option<[Point3; 2]>,
+    size: &DefSize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FeetNear, TraceError> {
+    let settled = SETTLED * tracer.tol;
+    first_solved(
+        tracer,
+        reading,
+        tm,
+        start,
+        own,
+        size,
+        budget,
+        stop,
+        |b, t, s| settled_to(b.feet_settled_from(t, s)?, settled),
     )
 }
 
