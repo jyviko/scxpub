@@ -9,6 +9,9 @@
 //! Within the pin's fillet tangency of 10 degrees the strip and the floor are one end and both cut
 //! the round. Past it the round ends on the strip's plane, as at any end face that stops short.
 //!
+//! The floor cuts the round only where the rail, run on past the strip, comes down on it: on the
+//! second of its pieces too, but not where it turns back short of the rail.
+//!
 //! **Truth.** At the depth `x` from the back the round takes `r - sqrt(r^2 - (r - x)^2)` off the
 //! side, from the top down to the end there: the strip's plane, or where the floor cuts it too the
 //! floor. [`taken`] sums that over `x`.
@@ -19,11 +22,15 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
+use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::tan;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 const TOP: f64 = 14.37;
@@ -51,15 +58,12 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// The block, its floor falling by `slope` a unit.
-fn block(slope: f64) -> Brep {
-    let profile = [
-        [0.0, TOP],
-        [0.0, 0.0],
-        [STRIP, 0.0],
-        [LENGTH, -(LENGTH - STRIP) * slope],
-        [LENGTH, TOP],
-    ];
+/// The block, its floor falling by `slope` a unit, in two pieces that part at `parted`.
+fn block(slope: f64, parted: Option<f64>) -> Brep {
+    let floor = |x: f64| [x, -(x - STRIP) * slope];
+    let mut profile = vec![[0.0, TOP], [0.0, 0.0], floor(STRIP)];
+    profile.extend(parted.map(floor));
+    profile.extend([floor(LENGTH), [LENGTH, TOP]]);
     let n = profile.len();
     let corners: Vec<Point3> = [0.0, WIDTH]
         .iter()
@@ -76,16 +80,33 @@ fn block(slope: f64) -> Brep {
         .body
 }
 
-/// What the round takes, ended on the strip's plane, or where `past` the strip on the floor.
-fn taken(slope: f64, past: bool) -> f64 {
-    let long = |x: f64| {
-        let below = if past {
-            (x - STRIP).max(0.0) * slope
-        } else {
-            0.0
-        };
-        TOP + below
-    };
+/// The radius of the half round that is the floor of [`notched`], less than the round's.
+const NOTCH: f64 = 0.58;
+
+/// The block with a half round notch for its floor: from the strip it starts level, and comes back
+/// short of the rail, under the strip, where a foot of the block stands.
+fn notched() -> Brep {
+    let p = |x: f64, z: f64| Point2::new(x, z);
+    let (from, back) = (p(STRIP, 0.0), p(STRIP, -2.0 * NOTCH));
+    let deep = -3.0 * NOTCH;
+    let outline = vec![
+        Segment::line(p(0.0, TOP), p(0.0, 0.0)),
+        Segment::line(p(0.0, 0.0), from),
+        Segment::arc(p(STRIP, -NOTCH), from, back, Sense::Reversed),
+        Segment::line(back, p(STRIP, deep)),
+        Segment::line(p(STRIP, deep), p(LENGTH, deep)),
+        Segment::line(p(LENGTH, deep), p(LENGTH, TOP)),
+        Segment::line(p(LENGTH, TOP), p(0.0, TOP)),
+    ];
+    let outline = Region::new(outline, vec![], Document::default().resolution()).unwrap();
+    // the outline's x and z are the block's, and it is drawn from y = WIDTH back to y = 0
+    let at = Frame::new(Point3::new(0.0, WIDTH, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let deep = Span::new(Length::from_mm(0.0), Length::from_mm(WIDTH));
+    with_cx(|cx| extrude(&outline, &at, deep, cx)).unwrap().body
+}
+
+/// What the round takes, ended at the depth `below(x)` under the strip's plane.
+fn taken(below: impl Fn(f64) -> f64) -> f64 {
     // midpoints in s, x = R s^2, for the round is upright at the back
     let n = 200_000;
     (0..n)
@@ -93,16 +114,19 @@ fn taken(slope: f64, past: bool) -> f64 {
             let s = (f64::from(i) + 0.5) / f64::from(n);
             let x = R * s * s;
             let off = R - (R * R - (R - x) * (R - x)).sqrt();
-            off * long(x) * 2.0 * R * s / f64::from(n)
+            off * (TOP + below(x)) * 2.0 * R * s / f64::from(n)
         })
         .sum()
 }
 
-/// Rounds the back's edge on the side y = 0 of the block whose floor falls by `degrees`, and
-/// holds what that takes to [`taken`] and the result to a clean solid.
-fn holds(degrees: f64, past: bool) {
-    let slope = tan(degrees.to_radians());
-    let body = block(slope);
+/// How far the floor that falls by `slope` is under the strip's plane.
+fn fallen(slope: f64) -> impl Fn(f64) -> f64 {
+    move |x| (x - STRIP).max(0.0) * slope
+}
+
+/// Rounds the back's edge on the side y = 0 of `body`, and holds what that takes to `want` and the
+/// result to a clean solid.
+fn holds(body: &Brep, want: f64) {
     let ends = [TOP, 0.0].map(|z| {
         let p = Point3::new(0.0, 0.0, z);
         let v = body.vertices().find(|v| v.point().distance(p) < 1e-9);
@@ -116,25 +140,44 @@ fn holds(degrees: f64, past: bool) {
         size: Size::Radius(Length::from_mm(R)),
         section: Section::Circle,
     };
-    let got = with_cx(|cx| blend(&body, &[ask], cx))
+    let got = with_cx(|cx| blend(body, &[ask], cx))
         .unwrap_or_else(|e| panic!("{e:?}"))
         .done
         .body;
     let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
     assert_eq!(report.class, Class::Solid);
     assert!(report.list.is_empty(), "{:?}", report.list);
-    let (took, want) = (vol(&body) - vol(&got), taken(slope, past));
+    let took = vol(body) - vol(&got);
     assert!((took - want).abs() < 1e-6, "took {took}, not {want}");
+}
+
+fn slope(degrees: f64) -> f64 {
+    tan(degrees.to_radians())
 }
 
 /// The floor falling by 5 degrees: strip and floor both cut the round.
 #[test]
 fn a_round_past_a_strip_is_cut_by_the_slope_it_runs_on_into() {
-    holds(5.0, true);
+    let s = slope(5.0);
+    holds(&block(s, None), taken(fallen(s)));
+}
+
+/// The same floor in two pieces, the rail landing on the second.
+#[test]
+fn a_round_past_a_strip_is_cut_by_every_piece_of_the_slope() {
+    let s = slope(5.0);
+    holds(&block(s, Some(0.58)), taken(fallen(s)));
+}
+
+/// A floor that runs on level from the strip and turns back short of the rail: the round ends on
+/// the strip's plane, and the foot below is whole.
+#[test]
+fn a_round_past_a_strip_is_not_cut_by_a_floor_that_turns_back_short_of_it() {
+    holds(&notched(), taken(|_| 0.0));
 }
 
 /// The floor falling by 12 degrees is another face: the round ends on the strip's plane.
 #[test]
 fn a_round_past_a_strip_before_a_steeper_slope_ends_on_its_plane() {
-    holds(12.0, false);
+    holds(&block(slope(12.0), None), taken(|_| 0.0));
 }

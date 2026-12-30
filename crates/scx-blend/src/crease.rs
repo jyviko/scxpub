@@ -3627,7 +3627,9 @@ fn cut_rounds(
                 }
             };
             // an end the plan reads as one with the face beyond it cuts the round with that face
-            let cut = match one_end_beyond(body, r, v, &cut, tol, &refuse, budget, cx.stop)? {
+            let one_end = one_end_beyond(body, r, v, &cut, tol, &refuse, budget, cx.stop)?;
+            let ends_beyond = one_end.is_some();
+            let cut = match one_end {
                 Some((end, onto)) => {
                     ends_onto.extend(onto);
                     cut_through(body, r, v, (end, cut.normal), tol).map_err(refuse)?
@@ -3686,8 +3688,10 @@ fn cut_rounds(
             // through itself, clear of the body there however the faces at v bend
             // (a rail past the far end of a side edge, row PF4948: only that edge may be
             // concave, [`convex_but_sides`])
+            // (a rail past its end face does not run out there where the face it lands on is
+            // that end too)
             if let Some(g) = cut.past
-                && (beyond
+                && (beyond && !ends_beyond
                     || !(cut.touches
                         || convex_edges_at(body, v, r, &[], budget, cx)?
                         || convex_but_sides(body, v, r, budget, cx)?
