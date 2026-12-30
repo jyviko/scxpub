@@ -9503,30 +9503,51 @@ fn past_end_faces(
     if near.is_none_or(|&f| surface(f) == surface(l.onto())) {
         return Ok(false);
     }
-    let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape) else {
-        return Ok(false);
-    };
-    match read(body, x, interval.mid(), budget, stop) {
-        Ok(r) => {
-            let ([n0, n1], [b0, b1]) = (r.n, r.into);
-            let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
-            if n0.cross(n1).length() > sin {
-                // at a hollow fold the face beyond comes forward of the end face's plane, where
-                // the round stops, as in a request the crease trim takes
-                let size = (l.point - other.point).length();
-                if !convex(body, x, size, budget, stop)? {
-                    return Ok(false);
-                }
-                let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
-                let over = rolled.iter().any(|r| run.covers(r.edge));
-                return cut_in_turn(body, &asked, (run, over), [l, other], x, v, budget, stop);
+    match one_end(body, x, budget, stop) {
+        Ok(Some(one)) => Ok(one),
+        Ok(None) => {
+            // at a hollow fold the face beyond comes forward of the end face's plane, where
+            // the round stops, as in a request the crease trim takes
+            let size = (l.point - other.point).length();
+            if !convex(body, x, size, budget, stop)? {
+                return Ok(false);
             }
-            Ok(b0.dot(b1) <= 0.0)
+            let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
+            let over = rolled.iter().any(|r| run.covers(r.edge));
+            cut_in_turn(body, &asked, (run, over), [l, other], x, v, budget, stop)
         }
         Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Whether the two faces of the edge `x` are one end of a blend that comes over `x`: they run on
+/// into each other there within the pin's fillet tangency, neither folding back along the other.
+/// Each then cuts the blend in turn. `None` where they turn from each other at a crease. The plan
+/// ([`past_end_faces`]) and the crease trim (`one_end_beyond`) both ask it here.
+///
+/// # Errors
+///
+/// The reading's ([`read`]): an edge not between two faces, a point with no foot, a spent budget, a
+/// stop.
+pub(crate) fn one_end(
+    body: &Brep,
+    x: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, TraceError> {
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape) else {
+        return Ok(Some(false));
+    };
+    let r = read(body, x, interval.mid(), budget, stop)?;
+    let ([n0, n1], [b0, b1]) = (r.n, r.into);
+    let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
+    Ok(if n0.cross(n1).length() > sin {
+        None
+    } else {
+        Some(b0.dot(b1) <= 0.0)
+    })
 }
 
 /// Row `PF9585`: `l`, where it runs on over a hollow edge past the end of the blend beside `run` at `v`,

@@ -14,8 +14,8 @@
 //! line in which that plane ends its side ([`on_end`]). An edge there that is recorded off its faces, as an
 //! import's may be, is taken for that line as far beside it as its record says (row `PF12829`): what goes on
 //! past its end is a ledge. An end face that leans on
-//! past the vertex has its own rule ([`crate::narrow_end`]), one that goes on smoothly into another
-//! face is one wall with it ([`carries_on`]), a side that goes on past the end face only as far as the wall
+//! past the vertex has its own rule ([`crate::narrow_end`]), one that runs on into another
+//! face as one end is no ledge ([`carries_on`]), a side that goes on past the end face only as far as the wall
 //! the edge's other end runs into stands out there is none the blend goes along ([`behind_the_start`]), and
 //! where another pick ends on the end face as near as
 //! the two blends reach, or runs along a side as near, they settle the corner between them. Where an
@@ -108,9 +108,9 @@ pub(crate) fn held(
     }
 }
 
-/// Whether the end face `wall` of `e` at `v` goes on smoothly into another face where it stops along
-/// one of the `faces` beside the edge: the two are one wall there and the blend is cut by both in turn
-/// ([`crate::turned_back::end_face_runs_on`], a rib's side that runs into its foot's round).
+/// Whether the end face `wall` of `e` at `v` runs on into another face where it stops along one of the
+/// `faces` beside the edge: the two are one end there and the blend is cut by both in turn
+/// ([`crate::plan::one_end`]; a rib's side that runs into its foot's round, a strip before a slope).
 fn carries_on(
     body: &Brep,
     (e, v, faces): (EdgeId, VertexId, [FaceId; 2]),
@@ -134,19 +134,15 @@ fn carries_on(
             if next.id() == side.id() || !on(next, wall) {
                 continue;
             }
-            let (Some(far), sin) = (far, crate::turned_back::RUN_ON_SIN) else {
-                continue;
-            };
-            let read = crate::corner::tangent_within(body, next.id(), far, sin, budget, cx.stop)
-                .map_err(|x| match x {
-                    crate::TraceError::Stopped => stopped(ErrorKind::Cancelled, cx),
-                    _ => stopped(ErrorKind::Exhausted, cx),
-                })?;
-            if let Some(owed) = read.retried {
-                cx.scratch.owe(owed, None);
-            }
-            if read.value {
-                return Ok(true);
+            match crate::plan::one_end(body, next.id(), budget, cx.stop) {
+                Ok(Some(true)) => return Ok(true),
+                Err(crate::TraceError::Stopped) => {
+                    return Err(stopped(ErrorKind::Cancelled, cx));
+                }
+                Err(crate::TraceError::Exhausted(_)) => {
+                    return Err(stopped(ErrorKind::Exhausted, cx));
+                }
+                Ok(_) | Err(_) => {}
             }
         }
     }
