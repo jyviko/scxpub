@@ -1524,7 +1524,6 @@ fn an_arm_past_a_bevel_with_a_curved_edge_is_refused_by_name() {
 /// Row `PF9243`: a sheet, a wire or a lone vertex in the body with the long edge blended alone:
 /// it stays where it was, or, with a solid in the blend's section past the bevel to set aside, or a
 /// sheet standing there itself, the blend is refused by name. A vertex there bounds nothing and stays.
-/// With a wire anywhere in the body no Boolean is made (its defect, on main too).
 #[test]
 fn what_is_loose_in_space_stays_beside_the_long_edges_blend_or_it_is_refused() {
     let part = tab(TAB);
@@ -1557,7 +1556,6 @@ fn what_is_loose_in_space_stays_beside_the_long_edges_blend_or_it_is_refused() {
                             }
                         }
                         Err(e) if !stays && in_the_way(&e) => {}
-                        Err(InsertError::Crease { .. }) if kind == 1 => {}
                         Err(e) => wrong.push(format!("{what}: {e:?}")),
                     }
                 }

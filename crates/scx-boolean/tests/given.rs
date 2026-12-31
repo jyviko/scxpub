@@ -17,8 +17,10 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, boolean, boolean_given,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId, Operand};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Operand};
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -473,5 +475,44 @@ fn a_crossing_fact_off_the_face_is_refused_and_between_planes_is_unsupported() {
             fact: f,
         })) => assert_eq!(f, fact),
         other => panic!("not refused as unsupported: {other:?}"),
+    }
+}
+
+/// The lengths of `body`'s wire edges.
+fn wires(body: &Brep) -> Vec<f64> {
+    body.shells()
+        .flat_map(|s| s.record().wires.clone())
+        .map(|e| match body.edge(e).unwrap().shape() {
+            EdgeShape::Curve { interval, .. } => interval.length(),
+            EdgeShape::Collapsed => panic!("a wire with no curve"),
+        })
+        .collect()
+}
+
+/// A corner of 2 cut off a cube of 10 leaves 1000 - 8, and a wire far from both stays, with facts
+/// stated or none.
+#[test]
+fn a_wire_beside_the_solid_stays_where_facts_are_stated() {
+    let (cube, fa) = block([0.0; 3], [10.0; 3]);
+    let (corner, fb) = block([8.0; 3], [2.0; 3]);
+    let line = Line::new(Point3::new(50.0, 50.0, 50.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let doc = Document::default();
+    let wire = made::wire(&Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
+    let with_wire = scx_brep::compound(&[&cube, &wire], &doc).unwrap().0;
+    let tops: Incidences = [Fact::FaceOnFace {
+        a: fa.top,
+        b: fb.top,
+    }]
+    .into_iter()
+    .collect();
+    let cut = |facts: &Incidences| given(&with_wire, &corner, BooleanOp::Subtract, facts);
+    for made in [
+        plain(&with_wire, &corner, BooleanOp::Subtract),
+        cut(&Incidences::NONE),
+        cut(&tops),
+    ] {
+        let body = made.unwrap().body;
+        assert!((volume(&body) - 992.0).abs() < 1e-6, "{}", volume(&body));
+        assert_eq!(wires(&body), [1.0]);
     }
 }

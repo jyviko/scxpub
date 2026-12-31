@@ -18,7 +18,7 @@ use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError,
-    RegionId, VertexId,
+    RegionId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::CurveError;
 use scx_num::budget::{Budget, Exhausted};
@@ -380,6 +380,86 @@ pub(crate) struct Parts {
     pub(crate) part: Brep,
     /// Those.
     pub(crate) rest: Brep,
+}
+
+/// The lone vertices in the space about a body's solids, set aside while a tool cuts.
+pub(crate) struct Points {
+    /// The body without them.
+    pub(crate) part: Brep,
+    /// Those.
+    points: Vec<(VertexId, VertexRecord)>,
+}
+
+/// `body` without the lone vertices in the space about it, and those; `None` where there is none. A
+/// tool that cuts goes on past the material into that space, and a vertex there bounds none of it.
+///
+/// # Errors
+///
+/// [`InsertError::Finish`], where the body without them does not finish.
+pub(crate) fn points(body: &Brep, cx: &Cx<'_>) -> Result<Option<Points>, InsertError> {
+    let shells: Vec<_> = body
+        .shells()
+        .filter(|s| s.region().is_outside() && s.lone_vertices().len() != 0)
+        .collect();
+    if shells.is_empty() {
+        return Ok(None);
+    }
+    let points: Vec<_> = shells
+        .iter()
+        .flat_map(|s| s.lone_vertices())
+        .map(|v| (v.id(), v.record().clone()))
+        .collect();
+    let mut draft = body.edit();
+    for s in shells {
+        if s.faces().next().is_none() && s.wires().len() == 0 {
+            draft.remove_shell(s.id());
+        } else if let Some(rec) = draft.shell_mut(s.id()) {
+            rec.lone_vertices.clear();
+        }
+    }
+    for (v, _) in &points {
+        draft.remove_vertex(*v);
+    }
+    let (part, _) = draft
+        .finish(cx.doc)
+        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+    Ok(Some(Points { part, points }))
+}
+
+impl Points {
+    /// `done`, cut from the part by `changes`, with the vertices again, each told in `changes` as the
+    /// one it was. The space about the solids only grows in a cut, so they are in it still.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Full`] and [`InsertError::Finish`], where the two are not made one body.
+    pub(crate) fn put_back(
+        self,
+        done: &Brep,
+        changes: &mut Changes,
+        cx: &Cx<'_>,
+    ) -> Result<Brep, InsertError> {
+        let mut draft = done.edit();
+        let mut now = BTreeMap::new();
+        for (was, rec) in self.points {
+            let v = draft.add_vertex(rec).map_err(|_| InsertError::Full)?;
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            shell.lone_vertices.push(v);
+            draft.add_shell(shell).map_err(|_| InsertError::Full)?;
+            now.insert(was, v);
+        }
+        let (body, _) = draft
+            .finish(cx.doc)
+            .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+        let ids = now.keys().copied();
+        moved(
+            &mut changes.vertices,
+            ids,
+            |v| now.get(&v).copied(),
+            Origin::Vertex,
+        );
+        Ok(body)
+    }
 }
 
 /// `body` without the solids that no `picked` edge is on and whose box meets one of `tools`' boxes,
