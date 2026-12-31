@@ -28,12 +28,16 @@ const G: f64 = 1.5;
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn round(b: &Brep, at: [f64; 3], proofs: Proofs) -> Result<Brep, InsertError> {
+    round_by(b, at, R, proofs)
+}
+
+fn round_by(b: &Brep, at: [f64; 3], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let settings = Settings::new().with_proofs(proofs);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: vec![edge_at(b, at)],
-        size: Size::Radius(mm(R)),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
     blend(b, &[ask], &mut cx).map(|d| d.done.body)
@@ -178,5 +182,50 @@ fn a_foot_on_a_rounded_ledge_is_clear_of_the_floor_under_it() {
     told("a rounded ledge", foot, &part(0.8), Some(fill), &held);
     for x in [4.95, 5.1] {
         told("a pad past the ball", foot, &pad(x), Some(fill), &[]);
+    }
+}
+
+/// A boss of radius 1.3 and 0.6 high on a disc of radius 17, its foot rounded by 3.6: the ball rests on the rim and
+/// reaches over the axis and back. Upright or leaning the round is the same one, and a mast on the boss is in its way.
+///
+/// The ball's middle is 3.6 over the disc and `m = 1.3 + sqrt(3.6² - 3²)` = 3.289975 off the axis. The fill is turned
+/// about the axis, `3.6 - sqrt(3.6² - (m - x)²)` high at `x` from it.
+#[test]
+fn a_boss_thinner_than_its_foot_s_ball_takes_it_however_it_stands() {
+    let (ball, wide, high): (f64, f64, f64) = (3.6, 1.3, 0.6);
+    let m = wide + (ball * ball - (ball - high) * (ball - high)).sqrt();
+    let n = 20_000;
+    let fill: f64 = (0..n)
+        .map(|i| {
+            let x = wide + (m - wide) * (f64::from(i) + 0.5) / f64::from(n);
+            let height = ball - (ball * ball - (m - x) * (m - x)).sqrt();
+            TAU * x * height * (m - wide) / f64::from(n)
+        })
+        .sum();
+    for up in [UP, [0.48, -0.36, 0.8]] {
+        // `far` along `up`, and `out` square to it
+        let at = |far: f64, out: f64| {
+            let side = (up[0] * up[0] + up[2] * up[2]).sqrt();
+            [
+                up[0] * far + up[2] / side * out,
+                up[1] * far,
+                up[2] * far - up[0] / side * out,
+            ]
+        };
+        let part = union(
+            &cylinder(at(-4.0, 0.0), up, 17.0, 4.0),
+            &cylinder(at(-2.0, 0.0), up, wide, 2.0 + high),
+        );
+        let mast = union(&part, &cylinder(at(-1.0, 0.0), up, 0.5, 8.0));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let foot = at(0.0, wide);
+            let done = round_by(&part, foot, ball, proofs)
+                .unwrap_or_else(|e| panic!("{up:?}, {proofs:?}: {e}"));
+            let off = vol(&done) - vol(&part) - fill;
+            assert!(off.abs() < 1e-4, "{up:?}, {proofs:?}: off {off:e}");
+            sound("a thin boss", &done);
+            let held = round_by(&mast, foot, ball, proofs).map(|d| vol(&d) - vol(&mast));
+            assert!(held.is_err(), "{up:?}, {proofs:?}: {held:?}");
+        }
     }
 }
